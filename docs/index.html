@@ -3,11 +3,11 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>AnkiHub 0.2.4 — 把 Anki 牌组，放到一张更清楚的桌面上</title>
+<title>AnkiHub 1.1.2 — 把 Anki 牌组，放到一张更清楚的桌面上</title>
 <meta name="description" content="AnkiHub 是 macOS 与 Windows 上的 Anki 桌面管理器：批量处理新卡与今日到期复习卡、移动分组、重命名、删除牌组，写前自动备份。">
 <meta name="theme-color" content="#f5f5f7">
 <link rel="icon" href="assets/icon.png">
-<meta property="og:title" content="AnkiHub 0.2.4 — Anki 牌组桌面管理器">
+<meta property="og:title" content="AnkiHub 1.1.2 — Anki 牌组桌面管理器">
 <meta property="og:description" content="批量新卡 / 复习卡、同步最新牌组、分组管理（移动 / 挂载 / 合并）、重命名与删除。macOS 与 Windows 免费下载。">
 <meta property="og:type" content="website">
 <meta property="og:image" content="https://andli0626.github.io/tools-anki-help/assets/icon-og.png">
@@ -469,7 +469,7 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
     <div class="nav-cta">
       <a class="ghost-link" href="https://github.com/andli0626/tools-anki-help" target="_blank" rel="noopener">GitHub</a>
       <a class="mini-cta" href="#download">
-        下载 0.2.4
+        下载 1.1.2
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2v8m0 0 3-3m-3 3-3-3M3 12h10"/></svg>
       </a>
     </div>
@@ -484,7 +484,7 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
     <div class="hero-actions">
       <a class="btn btn-primary" href="#download">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2v8m0 0 3-3m-3 3-3-3M3 12h10"/></svg>
-        下载 AnkiHub 0.2.4
+        下载 AnkiHub 1.1.2
       </a>
       <a class="btn btn-glass" href="#batch">先看怎么用</a>
     </div>
@@ -504,7 +504,7 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
         <div class="mock-title">AnkiHub</div>
         <div class="mock-status">
           <span class="conn-pill"><b></b>AnkiConnect v6</span>
-          <span>v0.2.4</span>
+          <span>v1.1.2</span>
         </div>
       </div>
       <div class="mock-body">
@@ -667,14 +667,14 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
           <li><span class="tick">✓</span>移动前预览命中张数，执行摘要确认再动手</li>
           <li><span class="tick">✓</span>挂载整棵子树：子牌组跟随改名，旧路径消失</li>
           <li><span class="tick">✓</span>整组合并：逐 500 张迁移，删除前复核源分组无残留</li>
-          <li><span class="tick">✓</span>来源列表与目标牌组支持输入关键词实时筛选</li>
+          <li><span class="tick">✓</span>来源列表覆盖全部子分组，可多选；勾选父级与子孙互斥，不重复计数</li>
         </ul>
       </div>
       <div class="panel reveal">
         <div class="panel-label"><span>MOVE · PRESERVE HISTORY</span><b>移动 250 张</b></div>
         <div class="move-row">
           <div class="source">
-            <small>来源 · 含全部子牌组</small>
+            <small>来源 · 可选根牌组或子分组</small>
             <div class="name">考试冲刺</div>
             <div class="sub">148 新 · 60 到期 · 1,240</div>
             <div class="chips"><span>新卡</span><span>今日到期</span></div>
@@ -788,11 +788,11 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
     <div class="download-head reveal">
       <div class="v">
         <img src="assets/icon.png" alt="AnkiHub 图标">
-        <div><b>AnkiHub</b><span>v0.2.4 · 2026-12-08</span></div>
+        <div><b>AnkiHub</b><span>v1.1.2 · 2026-12-08</span></div>
       </div>
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
         <span class="badge-ver">LATEST</span>
-        <span style="font-size:11px;color:var(--faint)">macOS 14.4 MB · Windows 3.8 MB</span>
+        <span style="font-size:11px;color:var(--faint)">macOS 13.7 MB · Windows 4.1 MB</span>
       </div>
     </div>
 
@@ -803,20 +803,20 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
           <span>macOS</span>
         </div>
         <h3>macOS · Universal</h3>
-        <p class="meta">AnkiHub_0.2.4_universal.dmg · 14.4 MB</p>
+        <p class="meta">AnkiHub_1.1.2_universal.dmg · 13.7 MB</p>
         <div class="spec">
           <div>系统<b>macOS 11+</b></div>
           <div>架构<b>arm64 + x64</b></div>
           <div>签名<b>未公证</b></div>
         </div>
-        <a class="btn btn-primary" href="https://github.com/andli0626/tools-anki-help/releases/download/v0.2.4/AnkiHub_0.2.4_universal.dmg">
+        <a class="btn btn-primary" href="https://github.com/andli0626/tools-anki-help/releases/download/v1.1.2/AnkiHub_1.1.2_universal.dmg">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2v8m0 0 3-3m-3 3-3-3M3 12h10"/></svg>
           下载 dmg
         </a>
         <div class="checks">
           <details>
             <summary>SHA-256</summary>
-            <div class="sha"><span>cb3e710cabe9ba0aadb476bedcbb3fc8c67920bcdbba644a7560c64d7d0803e2</span><button class="copy" data-copy="cb3e710cabe9ba0aadb476bedcbb3fc8c67920bcdbba644a7560c64d7d0803e2">复制</button></div>
+            <div class="sha"><span>d21d1ba7361e30b375c5a2c8f67f3208a085e48c0b752009b790a00bd45871e8</span><button class="copy" data-copy="d21d1ba7361e30b375c5a2c8f67f3208a085e48c0b752009b790a00bd45871e8">复制</button></div>
           </details>
         </div>
       </div>
@@ -827,21 +827,21 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
           <span>Windows</span>
         </div>
         <h3>Windows · x64</h3>
-        <p class="meta">AnkiHub_0.2.4_x64-setup.exe · 3.8 MB</p>
+        <p class="meta">AnkiHub_1.1.2_x64-setup.exe · 4.1 MB</p>
         <div class="spec">
           <div>系统<b>Windows 10/11</b></div>
           <div>架构<b>x64</b></div>
           <div>安装<b>NSIS / MSI</b></div>
         </div>
-        <a class="btn btn-primary" href="https://github.com/andli0626/tools-anki-help/releases/download/v0.2.4/AnkiHub_0.2.4_x64-setup.exe">
+        <a class="btn btn-primary" href="https://github.com/andli0626/tools-anki-help/releases/download/v1.1.2/AnkiHub_1.1.2_x64-setup.exe">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2v8m0 0 3-3m-3 3-3-3M3 12h10"/></svg>
           下载 exe
         </a>
-        <a class="sub-link" href="https://github.com/andli0626/tools-anki-help/releases/download/v0.2.4/AnkiHub_0.2.4_x64_en-US.msi">也可下载 MSI · 5.3 MB ↗</a>
+        <a class="sub-link" href="https://github.com/andli0626/tools-anki-help/releases/download/v1.1.2/AnkiHub_1.1.2_x64_en-US.msi">也可下载 MSI · 5.9 MB ↗</a>
         <div class="checks">
           <details>
             <summary>SHA-256</summary>
-            <div class="sha"><span>bcbe9b119a26473f07e642e8273016af475d097ff0b9e5d7bf43db50f302785b</span><button class="copy" data-copy="bcbe9b119a26473f07e642e8273016af475d097ff0b9e5d7bf43db50f302785b">复制</button></div>
+            <div class="sha"><span>59e579cc1214f45a32232c6b162b2fe9ef390e08521ee742bef7164149d13891</span><button class="copy" data-copy="59e579cc1214f45a32232c6b162b2fe9ef390e08521ee742bef7164149d13891">复制</button></div>
           </details>
         </div>
       </div>
@@ -863,7 +863,7 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
       <div class="inst reveal">
         <h3>macOS <span class="os">UNIVERSAL DMG</span></h3>
         <ol>
-          <li>双击 <b>AnkiHub_0.2.4_universal.dmg</b> 挂载，把 <b>AnkiHub.app</b> 拖进「应用程序」。</li>
+          <li>双击 <b>AnkiHub_1.1.2_universal.dmg</b> 挂载，把 <b>AnkiHub.app</b> 拖进「应用程序」。</li>
           <li>首次打开用 <b>右键 → 打开 → 再点一次「打开」</b>。应用未做开发者签名与公证，Gatekeeper 会拦一次。</li>
           <li>确认 Anki 正在运行、AnkiConnect 已安装，打开 AnkiHub，顶部出现「已连接」即成功。</li>
           <li>先点「立即备份」跑一次，再执行第一条批量操作。</li>
@@ -872,7 +872,7 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
       <div class="inst reveal">
         <h3>Windows <span class="os">X64 SETUP</span></h3>
         <ol>
-          <li>运行 <b>AnkiHub_0.2.4_x64-setup.exe</b>，按向导完成安装；也可以改用 msi。</li>
+          <li>运行 <b>AnkiHub_1.1.2_x64-setup.exe</b>，按向导完成安装；也可以改用 msi。</li>
           <li>若 SmartScreen 提示「Windows 已保护你的电脑」，点 <b>更多信息 → 仍要运行</b>。</li>
           <li>确认 Anki 正在运行、AnkiConnect 已安装，打开 AnkiHub，顶部出现「已连接」即成功。</li>
           <li>先点「立即备份」跑一次，再执行第一条批量操作。</li>
@@ -884,12 +884,50 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
   <section class="section" id="updates">
     <div class="reveal">
       <div class="eyebrow">07 / 版本更新</div>
-      <h2>0.2.4：窗口，<em>随手就能拖</em>。</h2>
-      <p class="lead">0.2.4 修复标题栏拖拽失效：以前只有标题栏空白处能拖动，点中标题文字或状态胶囊就拖不动。现在整个标题栏都是拖拽区域。</p>
+      <h2>1.1.2：发布页，<em>跟着版本走</em>。</h2>
+      <p class="lead">1.1.2 把产品发布页整个对齐到当前版本：下载直链、安装包体积与 SHA-256 全部指向 1.1.2，更新日志补齐 1.0.3 到 1.1.2 的每次变化；安装包重新构建并重发，功能与 1.1.1 一致。</p>
     </div>
     <div class="log">
       <div class="log-item now reveal">
-        <div class="log-top"><b>0.2.4</b><em>当前版本</em><time>2026-12-08</time></div>
+        <div class="log-top"><b>1.1.2</b><em>当前版本</em><time>2026-12-08</time></div>
+        <h4>发布页重做与安装包重发</h4>
+        <ul>
+          <li>发布页版本、下载直链、体积与 SHA-256 全部同步到 1.1.2</li>
+          <li>更新日志补齐 1.1.2 / 1.1.1 / 1.1.0 / 1.0.3，分组管理文案补上「子分组可作移动来源」</li>
+          <li>macOS Universal 与 Windows x64（NSIS / MSI）全量重建，latest.json 指向 1.1.2</li>
+          <li>功能与 1.1.1 一致，无数据格式变更，升级不需要迁移 collection</li>
+        </ul>
+      </div>
+      <div class="log-item reveal">
+        <div class="log-top"><b>1.1.1</b><time>2026-12-08</time></div>
+        <h4>更新体验修复</h4>
+        <ul>
+          <li>检查更新加 25 秒超时，超时明确提示「连接超时」，不再无限转圈</li>
+          <li>下载加 5 分钟超时；设置页可填更新代理，解决 GitHub 资源域名不可达</li>
+          <li>区分「未找到 latest.json」「签名校验失败」「连接超时」三类中文错误提示</li>
+        </ul>
+      </div>
+      <div class="log-item reveal">
+        <div class="log-top"><b>1.1.0</b><time>2026-12-08</time></div>
+        <h4>应用内自动更新与设置页</h4>
+        <ul>
+          <li>启动 2.5 秒后自动检查 GitHub 最新版本，后台下载并经 minisign 签名校验</li>
+          <li>设置页可手动检查更新、查看下载进度与当前版本</li>
+          <li>新增更新代理配置，适配国内网络环境</li>
+        </ul>
+      </div>
+      <div class="log-item reveal">
+        <div class="log-top"><b>1.0.3</b><time>2026-12-08</time></div>
+        <h4>卡片移动支持子分组</h4>
+        <ul>
+          <li>来源列表从只列根牌组改为根 + 全部子分组，按层级缩进、支持多选</li>
+          <li>勾选父级自动清空子孙、勾选子孙自动清空祖先，卡片数量不重复计数</li>
+          <li>后端统一 <code>::</code> 与集合内部 U+001F 分隔符，修复子分组匹配 0 张卡</li>
+          <li>牌组树补全缺失祖先牌组，与本机 Anki 主界面一致</li>
+        </ul>
+      </div>
+      <div class="log-item reveal">
+        <div class="log-top"><b>0.2.4</b><time>2026-12-08</time></div>
         <h4>修复窗口无法拖拽</h4>
         <ul>
           <li>标题栏改为深度拖拽区域，点标题文字、状态胶囊也能拖动窗口</li>
@@ -1045,10 +1083,10 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
     <h2>把整理牌组的时间，<br><em>还给复习</em>。</h2>
     <p>免费、本地、不登录。装好之后，它就在桌面里安静地等你。</p>
     <div class="hero-actions">
-      <a class="btn btn-primary" href="#download">下载 AnkiHub 0.2.4</a>
+      <a class="btn btn-primary" href="#download">下载 AnkiHub 1.1.2</a>
       <a class="btn btn-glass" href="https://github.com/andli0626/tools-anki-help" target="_blank" rel="noopener">查看源码</a>
     </div>
-    <div class="final-meta">macOS 11+ · Windows 10/11 x64 · v0.2.4 · 2026-12-08</div>
+    <div class="final-meta">macOS 11+ · Windows 10/11 x64 · v1.1.2 · 2026-12-08</div>
   </div>
 </section>
 
