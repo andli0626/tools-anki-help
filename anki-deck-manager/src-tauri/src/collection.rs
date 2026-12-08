@@ -202,7 +202,9 @@ pub fn build_tree(snap: &Snapshot) -> Result<Vec<DeckNode>, String> {
             .get(&id)
             .map(|v| v.iter().map(|k| node(*k, map, per, children)).collect())
             .unwrap_or_default();
-        kids.sort_by(|a, b| b.total.cmp(&a.total));
+        // 与 Anki 桌面端牌组树保持一致：同级按牌组名做字节序（Unicode 码位）排序，
+        // 而不是按卡片数量排序；中文按码位、英文数字按 ASCII 顺序，与 Anki 完全一致。
+        kids.sort_by(|a, b| a.name.cmp(&b.name));
         DeckNode {
             id: format!("d{id}"),
             name,
@@ -222,7 +224,8 @@ pub fn build_tree(snap: &Snapshot) -> Result<Vec<DeckNode>, String> {
         .map(|r| node(*r, &map, &per, &children))
         .filter(|n| !(n.name == "系统默认" && n.total == 0 && n.children.is_empty()))
         .collect();
-    out.sort_by(|a, b| b.total.cmp(&a.total));
+    // 根牌组同样按完整名称排序，保证顺序稳定且与 Anki 牌组列表一致。
+    out.sort_by(|a, b| a.full.cmp(&b.full));
     Ok(out)
 }
 

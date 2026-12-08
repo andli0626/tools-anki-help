@@ -149,13 +149,13 @@ const mountConflict = computed(() => {
 const mountValid = computed(() => !!mountNode.value && !!mountSel.value &&
   mountPreview.value !== mountSel.value && !mountParentInvalid.value && !mountConflict.value)
 const mountSubCount = computed(() => mountSel.value ? subtreeCount(mountSel.value) - 1 : 0)
+// 下拉候选直接沿用 Anki 牌组树的顺序（flatAll 已是按名称排序的前序遍历），
+// 不再用 localeCompare 重排，避免出现与 Anki 不一致的拼音顺序。
 const mountParentOptions = computed(() => flatAll.value
-  .filter(d => d.full !== mountSel.value && !d.full.startsWith(mountSel.value + '::'))
-  .sort((a, b) => a.full.localeCompare(b.full, 'zh-CN')))
+  .filter(d => d.full !== mountSel.value && !d.full.startsWith(mountSel.value + '::')))
 
 const mergeTargetOptions = computed(() => flatAll.value
-  .filter(d => d.full !== mergeSel.value && !d.full.startsWith(mergeSel.value + '::'))
-  .sort((a, b) => a.full.localeCompare(b.full, 'zh-CN')))
+  .filter(d => d.full !== mergeSel.value && !d.full.startsWith(mergeSel.value + '::')))
 const mergeSubCount = computed(() => mergeSel.value ? subtreeCount(mergeSel.value) - 1 : 0)
 const mergeValid = computed(() => !!mergeNode.value && !!mergeTarget.value &&
   mergeNode.value.total > 0)
@@ -629,7 +629,7 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
     <div class="t">AnkiHub</div>
     <div class="meta">
       <span class="pill"><span class="dot" :class="{ off: !health.connected }"></span>{{ health.connected ? `AnkiConnect v${health.api}` : '未连接' }}</span>
-      <span>v0.2.5</span>
+      <span>v0.2.6</span>
     </div>
   </div>
 
