@@ -27,6 +27,14 @@ const mountSel = ref('')
 const mountParent = ref('')
 const mergeSel = ref('')
 const mergeTarget = ref('')
+// 来源列表筛选与目标牌组可搜索下拉
+const moveQuery = ref('')
+const mountQuery = ref('')
+const mergeQuery = ref('')
+const mountSearch = ref('')
+const mergeSearch = ref('')
+const mountOpen = ref(false)
+const mergeOpen = ref(false)
 
 const delSel = ref(new Set())
 
@@ -138,6 +146,67 @@ const mergeTargetOptions = computed(() => flatAll.value
 const mergeSubCount = computed(() => mergeSel.value ? subtreeCount(mergeSel.value) - 1 : 0)
 const mergeValid = computed(() => !!mergeNode.value && !!mergeTarget.value &&
   mergeNode.value.total > 0)
+
+function filterRoots(list, q) {
+  const k = (q || '').trim().toLocaleLowerCase('zh-CN')
+  if (!k) return list
+  return list.filter(d => (d.full || '').toLocaleLowerCase('zh-CN').includes(k))
+}
+const moveRoots = computed(() => filterRoots(decks.value, moveQuery.value))
+const mountRoots = computed(() => filterRoots(decks.value, mountQuery.value))
+const mergeRoots = computed(() => filterRoots(decks.value, mergeQuery.value))
+
+const mountFiltered = computed(() => {
+  const k = mountSearch.value === mountParent.value ? '' : mountSearch.value.trim().toLocaleLowerCase('zh-CN')
+  return mountParentOptions.value
+    .filter(d => !k || d.full.toLocaleLowerCase('zh-CN').includes(k))
+    .slice(0, 80)
+})
+const mergeFiltered = computed(() => {
+  const k = mergeSearch.value === mergeTarget.value ? '' : mergeSearch.value.trim().toLocaleLowerCase('zh-CN')
+  return mergeTargetOptions.value
+    .filter(d => !k || d.full.toLocaleLowerCase('zh-CN').includes(k))
+    .slice(0, 80)
+})
+
+function pickMountSource(d) {
+  mountSel.value = d.full
+  mountParent.value = ''
+  mountSearch.value = ''
+  mountOpen.value = false
+}
+function onMountInput(e) {
+  mountSearch.value = e.target.value
+  mountParent.value = ''
+  mountOpen.value = true
+}
+function pickMountParent(p) {
+  mountParent.value = p.full
+  mountSearch.value = p.full
+  mountOpen.value = false
+}
+function pickMountRoot() {
+  mountParent.value = ''
+  mountSearch.value = '根级 · 直接放在顶层'
+  mountOpen.value = false
+}
+function pickMergeSource(d) {
+  mergeSel.value = d.full
+  mergeTarget.value = ''
+  mergeSearch.value = ''
+  mergeOpen.value = false
+}
+function onMergeInput(e) {
+  mergeSearch.value = e.target.value
+  mergeTarget.value = ''
+  mergeOpen.value = true
+}
+function pickMergeTarget(d) {
+  mergeTarget.value = d.full
+  mergeSearch.value = d.full
+  mergeOpen.value = false
+}
+
 const runLabel = computed(() => (run.value && ['分组变更', '牌组挂载', '整组合并'].includes(run.value.title)) ? run.value.title : '')
 
 const allDeckNames = computed(() => flatAll.value.map(r => r.full))
@@ -171,10 +240,12 @@ async function refreshDecks() {
     if (mountParent.value && (!fullSet.has(mountParent.value) ||
       mountParent.value === mountSel.value || mountParent.value.startsWith(mountSel.value + '::'))) {
       mountParent.value = ''
+      mountSearch.value = ''
     }
     if (mergeTarget.value && (!fullSet.has(mergeTarget.value) ||
       mergeTarget.value === mergeSel.value || mergeTarget.value.startsWith(mergeSel.value + '::'))) {
       mergeTarget.value = ''
+      mergeSearch.value = ''
     }
     if (!fullSet.has(renameDeck.value)) {
       const first = data[0]
@@ -356,6 +427,7 @@ async function doMerge() {
     run.value.active = false
     message.success(`合并完成：${fmt(r.done)} 张卡片已并入「${mergeTarget.value}」，原分组已删除`)
     mergeTarget.value = ''
+    mergeSearch.value = ''
     await refreshDecks()
   } catch (e) {
     run.value.active = false
@@ -427,7 +499,7 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
     <div class="t">AnkiHub</div>
     <div class="meta">
       <span class="pill"><span class="dot" :class="{ off: !health.connected }"></span>{{ health.connected ? `AnkiConnect v${health.api}` : '未连接' }}</span>
-      <span>v0.2.0</span>
+      <span>v0.2.1</span>
     </div>
   </div>
 
@@ -635,12 +707,17 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
           <div>
             <div class="glass card" style="margin-bottom:14px">
               <div class="card-head"><h3>1 · 来源</h3><span class="desc">默认含全部子牌组</span></div>
+              <div class="filter-row">
+                <input class="input filter" v-model="moveQuery" placeholder="筛选牌组，输入关键词…" />
+                <span class="filter-count">{{ moveRoots.length }} / {{ decks.length }}</span>
+              </div>
               <div class="scope-list">
-                <div v-for="d in decks" :key="d.id" class="scope-row" :class="{ on: moveSel === d.full }" @click="moveSel = d.full">
+                <div v-for="d in moveRoots" :key="d.id" class="scope-row" :class="{ on: moveSel === d.full }" @click="moveSel = d.full">
                   <span class="chk" :class="{ on: moveSel === d.full }"></span>
                   <span class="nm">{{ d.name }}</span>
                   <span class="meta">{{ fmt(d.new) }} 新 · 共 {{ fmt(d.total) }}</span>
                 </div>
+                <div v-if="!moveRoots.length" class="scope-empty">没有匹配的牌组</div>
               </div>
               <div style="display:flex;align-items:center;gap:10px;margin-top:12px">
                 <span class="muted" style="font-size:11px">卡片类型</span>
@@ -684,20 +761,37 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
           <div>
             <div class="glass card" style="margin-bottom:14px">
               <div class="card-head"><h3>1 · 要挂载的牌组</h3><span class="desc">整棵子树一起移动</span></div>
+              <div class="filter-row">
+                <input class="input filter" v-model="mountQuery" placeholder="筛选牌组，输入关键词…" />
+                <span class="filter-count">{{ mountRoots.length }} / {{ decks.length }}</span>
+              </div>
               <div class="scope-list">
-                <div v-for="d in decks" :key="d.id" class="scope-row" :class="{ on: mountSel === d.full }" @click="mountSel = d.full; mountParent = ''">
+                <div v-for="d in mountRoots" :key="d.id" class="scope-row" :class="{ on: mountSel === d.full }" @click="pickMountSource(d)">
                   <span class="chk" :class="{ on: mountSel === d.full }"></span>
                   <span class="nm">{{ d.name }}</span>
                   <span class="meta">{{ subtreeCount(d.full) }} 组 · {{ fmt(d.total) }} 张</span>
                 </div>
+                <div v-if="!mountRoots.length" class="scope-empty">没有匹配的牌组</div>
               </div>
             </div>
             <div class="glass card">
               <div class="card-head"><h3>2 · 挂到哪个分组下</h3><span class="desc">选择父牌组，或放回根级</span></div>
-              <select class="select" style="width:100%;height:34px" v-model="mountParent">
-                <option value="">根级 · 直接放在顶层</option>
-                <option v-for="p in mountParentOptions" :key="p.full" :value="p.full">{{ p.full }} · {{ fmt(p.total) }} 张</option>
-              </select>
+              <div class="combo">
+                <input class="input" :value="mountSearch" @input="onMountInput" @focus="mountOpen = true" @blur="mountOpen = false"
+                  placeholder="根级 / 输入关键词筛选父分组…" />
+                <span class="combo-caret">⌄</span>
+                <div v-if="mountOpen" class="combo-menu">
+                  <div class="combo-opt" @mousedown.prevent="pickMountRoot">
+                    <span class="opt-name">根级 · 直接放在顶层</span>
+                    <span class="opt-meta">不放进任何分组</span>
+                  </div>
+                  <div v-for="p in mountFiltered" :key="p.full" class="combo-opt" @mousedown.prevent="pickMountParent(p)">
+                    <span class="opt-name">{{ p.full }}</span>
+                    <span class="opt-meta">{{ fmt(p.total) }} 张</span>
+                  </div>
+                  <div v-if="!mountFiltered.length" class="combo-empty">没有匹配的分组</div>
+                </div>
+              </div>
               <div class="mount-preview">
                 <span class="muted">挂载后</span>
                 <b>{{ mountPreview || '—' }}</b>
@@ -731,20 +825,33 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
           <div>
             <div class="glass card" style="margin-bottom:14px">
               <div class="card-head"><h3>1 · 源分组</h3><span class="desc">含全部子牌组，卡片全部合并</span></div>
+              <div class="filter-row">
+                <input class="input filter" v-model="mergeQuery" placeholder="筛选源分组，输入关键词…" />
+                <span class="filter-count">{{ mergeRoots.length }} / {{ decks.length }}</span>
+              </div>
               <div class="scope-list">
-                <div v-for="d in decks" :key="d.id" class="scope-row" :class="{ on: mergeSel === d.full }" @click="mergeSel = d.full; mergeTarget = ''">
+                <div v-for="d in mergeRoots" :key="d.id" class="scope-row" :class="{ on: mergeSel === d.full }" @click="pickMergeSource(d)">
                   <span class="chk" :class="{ on: mergeSel === d.full }"></span>
                   <span class="nm">{{ d.name }}</span>
                   <span class="meta">{{ fmt(d.total) }} 张 · {{ subtreeCount(d.full) }} 组</span>
                 </div>
+                <div v-if="!mergeRoots.length" class="scope-empty">没有匹配的牌组</div>
               </div>
             </div>
             <div class="glass card">
               <div class="card-head"><h3>2 · 目标牌组</h3><span class="desc">合并后删除源分组</span></div>
-              <select class="select" style="width:100%;height:34px" v-model="mergeTarget">
-                <option value="">选择目标牌组…</option>
-                <option v-for="t in mergeTargetOptions" :key="t.full" :value="t.full">{{ t.full }} · {{ fmt(t.total) }} 张</option>
-              </select>
+              <div class="combo">
+                <input class="input" :value="mergeSearch" @input="onMergeInput" @focus="mergeOpen = true" @blur="mergeOpen = false"
+                  placeholder="输入关键词筛选，如 全栈 / 03…" />
+                <span class="combo-caret">⌄</span>
+                <div v-if="mergeOpen" class="combo-menu">
+                  <div v-for="t in mergeFiltered" :key="t.full" class="combo-opt" @mousedown.prevent="pickMergeTarget(t)">
+                    <span class="opt-name">{{ t.full }}</span>
+                    <span class="opt-meta">{{ fmt(t.total) }} 张</span>
+                  </div>
+                  <div v-if="!mergeFiltered.length" class="combo-empty">没有匹配的牌组</div>
+                </div>
+              </div>
               <div class="note danger" style="margin-top:12px"><span>⚠</span><span><b>不可撤销：</b>卡片全部迁走后，源分组及其子牌组会被删除；删除前会自动备份，并再次查询确认源分组已空。</span></div>
             </div>
           </div>
