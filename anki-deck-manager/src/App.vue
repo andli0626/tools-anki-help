@@ -629,7 +629,7 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
     <div class="t">AnkiHub</div>
     <div class="meta">
       <span class="pill"><span class="dot" :class="{ off: !health.connected }"></span>{{ health.connected ? `AnkiConnect v${health.api}` : '未连接' }}</span>
-      <span>v0.2.6</span>
+      <span>v1.0.2</span>
     </div>
   </div>
 
