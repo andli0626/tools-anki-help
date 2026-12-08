@@ -1,8 +1,12 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
+import { getCurrentWindow } from '@tauri-apps/api/window'
+import { PhysicalPosition } from '@tauri-apps/api/dpi'
 import { listen } from '@tauri-apps/api/event'
 import { message, dialog } from './ui'
+
+const appWin = getCurrentWindow()
 
 const view = ref(new URLSearchParams(location.search).get('v') || 'overview')
 const decks = ref([])
@@ -503,6 +507,113 @@ function useRename(full) {
 }
 
 let unlisten = []
+
+// —— 标题栏拖拽 ——
+// Tauri 内置 data-tauri-drag-region 依赖事件队列里的 NSEvent，异步 IPC 时拿不到有效
+// mouseDown，系统会丢弃拖拽（日志 "Window move completed without beginning"），表现为
+// 按住标题栏拖不动窗口。这里自行接管：按下记录光标与窗口位置，移动时按光标位移重设
+// 窗口坐标；窗口始终跟随光标，光标不会离开窗口，事件流也就不会断。
+const isMac = navigator.userAgent.includes('Macintosh')
+const NO_DRAG = 'button, a, input, select, textarea, label, summary, .meta, .pill'
+let lastDown = { t: 0, x: 0, y: 0 }
+let dragCtx = null
+
+function onTitleDown(e) {
+  if (!isMac) return
+  if (e.button !== 0) return
+  if (e.target.closest(NO_DRAG)) return
+
+  const now = Date.now()
+  // 双击标题栏：最大化 / 还原（误差 8px 内视为双击）
+  if (now - lastDown.t < 320 && Math.abs(e.screenX - lastDown.x) < 8 && Math.abs(e.screenY - lastDown.y) < 8) {
+    lastDown.t = 0
+    appWin.isMaximized().then(m => (m ? appWin.unmaximize() : appWin.maximize())).catch(() => {})
+    return
+  }
+  lastDown = { t: now, x: e.screenX, y: e.screenY }
+  prepareDrag(e)
+}
+
+async function prepareDrag(e) {
+  try {
+    const scale = await appWin.scaleFactor()
+    const pos = await appWin.outerPosition()
+    dragCtx = {
+      scale,
+      origin: pos,
+      startX: e.screenX,
+      startY: e.screenY,
+      grabX: e.screenX - pos.x / scale,
+      grabY: e.screenY - pos.y / scale,
+      wasMax: await appWin.isMaximized(),
+      moved: false,
+      busy: false,
+      frame: 0,
+      pending: null,
+    }
+    window.addEventListener('mousemove', onTitleMove, true)
+    window.addEventListener('mouseup', stopDrag, true)
+    window.addEventListener('blur', stopDrag)
+    document.addEventListener('mouseleave', stopDrag)
+  } catch (err) {
+    console.warn('prepare drag failed', err)
+  }
+}
+
+function onTitleMove(ev) {
+  const ctx = dragCtx
+  if (!ctx) return
+  if (ev.buttons === 0) { stopDrag(); return }
+  if (ctx.busy) return
+
+  if (!ctx.moved) {
+    if (Math.abs(ev.screenX - ctx.startX) < 3 && Math.abs(ev.screenY - ctx.startY) < 3) return
+    ctx.moved = true
+    // 最大化窗口开始拖动时先还原，并把标题栏重新贴到光标下方，避免窗口跳走
+    if (ctx.wasMax) {
+      ctx.wasMax = false
+      ctx.busy = true
+      const sx = ev.screenX, sy = ev.screenY
+      appWin.unmaximize()
+        .then(() => appWin.setPosition(new PhysicalPosition(
+          Math.round(sx * ctx.scale - ctx.grabX * ctx.scale),
+          Math.round(sy * ctx.scale - ctx.grabY * ctx.scale)
+        )))
+        .then(() => appWin.outerPosition())
+        .then(pos => {
+          ctx.origin = pos
+          ctx.startX = sx
+          ctx.startY = sy
+        })
+        .catch(err => console.warn('restore while dragging failed', err))
+        .finally(() => { ctx.busy = false })
+      return
+    }
+  }
+
+  ctx.pending = new PhysicalPosition(
+    Math.round(ctx.origin.x + (ev.screenX - ctx.startX) * ctx.scale),
+    Math.round(ctx.origin.y + (ev.screenY - ctx.startY) * ctx.scale)
+  )
+  if (!ctx.frame) ctx.frame = requestAnimationFrame(flushDrag)
+}
+
+function flushDrag() {
+  const ctx = dragCtx
+  if (!ctx) return
+  ctx.frame = 0
+  if (ctx.pending) appWin.setPosition(ctx.pending).catch(() => {})
+}
+
+function stopDrag() {
+  const ctx = dragCtx
+  dragCtx = null
+  window.removeEventListener('mousemove', onTitleMove, true)
+  window.removeEventListener('mouseup', stopDrag, true)
+  window.removeEventListener('blur', stopDrag)
+  document.removeEventListener('mouseleave', stopDrag)
+  if (ctx && ctx.frame) cancelAnimationFrame(ctx.frame)
+}
 onMounted(async () => {
   unlisten.push(await listen('op-progress', e => { if (run.value) Object.assign(run.value, e.payload) }))
   unlisten.push(await listen('deck-refresh', () => refreshDecks()))
@@ -514,11 +625,11 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
 
 <template>
 <div class="app">
-  <div class="titlebar" data-tauri-drag-region="deep">
+  <div class="titlebar" :data-tauri-drag-region="isMac ? null : 'deep'" @mousedown="onTitleDown">
     <div class="t">AnkiHub</div>
     <div class="meta">
       <span class="pill"><span class="dot" :class="{ off: !health.connected }"></span>{{ health.connected ? `AnkiConnect v${health.api}` : '未连接' }}</span>
-      <span>v0.2.4</span>
+      <span>v0.2.5</span>
     </div>
   </div>
 
