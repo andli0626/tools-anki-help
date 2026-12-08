@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>AnkiHub 图标预览</title>
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    margin: 0; padding: 40px 48px;
+    font: 14px/1.6 -apple-system, "SF Pro Text", "PingFang SC", system-ui, sans-serif;
+    background: #f5f5f7; color: #1d1d1f;
+  }
+  h2 { font-size: 15px; font-weight: 600; letter-spacing: .02em; margin: 0 0 16px; color: #6e6e73; }
+  section { margin-bottom: 40px; }
+  .card { background: #fff; border-radius: 18px; padding: 28px 32px; box-shadow: 0 1px 3px rgba(0,0,0,.06); }
+  .row { display: flex; align-items: flex-end; gap: 36px; flex-wrap: wrap; }
+  .dark { background: #1d1d1f; color: #f5f5f7; }
+  .dark h2 { color: #98989d; }
+  .fig { text-align: center; }
+  .fig span { display: block; margin-top: 10px; font-size: 11px; color: #86868b; }
+  .icon { display: block; }
+  .dock {
+    display: flex; align-items: flex-end; gap: 14px; padding: 14px 18px;
+    background: rgba(255,255,255,.72); backdrop-filter: blur(30px) saturate(180%);
+    border-radius: 22px; box-shadow: 0 10px 34px rgba(0,0,0,.18);
+    width: max-content;
+  }
+  .dock.dark { background: rgba(58,58,60,.62); }
+  .dock .other { width: 64px; height: 64px; border-radius: 14px;
+    background: linear-gradient(160deg,#d7d7dc,#b9b9c0); }
+  .dock .other.b { background: linear-gradient(160deg,#6ad2ff,#2f7bf6); }
+  .dock .other.c { background: linear-gradient(160deg,#ffb26b,#f2543d); }
+  .compare { display: flex; gap: 48px; align-items: center; }
+  .compare .col { text-align: center; }
+  .compare p { margin: 12px 0 0; font-size: 12px; color: #86868b; }
+  .new-tag { color: #0b63c9; font-weight: 600; }
+  .pal { display: flex; gap: 40px; align-items: flex-start; }
+  .pal .col { text-align: center; }
+  .pal b { display: block; margin-top: 12px; font-size: 13px; }
+  .pal small { color: #86868b; font-size: 11px; }
+  .badge { display:inline-block; margin-top:6px; font-size:10px; letter-spacing:.06em;
+    color:#0b63c9; background:rgba(11,99,201,.09); border-radius:20px; padding:3px 10px; }
+</style>
+</head>
+<body>
+
+<section>
+  <h2>方案对比（默认 F 丝绸蓝紫 3D）</h2>
+  <div class="card pal">
+    <div class="col">
+      <img class="icon" src="variants/silk.svg" width="220" height="220" alt="">
+      <b>F 丝绸蓝紫 Silk</b>
+      <small>3D 磨砂玻璃卡 · 浮雕瓦片</small>
+      <div class="badge">已采用</div>
+    </div>
+    <div class="col">
+      <img class="icon" src="variants/dream-deck.svg" width="220" height="220" alt="">
+      <b>D 梦境蓝紫 Dream</b>
+      <small>平面玻璃卡片堆</small>
+    </div>
+    <div class="col">
+      <img class="icon" src="variants/slate.svg" width="220" height="220" alt="">
+      <b>A 石墨蓝 Slate</b>
+      <small>抽象枢纽树（旧构图）</small>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>新旧对比</h2>
+  <div class="card compare">
+    <div class="col">
+      <img class="icon" src="../../icons_backup_20261208_ai/icon.png" width="180" height="180" alt="旧版">
+      <p>旧版（复刻 Anki 官方玻璃卡+心形）</p>
+    </div>
+    <div class="col">
+      <img class="icon" src="app-icon.svg" width="180" height="180" alt="新版">
+      <p class="new-tag">新版 · 3D 磨砂玻璃卡 + 浮雕 Anki 蓝紫瓦片</p>
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>大图（浅色 / 深色背景）</h2>
+  <div class="card row">
+    <img class="icon" src="app-icon.svg" width="360" height="360" alt="新版图标">
+    <div class="dark card" style="border-radius:18px">
+      <img class="icon" src="app-icon.svg" width="360" height="360" alt="新版图标">
+    </div>
+  </div>
+</section>
+
+<section>
+  <h2>尺寸梯度（16 → 256）</h2>
+  <div class="card row" style="align-items:center">
+    <div class="fig"><img class="icon" src="app-icon.svg" width="16" height="16" alt=""><span>16</span></div>
+    <div class="fig"><img class="icon" src="app-icon.svg" width="32" height="32" alt=""><span>32</span></div>
+    <div class="fig"><img class="icon" src="app-icon.svg" width="64" height="64" alt=""><span>64</span></div>
+    <div class="fig"><img class="icon" src="app-icon.svg" width="128" height="128" alt=""><span>128</span></div>
+    <div class="fig"><img class="icon" src="app-icon.svg" width="256" height="256" alt=""><span>256</span></div>
+  </div>
+</section>
+
+<section>
+  <h2>真实场景</h2>
+  <div class="card row" style="align-items:center">
+    <div class="dock">
+      <div class="other"></div>
+      <div class="other b"></div>
+      <img class="icon" src="app-icon.svg" width="64" height="64" alt="">
+      <div class="other c"></div>
+    </div>
+    <div class="dock dark">
+      <div class="other"></div>
+      <img class="icon" src="app-icon.svg" width="64" height="64" alt="">
+      <div class="other b"></div>
+    </div>
+  </div>
+</section>
+
+</body>
+</html>
