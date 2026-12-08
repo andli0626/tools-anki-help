@@ -19,9 +19,14 @@ const op = ref('easy')
 const batch = ref(60)
 const cardKind = ref('new')
 
+const groupMode = ref('cards')
 const moveSel = ref('')
 const moveType = ref('new')
 const moveTarget = ref('')
+const mountSel = ref('')
+const mountParent = ref('')
+const mergeSel = ref('')
+const mergeTarget = ref('')
 
 const delSel = ref(new Set())
 
@@ -33,7 +38,7 @@ const renameBusy = ref(false)
 const NAV = [
   { k: 'overview', n: '概览', i: '◎' },
   { k: 'status', n: '状态设置', i: '⇅' },
-  { k: 'move', n: '分组变更', i: '⇄' },
+  { k: 'move', n: '分组管理', i: '⇄' },
   { k: 'delete', n: '牌组删除', i: '⌫' },
   { k: 'rename', n: '牌组命名', i: '✎' },
   { k: 'logs', n: '备份与日志', i: '⤓' },
@@ -105,7 +110,37 @@ const moveCount = computed(() => {
   return { new: n.new, learn: n.learn, due: n.due, all: n.total }[moveType.value]
 })
 
-const allDeckNames = computed(() => allRows.value.map(r => r.full))
+const mountNode = computed(() => findNode(mountSel.value))
+const mergeNode = computed(() => findNode(mergeSel.value))
+const mountLeaf = computed(() => (mountSel.value || '').split('::').pop() || '')
+const mountPreview = computed(() => mountParent.value.trim()
+  ? `${mountParent.value.trim()}::${mountLeaf.value}`
+  : mountLeaf.value)
+const mountParentInvalid = computed(() => !!mountParent.value && (
+  mountParent.value === mountSel.value || mountParent.value.startsWith(mountSel.value + '::')
+))
+const mountConflict = computed(() => {
+  if (!mountSel.value) return false
+  const preview = mountPreview.value
+  if (preview === mountSel.value) return false
+  return flatAll.value.some(d => d.full === preview && !d.full.startsWith(mountSel.value + '::'))
+})
+const mountValid = computed(() => !!mountNode.value && !!mountSel.value &&
+  mountPreview.value !== mountSel.value && !mountParentInvalid.value && !mountConflict.value)
+const mountSubCount = computed(() => mountSel.value ? subtreeCount(mountSel.value) - 1 : 0)
+const mountParentOptions = computed(() => flatAll.value
+  .filter(d => d.full !== mountSel.value && !d.full.startsWith(mountSel.value + '::'))
+  .sort((a, b) => a.full.localeCompare(b.full, 'zh-CN')))
+
+const mergeTargetOptions = computed(() => flatAll.value
+  .filter(d => d.full !== mergeSel.value && !d.full.startsWith(mergeSel.value + '::'))
+  .sort((a, b) => a.full.localeCompare(b.full, 'zh-CN')))
+const mergeSubCount = computed(() => mergeSel.value ? subtreeCount(mergeSel.value) - 1 : 0)
+const mergeValid = computed(() => !!mergeNode.value && !!mergeTarget.value &&
+  mergeNode.value.total > 0)
+const runLabel = computed(() => (run.value && ['分组变更', '牌组挂载', '整组合并'].includes(run.value.title)) ? run.value.title : '')
+
+const allDeckNames = computed(() => flatAll.value.map(r => r.full))
 const delCards = computed(() => decks.value.filter(d => delSel.value.has(d.full)).reduce((a, d) => a + d.total, 0))
 
 async function refreshDecks() {
@@ -131,6 +166,16 @@ async function refreshDecks() {
     delSel.value = new Set([...prevDel].filter(f => fullSet.has(f)))
 
     if (!fullSet.has(moveSel.value)) moveSel.value = best ? best.full : ''
+    if (!fullSet.has(mountSel.value)) mountSel.value = best ? best.full : ''
+    if (!fullSet.has(mergeSel.value)) mergeSel.value = best ? best.full : ''
+    if (mountParent.value && (!fullSet.has(mountParent.value) ||
+      mountParent.value === mountSel.value || mountParent.value.startsWith(mountSel.value + '::'))) {
+      mountParent.value = ''
+    }
+    if (mergeTarget.value && (!fullSet.has(mergeTarget.value) ||
+      mergeTarget.value === mergeSel.value || mergeTarget.value.startsWith(mergeSel.value + '::'))) {
+      mergeTarget.value = ''
+    }
     if (!fullSet.has(renameDeck.value)) {
       const first = data[0]
       if (first) { renameDeck.value = first.full; renameNew.value = first.full }
@@ -270,6 +315,55 @@ async function doMove() {
   }
 }
 
+
+async function doMount() {
+  if (!mountValid.value) {
+    if (mountParentInvalid.value) return message.warning('不能挂到它自己的子牌组下面')
+    if (mountConflict.value) return message.warning(`目标位置已有同名「${mountPreview.value}」`)
+    return message.warning(mountPreview.value === mountSel.value ? '已经在该分组下' : '请先选择要挂载的牌组和分组')
+  }
+  const ok = await confirm(
+    '挂载牌组到分组',
+    `将「${mountSel.value}」连同 ${mountSubCount.value} 个子牌组、${fmt(mountNode.value.total)} 张卡片挂到「${mountParent.value || '根级'}」下，新名称为「${mountPreview.value}」。原位置会删除空壳牌组，学习进度与 revlog 保留。`,
+    false
+  )
+  if (!ok) return
+  run.value = { active: true, done: 0, total: mountNode.value.total, failed: 0, title: '牌组挂载' }
+  try {
+    const r = await invoke('mount_deck', { deck: mountSel.value, parent: mountParent.value.trim() })
+    run.value.active = false
+    message.success(`挂载完成：迁移 ${fmt(r.done)} 张卡片，原牌组空壳已删除`)
+    await refreshDecks()
+  } catch (e) {
+    run.value.active = false
+    message.error(String(e))
+    await refreshDecks()
+  }
+}
+
+async function doMerge() {
+  if (!mergeTarget.value) return message.warning('请选择目标牌组')
+  if (!mergeNode.value || mergeNode.value.total === 0) return message.warning('源分组没有卡片可合并')
+  const ok = await confirm(
+    '合并整组并删除原牌组',
+    `将「${mergeSel.value}」及其 ${mergeSubCount.value} 个子牌组下的 ${fmt(mergeNode.value.total)} 张卡片全部移动到「${mergeTarget.value}」，保留学习进度与 revlog；确认源分组已空后，删除原牌组。执行前自动备份。`,
+    true
+  )
+  if (!ok) return
+  run.value = { active: true, done: 0, total: mergeNode.value.total, failed: 0, title: '整组合并' }
+  try {
+    const r = await invoke('merge_group', { source: mergeSel.value, target: mergeTarget.value.trim() })
+    run.value.active = false
+    message.success(`合并完成：${fmt(r.done)} 张卡片已并入「${mergeTarget.value}」，原分组已删除`)
+    mergeTarget.value = ''
+    await refreshDecks()
+  } catch (e) {
+    run.value.active = false
+    message.error(String(e))
+    await refreshDecks()
+  }
+}
+
 async function doDelete() {
   if (!delSel.value.size) return
   const ok = await confirm('不可撤销：删除牌组', `将删除 ${delSel.value.size} 个牌组、连带 ${fmt(delCards.value)} 张卡片与复习历史。执行前会自动备份 collection.anki2。`, true)
@@ -333,7 +427,7 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
     <div class="t">AnkiHub</div>
     <div class="meta">
       <span class="pill"><span class="dot" :class="{ off: !health.connected }"></span>{{ health.connected ? `AnkiConnect v${health.api}` : '未连接' }}</span>
-      <span>v0.1.3</span>
+      <span>v0.2.0</span>
     </div>
   </div>
 
@@ -510,18 +604,34 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
         </div>
       </template>
 
-      <!-- 分组变更 -->
+      <!-- 分组管理 -->
       <template v-else-if="view === 'move'">
         <div class="page-hd">
-          <div><h1>分组变更</h1><div class="desc">按卡片类型筛选后移动到目标牌组，保留学习进度与复习历史 · 默认「新卡」</div></div>
+          <div><h1>分组管理</h1><div class="desc">卡片批量移动 · 牌组整棵挂载 · 整组合并并删除原牌组，所有写操作前自动备份</div></div>
         </div>
 
-        <div v-if="run && run.title === '分组变更'" class="glass progress">
-          <div class="top"><span>分组变更 · 已完成 {{ fmt(run.done) }} / {{ fmt(run.total) }}</span><span v-if="run.failed" style="color:#c0271e">失败 {{ fmt(run.failed) }}</span></div>
+        <div class="modes glass">
+          <div class="mode" :class="{ on: groupMode === 'cards' }" @click="groupMode = 'cards'">
+            <span class="m-ico">⇄</span>
+            <span><b>卡片移动</b><em>按新卡 / 学习中 / 待复习筛选，移动到目标牌组</em></span>
+          </div>
+          <div class="mode" :class="{ on: groupMode === 'mount' }" @click="groupMode = 'mount'">
+            <span class="m-ico">↳</span>
+            <span><b>牌组挂到分组</b><em>整棵子树挂到指定父组，保留进度与 revlog</em></span>
+          </div>
+          <div class="mode" :class="{ on: groupMode === 'merge' }" @click="groupMode = 'merge'">
+            <span class="m-ico">⊟</span>
+            <span><b>整组合并</b><em>整组卡片并入目标牌组，确认已空后删除原牌组</em></span>
+          </div>
+        </div>
+
+        <div v-if="runLabel" class="glass progress">
+          <div class="top"><span>{{ runLabel }} · 已完成 {{ fmt(run.done) }} / {{ fmt(run.total) }}</span><span v-if="run.failed" style="color:#c0271e">失败 {{ fmt(run.failed) }}</span></div>
           <div class="pbar"><i :style="{ width: Math.round(run.done / Math.max(1, run.total) * 100) + '%' }"></i></div>
         </div>
 
-        <div class="grid-2b">
+        <!-- 卡片移动 -->
+        <div v-if="groupMode === 'cards'" class="grid-2b">
           <div>
             <div class="glass card" style="margin-bottom:14px">
               <div class="card-head"><h3>1 · 来源</h3><span class="desc">默认含全部子牌组</span></div>
@@ -545,9 +655,10 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
 
             <div class="glass card">
               <div class="card-head"><h3>2 · 目标牌组</h3><span class="desc">输入 :: 自动创建层级</span></div>
-              <input class="input" v-model="moveTarget" placeholder="例如 全栈开发::03-开发" />
+              <input class="input" v-model="moveTarget" list="deck-targets" placeholder="例如 全栈开发::03-开发" />
+              <datalist id="deck-targets"><option v-for="n in allDeckNames" :key="n" :value="n"></option></datalist>
               <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">
-                <span v-for="t in ['管项目::研发代表','全栈开发::03-开发','AI智能体','归档']" :key="t" class="tag outline" style="cursor:pointer" @click="moveTarget = t">{{ t }}</span>
+                <span v-for="t in allDeckNames.slice(0, 4)" :key="t" class="tag outline" style="cursor:pointer" @click="moveTarget = t">{{ t }}</span>
               </div>
               <div class="note info" style="margin-top:12px"><span>ⓘ</span><span>移动保留 queue、type、interval、factor、reps 与 revlog。</span></div>
             </div>
@@ -560,9 +671,96 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
               <div class="kv-row"><span class="k">目标</span><span class="v">{{ moveTarget || '未填写' }}</span></div>
               <div class="kv-row"><span class="k">类型</span><span class="v">{{ { new: '新卡', learn: '学习中', due: '待复习', all: '全部' }[moveType] }}</span></div>
               <div class="kv-row"><span class="k">将移动</span><span class="v">{{ fmt(moveCount) }} 张</span></div>
+              <div class="kv-row"><span class="k">备份</span><span class="v"><span class="tag green">执行前自动</span></span></div>
             </div>
             <button class="btn primary" style="width:100%;margin-top:14px;height:34px" :disabled="!!(run && run.active) || !moveTarget || !moveCount" @click="doMove">
               移动 {{ fmt(moveCount) }} 张卡片
+            </button>
+          </div>
+        </div>
+
+        <!-- 牌组挂载 -->
+        <div v-else-if="groupMode === 'mount'" class="grid-2b">
+          <div>
+            <div class="glass card" style="margin-bottom:14px">
+              <div class="card-head"><h3>1 · 要挂载的牌组</h3><span class="desc">整棵子树一起移动</span></div>
+              <div class="scope-list">
+                <div v-for="d in decks" :key="d.id" class="scope-row" :class="{ on: mountSel === d.full }" @click="mountSel = d.full; mountParent = ''">
+                  <span class="chk" :class="{ on: mountSel === d.full }"></span>
+                  <span class="nm">{{ d.name }}</span>
+                  <span class="meta">{{ subtreeCount(d.full) }} 组 · {{ fmt(d.total) }} 张</span>
+                </div>
+              </div>
+            </div>
+            <div class="glass card">
+              <div class="card-head"><h3>2 · 挂到哪个分组下</h3><span class="desc">选择父牌组，或放回根级</span></div>
+              <select class="select" style="width:100%;height:34px" v-model="mountParent">
+                <option value="">根级 · 直接放在顶层</option>
+                <option v-for="p in mountParentOptions" :key="p.full" :value="p.full">{{ p.full }} · {{ fmt(p.total) }} 张</option>
+              </select>
+              <div class="mount-preview">
+                <span class="muted">挂载后</span>
+                <b>{{ mountPreview || '—' }}</b>
+                <span v-if="mountConflict" class="tag red">同名冲突</span>
+                <span v-else-if="mountPreview === mountSel" class="tag warn">已在当前位置</span>
+                <span v-else class="tag green">可挂载</span>
+              </div>
+              <div class="note info" style="margin-top:12px"><span>ⓘ</span><span>保留子牌组结构与全部卡片进度；原位置会删除空壳牌组，不会创建同名副本。</span></div>
+              <div v-if="mountParentInvalid" class="note danger" style="margin-top:8px"><span>⚠</span><span>不能把牌组挂到它自己或它的子牌组下面。</span></div>
+            </div>
+          </div>
+
+          <div class="glass card">
+            <div class="card-head"><h3>3 · 挂载摘要</h3></div>
+            <div class="kv">
+              <div class="kv-row"><span class="k">原牌组</span><span class="v">{{ mountSel || '未选择' }}</span></div>
+              <div class="kv-row"><span class="k">挂到</span><span class="v">{{ mountParent || '根级' }}</span></div>
+              <div class="kv-row"><span class="k">新名称</span><span class="v" style="word-break:break-all">{{ mountPreview || '—' }}</span></div>
+              <div class="kv-row"><span class="k">子牌组</span><span class="v">{{ fmt(mountSubCount) }} 个</span></div>
+              <div class="kv-row"><span class="k">卡片</span><span class="v">{{ fmt(mountNode?.total || 0) }} 张</span></div>
+              <div class="kv-row"><span class="k">备份</span><span class="v"><span class="tag green">执行前自动</span></span></div>
+            </div>
+            <button class="btn primary" style="width:100%;margin-top:14px;height:34px" :disabled="!!(run && run.active) || !mountValid" @click="doMount">
+              挂载到该分组
+            </button>
+          </div>
+        </div>
+
+        <!-- 整组合并 -->
+        <div v-else class="grid-2b">
+          <div>
+            <div class="glass card" style="margin-bottom:14px">
+              <div class="card-head"><h3>1 · 源分组</h3><span class="desc">含全部子牌组，卡片全部合并</span></div>
+              <div class="scope-list">
+                <div v-for="d in decks" :key="d.id" class="scope-row" :class="{ on: mergeSel === d.full }" @click="mergeSel = d.full; mergeTarget = ''">
+                  <span class="chk" :class="{ on: mergeSel === d.full }"></span>
+                  <span class="nm">{{ d.name }}</span>
+                  <span class="meta">{{ fmt(d.total) }} 张 · {{ subtreeCount(d.full) }} 组</span>
+                </div>
+              </div>
+            </div>
+            <div class="glass card">
+              <div class="card-head"><h3>2 · 目标牌组</h3><span class="desc">合并后删除源分组</span></div>
+              <select class="select" style="width:100%;height:34px" v-model="mergeTarget">
+                <option value="">选择目标牌组…</option>
+                <option v-for="t in mergeTargetOptions" :key="t.full" :value="t.full">{{ t.full }} · {{ fmt(t.total) }} 张</option>
+              </select>
+              <div class="note danger" style="margin-top:12px"><span>⚠</span><span><b>不可撤销：</b>卡片全部迁走后，源分组及其子牌组会被删除；删除前会自动备份，并再次查询确认源分组已空。</span></div>
+            </div>
+          </div>
+
+          <div class="glass card">
+            <div class="card-head"><h3>3 · 合并摘要</h3></div>
+            <div class="kv">
+              <div class="kv-row"><span class="k">源分组</span><span class="v">{{ mergeSel || '未选择' }}</span></div>
+              <div class="kv-row"><span class="k">目标牌组</span><span class="v" style="word-break:break-all">{{ mergeTarget || '未选择' }}</span></div>
+              <div class="kv-row"><span class="k">子牌组</span><span class="v">{{ fmt(mergeSubCount) }} 个</span></div>
+              <div class="kv-row"><span class="k">将合并</span><span class="v">{{ fmt(mergeNode?.total || 0) }} 张</span></div>
+              <div class="kv-row"><span class="k">原牌组</span><span class="v"><span class="tag red">合并后删除</span></span></div>
+              <div class="kv-row"><span class="k">备份</span><span class="v"><span class="tag green">执行前自动</span></span></div>
+            </div>
+            <button class="btn danger" style="width:100%;margin-top:14px;height:34px" :disabled="!!(run && run.active) || !mergeValid" @click="doMerge">
+              合并 {{ fmt(mergeNode?.total || 0) }} 张并删除原分组
             </button>
           </div>
         </div>

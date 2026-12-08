@@ -250,6 +250,7 @@ pub async fn move_cards(
     if total == 0 {
         return Ok(RunResult { matched: 0, done: 0, failed: 0, error: None });
     }
+    let backup = make_backup().await?;
     ac("createDeck", json!({ "deck": target })).await?;
     let mut done = 0usize;
     let mut failed = 0usize;
@@ -274,7 +275,12 @@ pub async fn move_cards(
         "分组变更",
         &format!("{} 个牌组 → {}", deck_total, target),
         done as i64,
-        &format!("成功 {} / 失败 {}", done, failed),
+        &format!(
+            "成功 {} / 失败 {} · 备份 {}",
+            done,
+            failed,
+            backup
+        ),
     );
     Ok(RunResult { matched: total, done, failed, error: first_err })
 }
@@ -292,14 +298,21 @@ pub async fn delete_decks(
     Ok("已删除".into())
 }
 
-#[tauri::command]
-pub async fn rename_online(
-    app: AppHandle,
-    old: String,
-    new: String,
-) -> Result<RunResult, String> {
+/// 在线迁移的核心实现：建新牌组 → 逐组移卡 → 全部成功后删除旧牌组。
+/// 不做备份、不写日志，由调用方负责，避免 mount / rename 重复实现。
+pub async fn rename_online_core<F>(
+    old: &str,
+    new: &str,
+    progress: &mut F,
+) -> Result<RunResult, String>
+where
+    F: FnMut(usize, usize, usize) + Send,
+{
+    if old == new {
+        return Err("新旧名称相同，无需迁移".into());
+    }
     let snap = tauri::async_runtime::spawn_blocking({
-        let old = old.clone();
+        let old = old.to_string();
         move || -> Result<(Vec<(String, i64, Vec<i64>)>,), String> {
             let snap = collection::snapshot()?;
             let map = collection::deck_map(&snap)?;
@@ -320,22 +333,45 @@ pub async fn rename_online(
     if decks.is_empty() {
         return Err("未找到该牌组".into());
     }
-    let total: usize = decks.iter().map(|d| d.2.len()).sum();
+
+    // 目标名称不能覆盖一个已存在、且不属于本次迁移源的牌组，否则会变成隐式合并。
+    let existing: std::collections::HashSet<String> = collection::deck_map(
+        &collection::snapshot().map_err(|e| e)?,
+    )
+    .map_err(|e| e)?
+    .into_iter()
+    .map(|(_, n)| n)
+    .collect();
+    let source_names: std::collections::HashSet<String> =
+        decks.iter().map(|d| d.0.clone()).collect();
+    let target_names: Vec<String> = decks
+        .iter()
+        .map(|(name, _, _)| {
+            let rest = name.strip_prefix(old).unwrap_or("");
+            format!("{new}{rest}").replace('\u{1f}', "::")
+        })
+        .collect();
+    for name in &target_names {
+        let internal = name.replace("::", "\u{1f}");
+        if existing.contains(&internal) && !source_names.contains(&internal) {
+            return Err(format!("目标名称已存在：{name}"));
+        }
+    }
+
     // 1. 依次创建新牌组
-    for (name, _, _) in decks.iter() {
-        let rest = name.strip_prefix(&old).unwrap_or("");
-        let new_name = format!("{new}{rest}").replace('\u{1f}', "::");
-        ac("createDeck", json!({ "deck": new_name })).await?;
+    for name in target_names.iter() {
+        ac("createDeck", json!({ "deck": name })).await?;
     }
     // 2. 逐牌组移卡
+    let total: usize = decks.iter().map(|d| d.2.len()).sum();
     let mut done = 0usize;
     let mut failed = 0usize;
-    emit_progress(&app, 0, total, 0);
+    progress(0, total, 0);
     for (name, _, ids) in decks.iter() {
         if ids.is_empty() {
             continue;
         }
-        let rest = name.strip_prefix(&old).unwrap_or("");
+        let rest = name.strip_prefix(old).unwrap_or("");
         let new_name = format!("{new}{rest}").replace('\u{1f}', "::");
         for chunk in ids.chunks(500) {
             let cards: Vec<i64> = chunk.to_vec();
@@ -343,21 +379,217 @@ pub async fn rename_online(
                 Ok(_) => done += chunk.len(),
                 Err(_) => failed += chunk.len(),
             }
-            emit_progress(&app, done, total, failed);
+            progress(done, total, failed);
         }
     }
-    // 3. 删除旧牌组（含子牌组），此时卡片已迁空；有失败时保留旧牌组，避免丢卡
+    // 3. 有失败时保留旧牌组，避免丢卡
     if failed > 0 {
         return Err(format!(
             "有 {} 张卡片未能迁移，已保留旧牌组「{}」，请检查后重试",
             failed, old
         ));
     }
-    let old_names: Vec<String> = decks.iter().map(|d| d.0.replace('\u{1f}', "::")).collect();
-    ac("deleteDecks", json!({ "decks": old_names, "cardsToo": true })).await?;
-    let _ = app.emit("deck-refresh", json!({}));
-    write_log("牌组重命名（在线）", &format!("{} → {}", old, new), done as i64, &format!("成功 {} / 失败 {}", done, failed));
+    // 4. 删除旧牌组（含子牌组），此时卡片已迁空
+    // 只删根牌组；AnkiConnect 会连带删除它的子牌组。
+    ac("deleteDecks", json!({ "decks": [old], "cardsToo": true })).await?;
     Ok(RunResult { matched: total, done, failed, error: None })
+}
+
+#[tauri::command]
+pub async fn rename_online(
+    app: AppHandle,
+    old: String,
+    new: String,
+) -> Result<RunResult, String> {
+    if old.trim().is_empty() || new.trim().is_empty() {
+        return Err("牌组名称不能为空".into());
+    }
+    let backup = make_backup().await?;
+    let mut cb = |d: usize, t: usize, f: usize| emit_progress(&app, d, t, f);
+    let result = rename_online_core(old.trim(), new.trim(), &mut cb).await?;
+    let _ = app.emit("deck-refresh", json!({}));
+    write_log(
+        "牌组重命名（在线）",
+        &format!("{} → {}", old, new),
+        result.done as i64,
+        &format!("成功 {} / 失败 {} · 备份 {}", result.done, result.failed, backup),
+    );
+    Ok(result)
+}
+
+fn deck_query(name: &str) -> String {
+    format!("deck:\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+async fn source_has_cards(names: &[String]) -> Result<usize, String> {
+    let mut remaining = 0usize;
+    for name in names {
+        let cards = ac("findCards", json!({ "query": deck_query(name) })).await?;
+        remaining += cards.as_array().map(|a| a.len()).unwrap_or(0);
+    }
+    Ok(remaining)
+}
+
+/// 把一棵牌组子树整棵挂到另一个分组下；old 只需要给当前完整名，
+/// 子牌组会按同名后缀一起迁移，学习进度与 revlog 原样保留。
+#[tauri::command]
+pub async fn mount_deck(
+    app: AppHandle,
+    deck: String,
+    parent: String,
+) -> Result<RunResult, String> {
+    let deck = deck.trim().trim_end_matches("::").to_string();
+    let parent = parent.trim().trim_end_matches("::").to_string();
+    if deck.is_empty() {
+        return Err("请先选择要挂载的牌组".into());
+    }
+    if !parent.is_empty() && (parent == deck || parent.starts_with(&format!("{deck}::"))) {
+        return Err("不能把牌组挂到它自己或它的子牌组下面".into());
+    }
+    let leaf = deck.rsplit("::").next().unwrap_or(&deck);
+    let new_name = if parent.is_empty() {
+        leaf.to_string()
+    } else {
+        format!("{parent}::{leaf}")
+    };
+    if new_name == deck {
+        return Err("已经在该分组下，无需挂载".into());
+    }
+    let backup = make_backup().await?;
+    let mut cb = |d: usize, t: usize, f: usize| emit_progress(&app, d, t, f);
+    let result = rename_online_core(&deck, &new_name, &mut cb).await?;
+    let _ = app.emit("deck-refresh", json!({}));
+    write_log(
+        "牌组挂载",
+        &format!("{} → {}", deck, new_name),
+        result.done as i64,
+        &format!(
+            "成功 {} / 失败 {} · 备份 {}",
+            result.done,
+            result.failed,
+            backup
+        ),
+    );
+    Ok(result)
+}
+
+/// 把某个分组（含全部子牌组）下的所有卡片合并到目标牌组，确认源分组已空后再删除原牌组。
+pub async fn merge_group_core<F>(
+    source: &str,
+    target: &str,
+    progress: &mut F,
+) -> Result<RunResult, String>
+where
+    F: FnMut(usize, usize, usize) + Send,
+{
+    let source = source.trim().trim_end_matches("::").to_string();
+    let target = target.trim().trim_end_matches("::").to_string();
+    if source.is_empty() || target.is_empty() {
+        return Err("源分组和目标牌组不能为空".into());
+    }
+    if target == source || target.starts_with(&format!("{source}::")) {
+        return Err("目标牌组不能是源分组自己或它的子牌组".into());
+    }
+
+    let (names, ids) = tauri::async_runtime::spawn_blocking({
+        let source = source.clone();
+        move || -> Result<(Vec<String>, Vec<i64>), String> {
+            let snap = collection::snapshot()?;
+            let map = collection::deck_map(&snap)?;
+            // 集合内部的牌组名用 \u{1f} 分隔层级，这里统一成内部格式再比对，
+            // 否则对「父组::子组」这类嵌套源分组会误报“未找到分组”。
+            let source_db = source.replace("::", "\u{1f}");
+            let prefix = format!("{}\u{1f}", source_db);
+            let mut names: Vec<String> = map
+                .into_iter()
+                .filter(|(_, n)| n == &source_db || n.starts_with(&prefix))
+                .map(|(_, n)| n.replace('\u{1f}', "::"))
+                .collect();
+            names.sort();
+            let ids = collection::card_ids(&[source_db.clone()], Filter::All, None)?;
+            Ok((names, ids))
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    if names.is_empty() {
+        return Err(format!("未找到分组「{source}」"));
+    }
+    let total = ids.len();
+    if total == 0 {
+        return Ok(RunResult { matched: 0, done: 0, failed: 0, error: None });
+    }
+
+    let backup = make_backup().await?;
+    ac("createDeck", json!({ "deck": target })).await?;
+    let mut done = 0usize;
+    let mut failed = 0usize;
+    let mut first_err: Option<String> = None;
+    progress(0, total, 0);
+    for chunk in ids.chunks(500) {
+        let cards: Vec<i64> = chunk.to_vec();
+        match ac("changeDeck", json!({ "cards": cards, "deck": target })).await {
+            Ok(_) => done += chunk.len(),
+            Err(e) => {
+                failed += chunk.len();
+                if first_err.is_none() {
+                    first_err = Some(e);
+                }
+            }
+        }
+        progress(done, total, failed);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    if failed > 0 {
+        let msg = format!(
+            "有 {failed} 张卡片未能合并，已保留原分组「{source}」：{}",
+            first_err.unwrap_or_else(|| "未知错误".into())
+        );
+        write_log("整组合并", &format!("{source} → {target}"), done as i64, &msg);
+        return Err(msg);
+    }
+
+    // 删除前用 AnkiConnect 再查一次源子树，确认没有残留卡片；查询失败则保留原牌组。
+    match source_has_cards(&names).await {
+        Ok(0) => {}
+        Ok(n) => {
+            let msg = format!("源分组仍有 {n} 张卡片未迁走，已保留原牌组「{source}」");
+            write_log("整组合并", &format!("{source} → {target}"), done as i64, &msg);
+            return Err(msg);
+        }
+        Err(e) => {
+            let msg = format!("删除前校验失败，已保留原牌组「{source}」：{e}");
+            write_log("整组合并", &format!("{source} → {target}"), done as i64, &msg);
+            return Err(msg);
+        }
+    }
+
+    // 只删源分组根节点；子树由 AnkiConnect 一起删除，避免重复删子牌组报 Deck not found。
+    ac("deleteDecks", json!({ "decks": [source.clone()], "cardsToo": true })).await?;
+    write_log(
+        "整组合并",
+        &format!("{source} → {target}"),
+        done as i64,
+        &format!(
+            "成功 {} / 失败 0 · 删除旧牌组 {} 个 · 备份 {}",
+            done,
+            names.len(),
+            backup
+        ),
+    );
+    Ok(RunResult { matched: total, done, failed: 0, error: None })
+}
+
+#[tauri::command]
+pub async fn merge_group(
+    app: AppHandle,
+    source: String,
+    target: String,
+) -> Result<RunResult, String> {
+    let mut cb = |d: usize, t: usize, f: usize| emit_progress(&app, d, t, f);
+    let result = merge_group_core(&source, &target, &mut cb).await;
+    let _ = app.emit("deck-refresh", json!({}));
+    result
 }
 
 #[tauri::command]

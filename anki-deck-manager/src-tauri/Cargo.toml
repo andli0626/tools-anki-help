@@ -1,7 +1,7 @@
 [package]
 name = "anki-deck-manager"
 default-run = "anki-deck-manager"
-version = "0.1.3"
+version = "0.2.0"
 description = "Anki deck batch manager"
 edition = "2021"
 

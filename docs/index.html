@@ -3,12 +3,12 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>AnkiHub 0.1.3 — 把 Anki 牌组，放到一张更清楚的桌面上</title>
+<title>AnkiHub 0.2.0 — 把 Anki 牌组，放到一张更清楚的桌面上</title>
 <meta name="description" content="AnkiHub 是 macOS 与 Windows 上的 Anki 桌面管理器：批量处理新卡与今日到期复习卡、移动分组、重命名、删除牌组，写前自动备份。">
 <meta name="theme-color" content="#f5f5f7">
 <link rel="icon" href="assets/icon.png">
-<meta property="og:title" content="AnkiHub 0.1.3 — Anki 牌组桌面管理器">
-<meta property="og:description" content="批量新卡 / 复习卡、同步最新牌组、分组变更、重命名与删除。macOS 与 Windows 免费下载。">
+<meta property="og:title" content="AnkiHub 0.2.0 — Anki 牌组桌面管理器">
+<meta property="og:description" content="批量新卡 / 复习卡、同步最新牌组、分组管理（移动 / 挂载 / 合并）、重命名与删除。macOS 与 Windows 免费下载。">
 <meta property="og:type" content="website">
 <meta property="og:image" content="https://andli0626.github.io/tools-anki-help/assets/icon.png">
 <meta property="og:url" content="https://andli0626.github.io/tools-anki-help/">
@@ -469,7 +469,7 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
     <div class="nav-cta">
       <a class="ghost-link" href="https://github.com/andli0626/tools-anki-help" target="_blank" rel="noopener">GitHub</a>
       <a class="mini-cta" href="#download">
-        下载 0.1.3
+        下载 0.2.0
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2v8m0 0 3-3m-3 3-3-3M3 12h10"/></svg>
       </a>
     </div>
@@ -484,7 +484,7 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
     <div class="hero-actions">
       <a class="btn btn-primary" href="#download">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2v8m0 0 3-3m-3 3-3-3M3 12h10"/></svg>
-        下载 AnkiHub 0.1.3
+        下载 AnkiHub 0.2.0
       </a>
       <a class="btn btn-glass" href="#batch">先看怎么用</a>
     </div>
@@ -504,7 +504,7 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
         <div class="mock-title">AnkiHub</div>
         <div class="mock-status">
           <span class="conn-pill"><b></b>AnkiConnect v6</span>
-          <span>v0.1.3</span>
+          <span>v0.2.0</span>
         </div>
       </div>
       <div class="mock-body">
@@ -517,7 +517,7 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
           <div class="side-nav">
             <div class="side-item active"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="6"/><path d="M8 5v3l2 1.5"/></svg>概览</div>
             <div class="side-item"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 5h10M3 8h10M3 11h6"/></svg>状态设置<span class="count">250</span></div>
-            <div class="side-item"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 3h8v4H4zM4 9h8v4H4zM8 7v2"/></svg>分组变更</div>
+            <div class="side-item"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 3h8v4H4zM4 9h8v4H4zM8 7v2"/></svg>分组管理</div>
             <div class="side-item"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 4.5h10M5 4.5V3h6v1.5M4.5 4.5l.6 8h6.8l.6-8"/></svg>牌组删除<span class="count">2</span></div>
             <div class="side-item"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 8h10M8 3v10"/><path d="M4.5 5.5 8 3l3.5 2.5"/></svg>牌组命名</div>
             <div class="side-item"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 2.5v11M5 6l3-3.5L11 6M5 10l3 3.5L11 10"/></svg>备份与日志</div>
@@ -584,7 +584,7 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
           <li><span class="tick">✓</span>新卡占比一眼看出哪些牌组还没开始</li>
           <li><span class="tick">✓</span>搜索与多选，来源牌组按子树整体命中</li>
         </ul>
-        <div class="note">读取走本地 SQLite 快照，不占用 Anki 的写锁。你的牌组结构、学习进度与复习历史都不会被改变。</div>
+        <div class="note">读取走本地 SQLite 快照，不占用 Anki 的写锁。挂载与合并只删除源根牌组，由 AnkiConnect 级联删除子树，避免重复删除报 Deck not found。</div>
       </div>
       <div class="panel reveal">
         <div class="panel-label"><span>OVERVIEW · LIVE SNAPSHOT</span><b>● 已连接</b></div>
@@ -655,16 +655,18 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
     <div class="reveal">
       <div class="eyebrow">03 / 牌组管理</div>
       <h2>改结构，<em>不丢历史</em>。</h2>
-      <p class="lead">分组变更保留 queue、type、interval、factor、reps 与 revlog；删除和离线改名之前，先复制一份 collection。牌组名可以用 <span class="mono">::</span> 自动创建层级。</p>
+      <p class="lead">分组管理现在有三种模式：按卡类移动、把整棵牌组挂到指定分组、把一个分组（含子牌组）合并到目标牌组并删除原组。学习进度、队列、interval / factor 与 revlog 原样保留，写操作前自动备份。</p>
     </div>
     <div class="split">
       <div class="copy reveal">
-        <h3>移动卡片，而不是重建卡片</h3>
-        <p>按卡类筛选后移动到目标牌组，学习进度与复习历史原样带过去。来源支持整棵子树，目标输入 <code style="font-family:var(--mono);font-size:12px">父牌组::子牌组</code> 时会自动补齐层级。</p>
+        <h3>三种结构操作，都在同一页</h3>
+        <p>按卡类筛选移动到目标牌组、把一棵牌组子树挂到新父组、或把整个分组并进目标牌组。目标输入 <code style="font-family:var(--mono);font-size:12px">父牌组::子牌组</code> 时会自动补齐层级；挂载与合并会校验自身 / 子组冲突，危险操作二次确认。</p>
         <ul>
           <li><span class="tick">✓</span>保留 queue / type / interval / factor / reps / revlog</li>
           <li><span class="tick">✓</span>目标牌组不存在时自动创建，不要求先手动建组</li>
           <li><span class="tick">✓</span>移动前预览命中张数，执行摘要确认再动手</li>
+          <li><span class="tick">✓</span>挂载整棵子树：子牌组跟随改名，旧路径消失</li>
+          <li><span class="tick">✓</span>整组合并：逐 500 张迁移，删除前复核源分组无残留</li>
         </ul>
       </div>
       <div class="panel reveal">
@@ -688,6 +690,16 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
     </div>
 
     <div class="grid4">
+      <div class="fcard reveal">
+        <div class="ficon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 7V5h5M20 17v2h-5"/><path d="M4 5l7 7M20 19l-7-7"/><circle cx="18" cy="6" r="2"/><circle cx="6" cy="18" r="2"/></svg></div>
+        <h4>牌组挂到分组</h4>
+        <p>选择一棵牌组子树与目标父分组，整棵改名迁移；父组是自身或自身子组时直接拦截，执行前预览新名称。</p>
+      </div>
+      <div class="fcard reveal">
+        <div class="ficon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 6h8M9 6l3-3M9 6l3 3"/><path d="M21 18h-8M15 18l-3-3M15 18l-3 3"/></svg></div>
+        <h4>整组合并</h4>
+        <p>把源分组（含全部子牌组）的卡片迁到目标牌组，确认源分组为空后删除原组；有失败就保留源组并回滚提示。</p>
+      </div>
       <div class="fcard reveal">
         <div class="ficon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M20 11a8 8 0 0 0-14-5M4 13a8 8 0 0 0 14 5"/><path d="M6 3v3h3M18 21v-3h-3"/></svg></div>
         <h4>同步最新牌组</h4>
@@ -770,7 +782,7 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
     <div class="download-head reveal">
       <div class="v">
         <img src="assets/icon.png" alt="AnkiHub 图标">
-        <div><b>AnkiHub</b><span>v0.1.3 · 2026-12-08</span></div>
+        <div><b>AnkiHub</b><span>v0.2.0 · 2026-12-08</span></div>
       </div>
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
         <span class="badge-ver">LATEST</span>
@@ -785,13 +797,13 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
           <span>macOS</span>
         </div>
         <h3>macOS · Universal</h3>
-        <p class="meta">AnkiHub_0.1.3_universal.dmg · 14.3 MB</p>
+        <p class="meta">AnkiHub_0.2.0_universal.dmg · 14.3 MB</p>
         <div class="spec">
           <div>系统<b>macOS 11+</b></div>
           <div>架构<b>arm64 + x64</b></div>
           <div>签名<b>未公证</b></div>
         </div>
-        <a class="btn btn-primary" href="https://github.com/andli0626/tools-anki-help/releases/download/v0.1.3/AnkiHub_0.1.3_universal.dmg">
+        <a class="btn btn-primary" href="https://github.com/andli0626/tools-anki-help/releases/download/v0.2.0/AnkiHub_0.2.0_universal.dmg">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2v8m0 0 3-3m-3 3-3-3M3 12h10"/></svg>
           下载 dmg
         </a>
@@ -809,17 +821,17 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
           <span>Windows</span>
         </div>
         <h3>Windows · x64</h3>
-        <p class="meta">AnkiHub_0.1.3_x64-setup.exe · 3.7 MB</p>
+        <p class="meta">AnkiHub_0.2.0_x64-setup.exe · 3.7 MB</p>
         <div class="spec">
           <div>系统<b>Windows 10/11</b></div>
           <div>架构<b>x64</b></div>
           <div>安装<b>NSIS / MSI</b></div>
         </div>
-        <a class="btn btn-primary" href="https://github.com/andli0626/tools-anki-help/releases/download/v0.1.3/AnkiHub_0.1.3_x64-setup.exe">
+        <a class="btn btn-primary" href="https://github.com/andli0626/tools-anki-help/releases/download/v0.2.0/AnkiHub_0.2.0_x64-setup.exe">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2v8m0 0 3-3m-3 3-3-3M3 12h10"/></svg>
           下载 exe
         </a>
-        <a class="sub-link" href="https://github.com/andli0626/tools-anki-help/releases/download/v0.1.3/AnkiHub_0.1.3_x64_en-US.msi">也可下载 MSI · 5.3 MB ↗</a>
+        <a class="sub-link" href="https://github.com/andli0626/tools-anki-help/releases/download/v0.2.0/AnkiHub_0.2.0_x64_en-US.msi">也可下载 MSI · 5.3 MB ↗</a>
         <div class="checks">
           <details>
             <summary>SHA-256</summary>
@@ -845,7 +857,7 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
       <div class="inst reveal">
         <h3>macOS <span class="os">UNIVERSAL DMG</span></h3>
         <ol>
-          <li>双击 <b>AnkiHub_0.1.3_universal.dmg</b> 挂载，把 <b>AnkiHub.app</b> 拖进「应用程序」。</li>
+          <li>双击 <b>AnkiHub_0.2.0_universal.dmg</b> 挂载，把 <b>AnkiHub.app</b> 拖进「应用程序」。</li>
           <li>首次打开用 <b>右键 → 打开 → 再点一次「打开」</b>。应用未做开发者签名与公证，Gatekeeper 会拦一次。</li>
           <li>确认 Anki 正在运行、AnkiConnect 已安装，打开 AnkiHub，顶部出现「已连接」即成功。</li>
           <li>先点「立即备份」跑一次，再执行第一条批量操作。</li>
@@ -854,7 +866,7 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
       <div class="inst reveal">
         <h3>Windows <span class="os">X64 SETUP</span></h3>
         <ol>
-          <li>运行 <b>AnkiHub_0.1.3_x64-setup.exe</b>，按向导完成安装；也可以改用 msi。</li>
+          <li>运行 <b>AnkiHub_0.2.0_x64-setup.exe</b>，按向导完成安装；也可以改用 msi。</li>
           <li>若 SmartScreen 提示「Windows 已保护你的电脑」，点 <b>更多信息 → 仍要运行</b>。</li>
           <li>确认 Anki 正在运行、AnkiConnect 已安装，打开 AnkiHub，顶部出现「已连接」即成功。</li>
           <li>先点「立即备份」跑一次，再执行第一条批量操作。</li>
@@ -866,18 +878,29 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
   <section class="section" id="updates">
     <div class="reveal">
       <div class="eyebrow">07 / 版本更新</div>
-      <h2>0.1.3：<em>复习卡</em>也能一键处理。</h2>
-      <p class="lead">这一版把「处理对象」做成显式切换：新卡与今日到期复习卡共用同一套选择、执行与日志流程；默认仍然是新卡。</p>
+      <h2>0.2.0：<em>整棵牌组</em>也能安全搬家。</h2>
+      <p class="lead">这一版把「分组变更」升级为分组管理：保留按卡类移动，新增整棵挂载与整组合并；所有写操作前自动备份，并用真实牌组做了回归验证。</p>
     </div>
     <div class="log">
       <div class="log-item now reveal">
-        <div class="log-top"><b>0.1.3</b><em>当前版本</em><time>2026-12-08</time></div>
+        <div class="log-top"><b>0.2.0</b><em>当前版本</em><time>2026-12-08</time></div>
+        <h4>分组管理：移动、挂载、整组合并</h4>
+        <ul>
+          <li>新增「牌组挂到分组」：整棵子树迁移，校验自身 / 子组冲突与同位置重复</li>
+          <li>新增「整组合并」：源分组全部卡片迁入目标牌组，确认无残留后删除原组</li>
+          <li>挂载与合并只删除源根牌组，由 AnkiConnect 级联删除子树</li>
+          <li>修复嵌套源分组按 <code>::</code> 查询不到的问题，源分组与子组都能正确合并</li>
+          <li>移动、挂载、合并、在线改名统一增加写前备份与操作日志</li>
+        </ul>
+      </div>
+      <div class="log-item reveal">
+        <div class="log-top"><b>0.1.3</b><time>2026-12-08</time></div>
         <h4>复习卡一键处理</h4>
         <ul>
           <li>新增处理对象切换：新卡 / 今日到期复习卡，默认新卡</li>
           <li>复习卡口径改为 queue=2 且 due ≤ 今天，含逾期、不含未来</li>
           <li>概览与牌组总览的到期数改为「今日到期」，与 Anki 主界面一致</li>
-          <li>分组变更继续使用全部复习卡口径，不与今日到期混用</li>
+          <li>分组管理继续使用全部复习卡口径，不与今日到期混用</li>
         </ul>
       </div>
       <div class="log-item reveal">
@@ -903,7 +926,7 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
         <div class="log-top"><b>0.1.0</b><time>2026-12-06</time></div>
         <h4>第一个可用版本</h4>
         <ul>
-          <li>总览、状态设置、分组变更、牌组删除、牌组命名、备份与日志六个视图</li>
+          <li>总览、状态设置、分组管理、牌组删除、牌组命名、备份与日志六个视图</li>
           <li>Vue 3 + Tauri 2，macOS 与 Windows 双平台构建</li>
         </ul>
       </div>
@@ -936,7 +959,7 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
       </details>
       <details>
         <summary><span class="q">05</span>「今日到期」与 Anki 主界面数字不一致<span class="plus"></span></summary>
-        <div class="ans">AnkiHub 的今日到期口径是 <b>queue=2 且 due ≤ 今天</b>，含逾期卡，不含未来卡，也不含学习中卡片。Anki 主界面的红色数字可能受当日新卡上限、暂停牌组与自定义学习设置影响，先核对这三项。分组变更使用的是全部复习卡（is:due 的另一套口径），与今日到期不混用。</div>
+        <div class="ans">AnkiHub 的今日到期口径是 <b>queue=2 且 due ≤ 今天</b>，含逾期卡，不含未来卡，也不含学习中卡片。Anki 主界面的红色数字可能受当日新卡上限、暂停牌组与自定义学习设置影响，先核对这三项。分组管理使用的是全部复习卡（is:due 的另一套口径），与今日到期不混用。</div>
       </details>
       <details>
         <summary><span class="q">06</span>批量标 Easy 会不会误伤未来复习卡？<span class="plus"></span></summary>
@@ -975,10 +998,10 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
     <h2>把整理牌组的时间，<br><em>还给复习</em>。</h2>
     <p>免费、本地、不登录。装好之后，它就在桌面里安静地等你。</p>
     <div class="hero-actions">
-      <a class="btn btn-primary" href="#download">下载 AnkiHub 0.1.3</a>
+      <a class="btn btn-primary" href="#download">下载 AnkiHub 0.2.0</a>
       <a class="btn btn-glass" href="https://github.com/andli0626/tools-anki-help" target="_blank" rel="noopener">查看源码</a>
     </div>
-    <div class="final-meta">macOS 11+ · Windows 10/11 x64 · v0.1.3 · 2026-12-08</div>
+    <div class="final-meta">macOS 11+ · Windows 10/11 x64 · v0.2.0 · 2026-12-08</div>
   </div>
 </section>
 

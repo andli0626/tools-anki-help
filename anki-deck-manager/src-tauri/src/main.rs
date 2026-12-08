@@ -10,6 +10,8 @@ fn main() {
             anki::deck_tree,
             anki::run_easy,
             anki::move_cards,
+            anki::mount_deck,
+            anki::merge_group,
             anki::delete_decks,
             anki::rename_online,
             anki::rename_offline,
