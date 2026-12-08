@@ -229,12 +229,19 @@ pub fn build_tree(snap: &Snapshot) -> Result<Vec<DeckNode>, String> {
     Ok(out)
 }
 
+/// 界面用 `::` 表示牌组层级，集合 `decks.name` 里用 U+001F。
+/// 所有来自界面的牌组名都要先过这道归一，否则子分组永远匹配不到。
+pub fn db_deck_name(ui: &str) -> String {
+    ui.replace("::", "\u{1f}")
+}
+
 pub fn subtree_ids(snap: &Snapshot, deck_full: &str) -> Result<Vec<i64>, String> {
     let map = deck_map(snap)?;
+    let deck_full = db_deck_name(deck_full);
     let mut ids: Vec<i64> = Vec::new();
     let prefix = format!("{}\u{1f}", deck_full);
     for (id, name) in map.iter() {
-        if name == deck_full || name.starts_with(&prefix) {
+        if name == &deck_full || name.starts_with(&prefix) {
             ids.push(*id);
         }
     }
@@ -243,11 +250,21 @@ pub fn subtree_ids(snap: &Snapshot, deck_full: &str) -> Result<Vec<i64>, String>
 
 pub fn card_ids(decks: &[String], filter: Filter, limit: Option<usize>) -> Result<Vec<i64>, String> {
     let snap = snapshot()?;
+    card_ids_in(&snap, decks, filter, limit)
+}
+
+/// 与 `card_ids` 相同的取卡逻辑，但使用调用方传入的快照/临时库，便于测试。
+pub fn card_ids_in(
+    snap: &Snapshot,
+    decks: &[String],
+    filter: Filter,
+    limit: Option<usize>,
+) -> Result<Vec<i64>, String> {
     let mut dids: Vec<i64> = Vec::new();
     for d in decks {
-        dids.extend(subtree_ids(&snap, d)?);
+        dids.extend(subtree_ids(snap, d)?);
     }
-    let today = today_number(&snap)?;
+    let today = today_number(snap)?;
     let mut stmt = snap
         .conn
         .prepare("SELECT id, did, queue, due FROM cards")
@@ -289,7 +306,8 @@ pub fn card_ids(decks: &[String], filter: Filter, limit: Option<usize>) -> Resul
 
 pub fn exact_card_ids(snap: &Snapshot, deck_full: &str) -> Result<(i64, Vec<i64>), String> {
     let map = deck_map(snap)?;
-    let did = match map.iter().find(|(_, n)| n == &deck_full) {
+    let deck_full = db_deck_name(deck_full);
+    let did = match map.iter().find(|(_, n)| n.as_str() == deck_full.as_str()) {
         Some((id, _)) => *id,
         None => return Ok((0, vec![])),
     };
@@ -305,4 +323,98 @@ pub fn exact_card_ids(snap: &Snapshot, deck_full: &str) -> Result<(i64, Vec<i64>
         out.push(row.map_err(|e| e.to_string())?);
     }
     Ok((did, out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    /// 构造一个与集合同结构的临时库：界面上用 `::`，库里用 U+001F。
+    fn temp_snapshot() -> Snapshot {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp = std::env::temp_dir().join(format!(
+            "anki-name-test-{}-{stamp}-{seq}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&tmp).unwrap();
+        let conn = Connection::open(tmp.join("collection.anki2")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE col (id INTEGER PRIMARY KEY, crt INTEGER NOT NULL);
+             CREATE TABLE decks (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+             CREATE TABLE cards (id INTEGER PRIMARY KEY, did INTEGER NOT NULL, queue INTEGER NOT NULL, due INTEGER NOT NULL);",
+        )
+        .unwrap();
+        conn.execute("INSERT INTO col (id, crt) VALUES (1, 0)", [])
+            .unwrap();
+
+        let decks = [
+            (1i64, "A"),
+            (2, "A\u{1f}B"),
+            (3, "A\u{1f}B\u{1f}C"),
+            (4, "A\u{1f}D"),
+            (5, "Root"),
+        ];
+        for (id, name) in decks {
+            conn.execute(
+                "INSERT INTO decks (id, name) VALUES (?1, ?2)",
+                rusqlite::params![id, name],
+            )
+            .unwrap();
+        }
+        for did in 1i64..=5 {
+            conn.execute(
+                "INSERT INTO cards (id, did, queue, due) VALUES (?1, ?2, 0, 0)",
+                rusqlite::params![did, did],
+            )
+            .unwrap();
+        }
+        Snapshot { tmp, conn }
+    }
+
+    fn sorted(mut v: Vec<i64>) -> Vec<i64> {
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn subtree_ids_matches_sub_deck_with_ui_separator() {
+        let snap = temp_snapshot();
+        assert_eq!(sorted(subtree_ids(&snap, "A::B").unwrap()), vec![2, 3]);
+        assert_eq!(sorted(subtree_ids(&snap, "A").unwrap()), vec![1, 2, 3, 4]);
+        assert_eq!(sorted(subtree_ids(&snap, "Root").unwrap()), vec![5]);
+    }
+
+    #[test]
+    fn subtree_ids_is_stable_for_internal_names() {
+        let snap = temp_snapshot();
+        assert_eq!(
+            sorted(subtree_ids(&snap, "A\u{1f}B").unwrap()),
+            vec![2, 3]
+        );
+    }
+
+    #[test]
+    fn card_ids_only_returns_subtree_cards_for_sub_deck() {
+        let snap = temp_snapshot();
+        let ids = card_ids_in(&snap, &["A::B".to_string()], Filter::All, None).unwrap();
+        assert_eq!(sorted(ids), vec![2, 3]);
+
+        // 根牌组仍按整棵子树统计。
+        let ids = card_ids_in(&snap, &["A".to_string()], Filter::All, None).unwrap();
+        assert_eq!(sorted(ids), vec![1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn exact_card_ids_accepts_ui_and_internal_names() {
+        let snap = temp_snapshot();
+        assert_eq!(exact_card_ids(&snap, "A::B").unwrap().1, vec![2]);
+        assert_eq!(exact_card_ids(&snap, "A\u{1f}B").unwrap().1, vec![2]);
+    }
 }

@@ -239,6 +239,17 @@ pub async fn move_cards(
     target: String,
     card_type: String,
 ) -> Result<RunResult, String> {
+    let target = target.trim().to_string();
+    if decks.is_empty() {
+        return Err("请先选择来源牌组".into());
+    }
+    if target.is_empty() {
+        return Err("请填写目标牌组".into());
+    }
+    // 来源名支持子分组（`父::子`），与目标同名时移动等于原地不动，直接拦掉。
+    if decks.iter().any(|d| d.trim() == target) {
+        return Err("目标牌组不能是来源牌组本身".into());
+    }
     let filter = match card_type.as_str() {
         "learn" => Filter::Learn,
         "due" => Filter::Due,
@@ -246,6 +257,7 @@ pub async fn move_cards(
         _ => Filter::New,
     };
     let deck_total = decks.len();
+    let deck_names = decks.clone();
     let ids = tauri::async_runtime::spawn_blocking(move || collection::card_ids(&decks, filter, None))
         .await
         .map_err(|e| e.to_string())??;
@@ -274,9 +286,19 @@ pub async fn move_cards(
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
     let _ = app.emit("deck-refresh", json!({}));
+    let scope = if deck_total <= 3 {
+        format!("{} → {}", deck_names.join("、"), target)
+    } else {
+        format!(
+            "{} 等 {} 个牌组 → {}",
+            deck_names.iter().take(3).cloned().collect::<Vec<_>>().join("、"),
+            deck_total,
+            target
+        )
+    };
     write_log(
         "分组变更",
-        &format!("{} 个牌组 → {}", deck_total, target),
+        &scope,
         done as i64,
         &format!(
             "成功 {} / 失败 {} · 备份 {}",
@@ -314,15 +336,22 @@ where
     if old == new {
         return Err("新旧名称相同，无需迁移".into());
     }
+    // 界面名称用 `::`，集合里的牌组名用 U+001F；入口统一成内部格式再做前缀比对，
+    // 否则嵌套名称（如 `A::B`）永远匹配不到。
+    let old_db = collection::db_deck_name(old);
+    let new_db = collection::db_deck_name(new);
+    if old_db == new_db {
+        return Err("新旧名称相同，无需迁移".into());
+    }
     let snap = tauri::async_runtime::spawn_blocking({
-        let old = old.to_string();
+        let old_db = old_db.clone();
         move || -> Result<(Vec<(String, i64, Vec<i64>)>,), String> {
             let snap = collection::snapshot()?;
             let map = collection::deck_map(&snap)?;
-            let prefix = format!("{}\u{1f}", old);
+            let prefix = format!("{}\u{1f}", old_db);
             let mut decks = Vec::new();
             for (id, name) in map.iter() {
-                if name == &old || name.starts_with(&prefix) {
+                if name == &old_db || name.starts_with(&prefix) {
                     let (_, ids) = collection::exact_card_ids(&snap, name)?;
                     decks.push((name.clone(), *id, ids));
                 }
@@ -350,8 +379,8 @@ where
     let target_names: Vec<String> = decks
         .iter()
         .map(|(name, _, _)| {
-            let rest = name.strip_prefix(old).unwrap_or("");
-            format!("{new}{rest}").replace('\u{1f}', "::")
+            let rest = name.strip_prefix(&old_db).unwrap_or("");
+            format!("{new_db}{rest}").replace('\u{1f}', "::")
         })
         .collect();
     for name in &target_names {
@@ -374,8 +403,8 @@ where
         if ids.is_empty() {
             continue;
         }
-        let rest = name.strip_prefix(old).unwrap_or("");
-        let new_name = format!("{new}{rest}").replace('\u{1f}', "::");
+        let rest = name.strip_prefix(&old_db).unwrap_or("");
+        let new_name = format!("{new_db}{rest}").replace('\u{1f}', "::");
         for chunk in ids.chunks(500) {
             let cards: Vec<i64> = chunk.to_vec();
             match ac("changeDeck", json!({ "cards": cards, "deck": new_name })).await {

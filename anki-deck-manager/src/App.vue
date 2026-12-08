@@ -26,7 +26,7 @@ const batch = ref(60)
 const cardKind = ref('new')
 
 const groupMode = ref('cards')
-const moveSel = ref('')
+const moveSel = ref(new Set())
 const moveType = ref('new')
 const moveTarget = ref('')
 const mountSel = ref('')
@@ -124,13 +124,60 @@ function findNode(full, nodes = decks.value) {
   }
   return null
 }
-const moveNode = computed(() => findNode(moveSel.value))
-const moveCount = computed(() => {
-  const n = moveNode.value
-  if (!n) return 0
-  return { new: n.new, learn: n.learn, due: n.due, all: n.total }[moveType.value]
+// 卡片移动的来源不再限定根牌组：完整树（含子分组）平铺 + 缩进，筛选按完整路径匹配。
+const moveAllRows = computed(() => {
+  const out = []
+  const go = (ns, depth) => { for (const n of ns) { out.push({ ...n, depth }); go(n.children || [], depth + 1) } }
+  go(decks.value, 0)
+  return out
+})
+const moveRows = computed(() => {
+  const k = moveQuery.value.trim().toLocaleLowerCase('zh-CN')
+  if (!k) return moveAllRows.value
+  return moveAllRows.value.filter(d => (d.full || '').toLocaleLowerCase('zh-CN').includes(k))
+})
+const moveSelList = computed(() => moveAllRows.value.filter(d => moveSel.value.has(d.full)))
+// 选择时父级与子孙互斥，所以直接把各来源的子树汇总相加即可，不会重复计数。
+const moveAgg = computed(() => {
+  const a = { new: 0, learn: 0, due: 0, total: 0 }
+  for (const d of moveSelList.value) {
+    a.new += d.new; a.learn += d.learn; a.due += d.due; a.total += d.total
+  }
+  return a
+})
+const moveCount = computed(() =>
+  ({ new: moveAgg.value.new, learn: moveAgg.value.learn, due: moveAgg.value.due, all: moveAgg.value.total }[moveType.value] || 0)
+)
+const moveSelLabel = computed(() => {
+  const n = moveSelList.value.length
+  if (!n) return '未选择'
+  if (n === 1) return moveSelList.value[0].full
+  return `${n} 个来源分组`
+})
+const moveTargetSame = computed(() => !!moveTarget.value.trim() && moveSelList.value.some(d => d.full === moveTarget.value.trim()))
+const moveTargetInside = computed(() => {
+  const t = moveTarget.value.trim()
+  return !!t && moveSelList.value.some(d => t.startsWith(d.full + '::'))
 })
 
+function toggleMove(full) {
+  const s = new Set(moveSel.value)
+  if (s.has(full)) {
+    s.delete(full)
+    moveSel.value = s
+    return
+  }
+  // 选中父级时清掉子孙、选中子孙时清掉祖先，避免同一张卡被算两次。
+  for (const f of [...s]) if (f.startsWith(full + '::')) s.delete(f)
+  const parts = full.split('::')
+  let prefix = ''
+  for (let i = 0; i < parts.length - 1; i++) {
+    prefix = prefix ? `${prefix}::${parts[i]}` : parts[i]
+    s.delete(prefix)
+  }
+  s.add(full)
+  moveSel.value = s
+}
 const mountNode = computed(() => findNode(mountSel.value))
 const mergeNode = computed(() => findNode(mergeSel.value))
 const mountLeaf = computed(() => (mountSel.value || '').split('::').pop() || '')
@@ -165,7 +212,6 @@ function filterRoots(list, q) {
   if (!k) return list
   return list.filter(d => (d.full || '').toLocaleLowerCase('zh-CN').includes(k))
 }
-const moveRoots = computed(() => filterRoots(decks.value, moveQuery.value))
 const mountRoots = computed(() => filterRoots(decks.value, mountQuery.value))
 const mergeRoots = computed(() => filterRoots(decks.value, mergeQuery.value))
 
@@ -247,7 +293,8 @@ async function refreshDecks() {
     if (!selected.value.size && best) selected.value = new Set([best.full])
     delSel.value = new Set([...prevDel].filter(f => fullSet.has(f)))
 
-    if (!fullSet.has(moveSel.value)) moveSel.value = best ? best.full : ''
+    moveSel.value = new Set([...moveSel.value].filter(f => fullSet.has(f)))
+    if (!moveSel.value.size) moveSel.value = new Set([best ? best.full : ''])
     if (!fullSet.has(mountSel.value)) mountSel.value = best ? best.full : ''
     if (!fullSet.has(mergeSel.value)) mergeSel.value = best ? best.full : ''
     if (mountParent.value && (!fullSet.has(mountParent.value) ||
@@ -392,13 +439,24 @@ async function doRunEasy() {
 }
 
 async function doMove() {
+  if (!moveSelList.value.length) return message.warning('请先选择来源牌组')
   if (!moveTarget.value.trim()) return message.warning('请填写目标牌组')
+  if (moveTargetSame.value) return message.error('目标牌组不能是来源牌组本身')
   if (moveCount.value === 0) return message.warning('所选类型没有卡片')
-  const ok = await confirm('确认移动卡片', `将「${moveSel.value}」的 ${fmt(moveCount.value)} 张卡片移动到「${moveTarget.value}」。`, false)
+  const target = moveTarget.value.trim()
+  const srcLabel = moveSelList.value.length === 1
+    ? `「${moveSelList.value[0].full}」`
+    : `${moveSelList.value.length} 个来源分组`
+  const extra = moveTargetInside.value ? '（目标在来源分组的子树内，移动后卡片仍属于该分组）' : ''
+  const ok = await confirm('确认移动卡片', `将${srcLabel}的 ${fmt(moveCount.value)} 张卡片移动到「${target}」${extra}。`, false)
   if (!ok) return
   run.value = { active: true, done: 0, total: moveCount.value, failed: 0, title: '分组变更' }
   try {
-    const r = await invoke('move_cards', { decks: [moveSel.value], target: moveTarget.value.trim(), cardType: moveType.value })
+    const r = await invoke('move_cards', {
+      decks: moveSelList.value.map(d => d.full),
+      target,
+      cardType: moveType.value,
+    })
     run.value.active = false
     message.success(`移动完成：${fmt(r.done)} 张${r.failed ? `，失败 ${fmt(r.failed)}` : ''}`)
     await refreshDecks()
@@ -629,7 +687,7 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
     <div class="t">AnkiHub</div>
     <div class="meta">
       <span class="pill"><span class="dot" :class="{ off: !health.connected }"></span>{{ health.connected ? `AnkiConnect v${health.api}` : '未连接' }}</span>
-      <span>v1.0.2</span>
+      <span>v1.0.3</span>
     </div>
   </div>
 
@@ -809,13 +867,13 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
       <!-- 分组管理 -->
       <template v-else-if="view === 'move'">
         <div class="page-hd">
-          <div><h1>分组管理</h1><div class="desc">卡片批量移动 · 牌组整棵挂载 · 整组合并并删除原牌组，所有写操作前自动备份</div></div>
+          <div><h1>分组管理</h1><div class="desc">卡片批量移动（支持子分组）· 牌组整棵挂载 · 整组合并并删除原牌组，所有写操作前自动备份</div></div>
         </div>
 
         <div class="modes glass">
           <div class="mode" :class="{ on: groupMode === 'cards' }" @click="groupMode = 'cards'">
             <span class="m-ico">⇄</span>
-            <span><b>卡片移动</b><em>按新卡 / 学习中 / 待复习筛选，移动到目标牌组</em></span>
+            <span><b>卡片移动</b><em>按新卡 / 学习中 / 待复习筛选，可细分到子分组，移动到目标牌组</em></span>
           </div>
           <div class="mode" :class="{ on: groupMode === 'mount' }" @click="groupMode = 'mount'">
             <span class="m-ico">↳</span>
@@ -836,26 +894,28 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
         <div v-if="groupMode === 'cards'" class="grid-2b">
           <div>
             <div class="glass card" style="margin-bottom:14px">
-              <div class="card-head"><h3>1 · 来源</h3><span class="desc">默认含全部子牌组</span></div>
+              <div class="card-head"><h3>1 · 来源</h3><span class="desc">可勾选子分组；勾选即含其全部子牌组</span>
+                <div class="right"><span class="tag outline">已选 {{ moveSelList.length }}</span></div></div>
               <div class="filter-row">
-                <input class="input filter" v-model="moveQuery" placeholder="筛选牌组，输入关键词…" />
-                <span class="filter-count">{{ moveRoots.length }} / {{ decks.length }}</span>
+                <input class="input filter" v-model="moveQuery" placeholder="筛选牌组，支持完整路径，如 AI解读::04…" />
+                <span class="filter-count">{{ moveRows.length }} / {{ deckCount }}</span>
               </div>
-              <div class="scope-list">
-                <div v-for="d in moveRoots" :key="d.id" class="scope-row" :class="{ on: moveSel === d.full }" @click="moveSel = d.full">
-                  <span class="chk" :class="{ on: moveSel === d.full }"></span>
-                  <span class="nm">{{ d.name }}</span>
-                  <span class="meta">{{ fmt(d.new) }} 新 · 共 {{ fmt(d.total) }}</span>
+              <div class="scope-list" style="max-height:300px">
+                <div v-for="d in moveRows" :key="d.id" class="scope-row" :class="{ on: moveSel.has(d.full) }"
+                  :style="{ paddingLeft: (12 + d.depth * 14) + 'px' }" :title="d.full" @click="toggleMove(d.full)">
+                  <span class="chk" :class="{ on: moveSel.has(d.full) }"></span>
+                  <span class="nm" :style="{ fontWeight: d.depth === 0 ? 600 : 400 }">{{ d.name }}</span>
+                  <span class="meta">{{ d.children.length ? `含 ${subtreeCount(d.full) - 1} 组 · ` : '' }}{{ fmt(d.new) }} 新 · 共 {{ fmt(d.total) }}</span>
                 </div>
-                <div v-if="!moveRoots.length" class="scope-empty">没有匹配的牌组</div>
+                <div v-if="!moveRows.length" class="scope-empty">没有匹配的牌组</div>
               </div>
               <div style="display:flex;align-items:center;gap:10px;margin-top:12px">
                 <span class="muted" style="font-size:11px">卡片类型</span>
                 <div class="seg">
-                  <button :class="{ on: moveType === 'new' }" @click="moveType = 'new'">新卡 <b>{{ fmt(moveNode?.new || 0) }}</b></button>
-                  <button :class="{ on: moveType === 'learn' }" @click="moveType = 'learn'">学习中 <b>{{ fmt(moveNode?.learn || 0) }}</b></button>
-                  <button :class="{ on: moveType === 'due' }" @click="moveType = 'due'">待复习（全部） <b>{{ fmt(moveNode?.due || 0) }}</b></button>
-                  <button :class="{ on: moveType === 'all' }" @click="moveType = 'all'">全部 <b>{{ fmt(moveNode?.total || 0) }}</b></button>
+                  <button :class="{ on: moveType === 'new' }" @click="moveType = 'new'">新卡 <b>{{ fmt(moveAgg.new) }}</b></button>
+                  <button :class="{ on: moveType === 'learn' }" @click="moveType = 'learn'">学习中 <b>{{ fmt(moveAgg.learn) }}</b></button>
+                  <button :class="{ on: moveType === 'due' }" @click="moveType = 'due'">待复习（全部） <b>{{ fmt(moveAgg.due) }}</b></button>
+                  <button :class="{ on: moveType === 'all' }" @click="moveType = 'all'">全部 <b>{{ fmt(moveAgg.total) }}</b></button>
                 </div>
               </div>
             </div>
@@ -868,19 +928,21 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
                 <span v-for="t in allDeckNames.slice(0, 4)" :key="t" class="tag outline" style="cursor:pointer" @click="moveTarget = t">{{ t }}</span>
               </div>
               <div class="note info" style="margin-top:12px"><span>ⓘ</span><span>移动保留 queue、type、interval、factor、reps 与 revlog。</span></div>
+              <div v-if="moveTargetSame" class="note danger" style="margin-top:8px"><span>⚠</span><span>目标牌组不能是来源牌组本身。</span></div>
+              <div v-else-if="moveTargetInside" class="note warn" style="margin-top:8px"><span>⚠</span><span>目标在来源分组的子树内，移动后这些卡片仍属于该分组。</span></div>
             </div>
           </div>
 
           <div class="glass card">
             <div class="card-head"><h3>3 · 执行摘要</h3></div>
             <div class="kv">
-              <div class="kv-row"><span class="k">来源</span><span class="v">{{ moveSel || '未选择' }}</span></div>
-              <div class="kv-row"><span class="k">目标</span><span class="v">{{ moveTarget || '未填写' }}</span></div>
+              <div class="kv-row"><span class="k">来源</span><span class="v" style="word-break:break-all" :title="moveSelList.map(d => d.full).join('\n')">{{ moveSelLabel }}</span></div>
+              <div class="kv-row"><span class="k">目标</span><span class="v" style="word-break:break-all">{{ moveTarget || '未填写' }}</span></div>
               <div class="kv-row"><span class="k">类型</span><span class="v">{{ { new: '新卡', learn: '学习中', due: '待复习', all: '全部' }[moveType] }}</span></div>
               <div class="kv-row"><span class="k">将移动</span><span class="v">{{ fmt(moveCount) }} 张</span></div>
               <div class="kv-row"><span class="k">备份</span><span class="v"><span class="tag green">执行前自动</span></span></div>
             </div>
-            <button class="btn primary" style="width:100%;margin-top:14px;height:34px" :disabled="!!(run && run.active) || !moveTarget || !moveCount" @click="doMove">
+            <button class="btn primary" style="width:100%;margin-top:14px;height:34px" :disabled="!!(run && run.active) || !moveTarget || !moveSelList.length || !moveCount || moveTargetSame" @click="doMove">
               移动 {{ fmt(moveCount) }} 张卡片
             </button>
           </div>
