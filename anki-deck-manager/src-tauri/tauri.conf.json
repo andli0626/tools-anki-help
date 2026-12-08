@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "AnkiHub",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "identifier": "com.lilin.anki-deck-manager",
   "build": {
     "beforeDevCommand": "npm run dev",

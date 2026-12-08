@@ -13,6 +13,7 @@ const loading = ref(false)
 const run = ref(null)
 const logs = ref([])
 const backups = ref([])
+const backupTotal = computed(() => backups.value.reduce((n, b) => n + Number(b.size || 0), 0))
 const syncing = ref(false)
 const lastSync = ref(null)
 
@@ -517,7 +518,7 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
     <div class="t">AnkiHub</div>
     <div class="meta">
       <span class="pill"><span class="dot" :class="{ off: !health.connected }"></span>{{ health.connected ? `AnkiConnect v${health.api}` : '未连接' }}</span>
-      <span>v0.2.2</span>
+      <span>v0.2.3</span>
     </div>
   </div>
 
@@ -983,7 +984,7 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
         <div class="glass card" style="margin-bottom:14px">
           <div class="card-head">
             <h3>整库备份</h3>
-            <span class="desc">~/AnkiBackups/AnkiDeckManager · 共 {{ backups.length }} 个</span>
+            <span class="desc">~/AnkiBackups/AnkiDeckManager · 共 {{ backups.length }} 个 · 合计 {{ fmtBytes(backupTotal) }}</span>
             <div class="right"><span class="tag outline">只读查看</span></div>
           </div>
           <table class="table backup-table">
