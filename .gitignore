@@ -7,3 +7,7 @@ anki-deck-manager/dist/
 anki-deck-manager/src-tauri/target/
 
 anki-deck-manager/src-tauri/gen/
+
+# 产品发布页（覆盖全局 docs 忽略规则）
+!docs/
+!docs/**

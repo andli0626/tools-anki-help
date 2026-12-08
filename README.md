@@ -2,6 +2,8 @@
 
 Anki 牌组批量管理桌面工具（Tauri 2 + Rust + Vue 3），面向 macOS 与 Windows。
 
+产品发布页：https://andli0626.github.io/tools-anki-help/
+
 ## 功能
 
 - **状态设置**：选中牌组的新卡或「今日到期复习卡」一键按 Easy 重排；默认新卡，复习卡只处理 `is:due`，未来复习不受影响。

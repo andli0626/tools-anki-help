@@ -1,0 +1,1021 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>AnkiHub 0.1.3 — 把 Anki 牌组，放到一张更清楚的桌面上</title>
+<meta name="description" content="AnkiHub 是 macOS 与 Windows 上的 Anki 桌面管理器：批量处理新卡与今日到期复习卡、移动分组、重命名、删除牌组，写前自动备份。">
+<meta name="theme-color" content="#f5f5f7">
+<link rel="icon" href="assets/icon.png">
+<meta property="og:title" content="AnkiHub 0.1.3 — Anki 牌组桌面管理器">
+<meta property="og:description" content="批量新卡 / 复习卡、同步最新牌组、分组变更、重命名与删除。macOS 与 Windows 免费下载。">
+<meta property="og:type" content="website">
+<meta property="og:image" content="https://andli0626.github.io/tools-anki-help/assets/icon.png">
+<meta property="og:url" content="https://andli0626.github.io/tools-anki-help/">
+<link rel="canonical" href="https://andli0626.github.io/tools-anki-help/">
+<style>
+:root{
+  --bg:#f5f5f7;
+  --bg-soft:#fbfbfd;
+  --ink:#1d1d1f;
+  --ink-2:#424245;
+  --muted:#6e6e73;
+  --faint:#86868b;
+  --line:rgba(0,0,0,.08);
+  --line-strong:rgba(0,0,0,.14);
+  --glass:rgba(255,255,255,.58);
+  --glass-strong:rgba(255,255,255,.82);
+  --blue:#0071e3;
+  --blue-deep:#0060c0;
+  --green:#1f8f55;
+  --orange:#c46a1a;
+  --purple:#6b5bd2;
+  --shadow:0 24px 70px rgba(27,34,52,.12);
+  --shadow-soft:0 10px 36px rgba(27,34,52,.08);
+  --radius:24px;
+  --max:1160px;
+  --sans:-apple-system,BlinkMacSystemFont,"SF Pro Display","Helvetica Neue","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
+  --serif:"New York","Times New Roman","Songti SC","Noto Serif SC",serif;
+  --mono:"SF Mono",ui-monospace,"JetBrains Mono","Roboto Mono",Menlo,monospace;
+}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;-webkit-text-size-adjust:100%}
+body{
+  margin:0;background:var(--bg);color:var(--ink);
+  font-family:var(--sans);font-size:17px;line-height:1.55;
+  -webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility;
+}
+::selection{background:rgba(0,113,227,.16)}
+a{color:inherit;text-decoration:none}
+img{max-width:100%;display:block}
+button{font:inherit;color:inherit;cursor:pointer}
+body::before{
+  content:"";position:fixed;inset:0;z-index:-2;pointer-events:none;
+  background:
+    radial-gradient(52% 38% at 8% 4%,rgba(255,196,225,.42),transparent 72%),
+    radial-gradient(46% 34% at 94% 12%,rgba(184,210,255,.55),transparent 74%),
+    radial-gradient(50% 40% at 50% 104%,rgba(188,240,218,.36),transparent 72%),
+    linear-gradient(180deg,#f8f8fb 0%,#f3f3f6 55%,#f7f7f9 100%);
+}
+.wrap{width:min(calc(100% - 48px),var(--max));margin-inline:auto}
+.narrow{width:min(calc(100% - 48px),900px);margin-inline:auto}
+
+/* nav */
+.nav{
+  position:fixed;top:0;left:0;right:0;z-index:50;
+  background:rgba(248,248,250,.62);
+  -webkit-backdrop-filter:saturate(180%) blur(22px);
+  backdrop-filter:saturate(180%) blur(22px);
+  border-bottom:1px solid rgba(0,0,0,.06);
+}
+.nav-in{width:min(calc(100% - 40px),1220px);margin-inline:auto;height:58px;display:flex;align-items:center;gap:26px}
+.brand{display:flex;align-items:center;gap:10px;flex:0 0 auto;font-weight:600;letter-spacing:-.02em}
+.brand img{width:28px;height:28px;border-radius:8px;box-shadow:0 2px 8px rgba(50,80,140,.18)}
+.brand span{font-size:15.5px}
+.nav-links{display:flex;gap:24px;margin-left:auto;font-size:13px;color:var(--ink-2)}
+.nav-links a{opacity:.82;transition:opacity .2s}
+.nav-links a:hover{opacity:1}
+.nav-cta{display:flex;align-items:center;gap:8px;margin-left:8px}
+.ghost-link{font-size:13px;color:var(--muted);padding:7px 10px;border-radius:99px;transition:background .2s}
+.ghost-link:hover{background:rgba(0,0,0,.05);color:var(--ink)}
+.mini-cta{display:inline-flex;align-items:center;gap:7px;background:var(--ink);color:#fff;border-radius:99px;padding:8px 15px;font-size:13px;font-weight:500;transition:transform .2s,background .2s}
+.mini-cta:hover{background:#000;transform:translateY(-1px)}
+.mini-cta svg{width:12px;height:12px}
+
+/* hero */
+.hero{padding:150px 0 40px;text-align:center;position:relative;overflow:clip}
+.kicker{
+  display:inline-flex;align-items:center;gap:9px;padding:7px 13px 7px 10px;border-radius:99px;
+  background:rgba(255,255,255,.62);border:1px solid rgba(255,255,255,.85);
+  box-shadow:0 8px 26px rgba(34,45,70,.08),inset 0 1px 0 rgba(255,255,255,.8);
+  -webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);
+  font-size:12px;color:var(--ink-2);letter-spacing:.01em;
+}
+.kicker .dot{width:7px;height:7px;border-radius:50%;background:#24a35f;box-shadow:0 0 0 5px rgba(36,163,95,.12)}
+.hero h1{
+  margin:28px auto 0;max-width:1000px;
+  font-size:clamp(46px,7.1vw,88px);line-height:1.04;letter-spacing:-.055em;font-weight:650;
+}
+.hero h1 em{
+  font-family:var(--serif);font-style:italic;font-weight:500;letter-spacing:-.035em;
+  background:linear-gradient(92deg,#1d5fd1 0%,#6b5bd2 48%,#b04d9b 100%);
+  -webkit-background-clip:text;background-clip:text;color:transparent;
+  padding-right:.08em;
+}
+.hero-sub{
+  margin:28px auto 0;max-width:790px;color:var(--muted);font-size:clamp(17px,1.55vw,21px);line-height:1.62;letter-spacing:-.01em;
+}
+.hero-actions{display:flex;align-items:center;justify-content:center;gap:14px;flex-wrap:wrap;margin-top:36px}
+.btn{
+  display:inline-flex;align-items:center;justify-content:center;gap:9px;
+  min-height:50px;padding:0 26px;border-radius:99px;font-size:15px;font-weight:500;
+  border:1px solid transparent;transition:transform .22s,box-shadow .22s,background .22s;
+}
+.btn:hover{transform:translateY(-2px)}
+.btn-primary{background:var(--blue);color:#fff;box-shadow:0 12px 30px rgba(0,90,200,.25),inset 0 1px 0 rgba(255,255,255,.24)}
+.btn-primary:hover{background:#0077ee;box-shadow:0 16px 38px rgba(0,90,200,.3)}
+.btn-glass{background:rgba(255,255,255,.66);border-color:rgba(255,255,255,.9);box-shadow:0 10px 28px rgba(34,45,70,.09),inset 0 1px 0 rgba(255,255,255,.9);-webkit-backdrop-filter:blur(16px);backdrop-filter:blur(16px);color:var(--ink)}
+.btn-glass:hover{background:rgba(255,255,255,.88)}
+.btn svg{width:16px;height:16px;flex:0 0 auto}
+.hero-meta{display:flex;align-items:center;justify-content:center;gap:18px;flex-wrap:wrap;margin-top:20px;font-size:12.5px;color:var(--faint)}
+.hero-meta span{display:inline-flex;align-items:center;gap:7px}
+.hero-meta span+span::before{content:"";display:inline-block;width:1px;height:12px;background:rgba(0,0,0,.16);margin-right:11px}
+.mono{font-family:var(--mono);font-size:11.5px;letter-spacing:.02em}
+
+/* app mockup */
+.stage{position:relative;width:min(calc(100% - 48px),1120px);margin:66px auto 0;padding-bottom:20px}
+.stage::before{
+  content:"";position:absolute;z-index:-1;left:4%;right:4%;top:8%;bottom:-6%;
+  background:radial-gradient(50% 50% at 50% 50%,rgba(153,181,255,.34),transparent 72%);
+  filter:blur(30px);
+}
+.mock{
+  position:relative;border-radius:22px;overflow:hidden;
+  background:linear-gradient(118deg,rgba(239,244,255,.92) 0%,rgba(252,250,253,.94) 48%,rgba(255,241,248,.9) 100%);
+  border:1px solid rgba(255,255,255,.95);
+  box-shadow:0 40px 110px rgba(28,38,64,.18),0 8px 26px rgba(28,38,64,.1),inset 0 1px 0 rgba(255,255,255,.9);
+  -webkit-backdrop-filter:blur(30px);backdrop-filter:blur(30px);
+}
+.mock-bar{height:42px;display:flex;align-items:center;padding:0 16px;border-bottom:1px solid rgba(0,0,0,.05);position:relative;background:rgba(255,255,255,.3)}
+.dots{display:flex;gap:7px}
+.dots i{width:10px;height:10px;border-radius:50%;display:block}
+.dots i:nth-child(1){background:#ff5f57}.dots i:nth-child(2){background:#febc2e}.dots i:nth-child(3){background:#28c840}
+.mock-title{position:absolute;left:50%;transform:translateX(-50%);font-size:12px;font-weight:600;color:rgba(0,0,0,.7)}
+.mock-status{margin-left:auto;display:flex;align-items:center;gap:8px;font-size:10.5px;color:var(--muted)}
+.conn-pill{display:inline-flex;align-items:center;gap:5px;padding:3px 8px;border-radius:99px;background:rgba(255,255,255,.7);border:1px solid rgba(0,0,0,.06);color:var(--ink-2);font-size:10px}
+.conn-pill b{width:5px;height:5px;border-radius:50%;background:#28a45c;display:inline-block}
+.mock-body{display:grid;grid-template-columns:216px 1fr;min-height:440px}
+.mock-side{padding:13px;border-right:1px solid rgba(0,0,0,.05);background:rgba(255,255,255,.22)}
+.side-card{padding:11px 12px;border-radius:12px;background:rgba(255,255,255,.68);border:1px solid rgba(255,255,255,.9);box-shadow:0 4px 14px rgba(40,55,85,.05);margin-bottom:10px}
+.side-card .row{display:flex;align-items:center;gap:6px;font-size:10px;color:var(--ink-2);font-weight:550}
+.side-card .row b{width:6px;height:6px;border-radius:50%;background:#28a45c;display:inline-block}
+.side-card p{margin:4px 0 0;font-size:9px;color:var(--faint);font-family:var(--mono)}
+.side-nav{display:grid;gap:1px;margin:0 0 10px}
+.side-item{display:flex;align-items:center;gap:7px;border-radius:7px;padding:5px 8px;font-size:10px;color:var(--muted)}
+.side-item svg{width:11px;height:11px;opacity:.65}
+.side-item.active{background:rgba(0,113,227,.13);color:#0b5cbf;font-weight:550}
+.side-item.active svg{opacity:.9}
+.side-item .count{margin-left:auto;font-family:var(--mono);font-size:8.5px;color:#2b8a56}
+.side-list{background:rgba(255,255,255,.58);border:1px solid rgba(255,255,255,.85);border-radius:10px;padding:8px 9px;box-shadow:0 4px 14px rgba(40,55,85,.04)}
+.side-list .head{display:flex;align-items:center;justify-content:space-between;font-size:8.5px;color:var(--muted);padding:1px 2px 6px;border-bottom:1px solid rgba(0,0,0,.04);margin-bottom:4px}
+.side-list .head em{font-style:normal;color:#0b5cbf;font-size:8px}
+.deck-line{display:flex;align-items:center;gap:4px;padding:3.5px 2px;font-size:8.5px;color:var(--ink-2)}
+.deck-line .num{margin-left:auto;font-family:var(--mono);font-size:7.5px;color:var(--faint);background:rgba(0,0,0,.05);border-radius:99px;padding:0 4px}
+.deck-line.on{color:#0b5cbf;font-weight:550}
+.deck-line.sub{padding-left:12px;color:var(--muted);font-size:8px}
+.mock-main{padding:18px 20px 16px;min-width:0}
+.main-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:14px}
+.main-head h3{margin:0;font-size:18px;letter-spacing:-.03em}
+.main-head p{margin:2px 0 0;font-size:8.5px;color:var(--faint)}
+.main-btns{display:flex;gap:5px;align-items:center}
+.main-btns .tb{font-size:8.5px;padding:4px 8px;border-radius:6px;border:1px solid rgba(0,0,0,.08);background:rgba(255,255,255,.75);color:var(--ink-2)}
+.main-btns .tb.primary{background:var(--blue);border-color:var(--blue);color:#fff}
+.stat-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:9px;margin-bottom:14px}
+.stat{padding:10px 11px;border-radius:10px;background:rgba(255,255,255,.64);border:1px solid rgba(255,255,255,.92);box-shadow:0 4px 16px rgba(40,55,85,.05)}
+.stat small{display:block;font-size:8px;color:var(--faint);letter-spacing:.01em}
+.stat strong{display:block;margin-top:1px;font-size:21px;line-height:1.15;letter-spacing:-.04em;font-variant-numeric:tabular-nums}
+.stat strong.green{color:#14874f}.stat strong.orange{color:#bd651b}
+.stat span{display:block;font-size:7.5px;color:var(--faint);margin-top:1px}
+.table-card{border-radius:11px;background:rgba(255,255,255,.58);border:1px solid rgba(255,255,255,.9);overflow:hidden;box-shadow:0 5px 18px rgba(40,55,85,.05)}
+.table-top{display:flex;align-items:center;justify-content:space-between;padding:8px 11px;border-bottom:1px solid rgba(0,0,0,.05)}
+.table-top b{font-size:9.5px;font-weight:600}
+.table-top span{font-size:8px;color:var(--faint);font-family:var(--mono)}
+.trow{display:grid;grid-template-columns:1.4fr .52fr .52fr .62fr .8fr;gap:6px;align-items:center;padding:6.5px 11px;border-bottom:1px solid rgba(0,0,0,.04);font-size:8px;color:var(--muted)}
+.trow.head{color:var(--faint);font-size:7.5px;padding-top:5px;padding-bottom:5px;background:rgba(255,255,255,.2)}
+.trow:last-child{border-bottom:0}
+.trow .dn{font-size:8.5px;color:var(--ink-2);font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.trow .n{text-align:right;font-family:var(--mono);font-size:7.8px;color:var(--ink-2)}
+.trow .n.up{color:#1b7fe0}
+.trow .bar{height:4px;border-radius:99px;background:rgba(0,0,0,.06);position:relative;overflow:hidden}
+.trow .bar i{position:absolute;left:0;top:0;bottom:0;border-radius:99px;background:linear-gradient(90deg,#c9d2e2,#e2e7ef)}
+.tag-pill{display:inline-flex;align-items:center;gap:3px;font-size:7px;color:#5d6270;background:rgba(0,0,0,.045);padding:2px 5px;border-radius:99px}
+.float{position:absolute;display:flex;align-items:center;gap:8px;padding:9px 13px;border-radius:99px;background:rgba(255,255,255,.78);border:1px solid rgba(255,255,255,.95);box-shadow:0 14px 40px rgba(30,45,75,.16);-webkit-backdrop-filter:blur(18px);backdrop-filter:blur(18px);font-size:11px;color:var(--ink-2);z-index:2}
+.float b{font-family:var(--mono);font-size:9px;color:var(--blue);font-weight:600}
+.float svg{width:14px;height:14px;color:#2b8a56}
+.float.f1{right:-26px;top:92px;animation:floaty 7s ease-in-out infinite}
+.float.f2{left:-30px;bottom:84px;animation:floaty 8s ease-in-out infinite reverse}
+@keyframes floaty{0%,100%{transform:translateY(0)}50%{transform:translateY(-7px)}}
+
+/* shared section */
+.section{padding:118px 0 0;position:relative}
+.eyebrow{font-family:var(--mono);font-size:11px;letter-spacing:.12em;color:var(--faint);text-transform:uppercase;display:flex;align-items:center;gap:10px}
+.eyebrow::before{content:"";width:24px;height:1px;background:var(--line-strong)}
+.section h2{margin:18px 0 0;font-size:clamp(34px,4.6vw,56px);line-height:1.08;letter-spacing:-.045em;font-weight:640;max-width:900px}
+.section h2 em{font-family:var(--serif);font-style:italic;font-weight:500;letter-spacing:-.025em}
+.lead{margin:20px 0 0;max-width:700px;color:var(--muted);font-size:18px;line-height:1.65}
+.section-head{display:flex;align-items:flex-end;justify-content:space-between;gap:30px;flex-wrap:wrap}
+
+/* split features */
+.split{display:grid;grid-template-columns:1fr 1fr;gap:clamp(34px,5vw,72px);align-items:center;margin-top:56px}
+.split.rev .copy{order:2}.split.rev .panel{order:1}
+.copy h3{margin:0;font-size:26px;line-height:1.2;letter-spacing:-.035em;font-weight:620}
+.copy p{margin:14px 0 0;color:var(--muted);font-size:16px;line-height:1.68}
+.copy ul{list-style:none;margin:22px 0 0;padding:0;display:grid;gap:12px}
+.copy li{display:flex;gap:11px;align-items:flex-start;font-size:14.5px;color:var(--ink-2);line-height:1.55}
+.copy li .tick{flex:0 0 auto;width:18px;height:18px;margin-top:2px;border-radius:50%;background:rgba(0,113,227,.1);color:#0b68ca;display:grid;place-items:center;font-size:10px;font-weight:700}
+.copy .note{margin-top:24px;padding:14px 16px;border-radius:12px;background:rgba(255,255,255,.52);border:1px solid rgba(255,255,255,.85);font-size:12.5px;color:var(--muted);line-height:1.6}
+.panel{
+  border-radius:26px;padding:22px;background:rgba(255,255,255,.54);
+  border:1px solid rgba(255,255,255,.9);box-shadow:var(--shadow-soft),inset 0 1px 0 rgba(255,255,255,.85);
+  -webkit-backdrop-filter:blur(26px);backdrop-filter:blur(26px);
+}
+.panel-label{display:flex;align-items:center;justify-content:space-between;font-size:11px;color:var(--faint);margin-bottom:14px}
+.panel-label span{font-family:var(--mono);font-size:10px;letter-spacing:.06em}
+.panel-label b{color:var(--green);font-weight:500;font-size:10.5px}
+
+/* overview panel */
+.mini-stats{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
+.mini-stat{padding:12px 12px 10px;border-radius:12px;background:rgba(255,255,255,.7);border:1px solid rgba(255,255,255,.95);box-shadow:0 5px 16px rgba(40,55,85,.05)}
+.mini-stat small{display:block;font-size:9px;color:var(--faint)}
+.mini-stat strong{display:block;margin-top:2px;font-size:22px;line-height:1.1;letter-spacing:-.04em}
+.mini-stat strong.g{color:#14874f}.mini-stat strong.o{color:#bd651b}
+.mini-stat span{font-size:8.5px;color:var(--faint)}
+.mini-table{margin-top:10px;border-radius:12px;overflow:hidden;background:rgba(255,255,255,.6);border:1px solid rgba(255,255,255,.9)}
+.mini-table .hi{display:grid;grid-template-columns:1.6fr repeat(3,.7fr);gap:8px;padding:9px 12px;background:rgba(255,255,255,.3);border-bottom:1px solid rgba(0,0,0,.05);font-size:9px;color:var(--faint)}
+.mini-table .r{display:grid;grid-template-columns:1.6fr repeat(3,.7fr);gap:8px;padding:8px 12px;border-bottom:1px solid rgba(0,0,0,.045);font-size:10px;color:var(--ink-2)}
+.mini-table .r:last-child{border:0}
+.mini-table .r b{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.mini-table .r span{text-align:right;font-family:var(--mono);font-size:9px;color:var(--muted)}
+.mini-table .r span.due{color:#176fd4}
+.mini-table .r.sel{background:rgba(0,113,227,.09)}
+.mini-table .r.sel b{color:#0b5cbf}
+
+/* status panel */
+.seg{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:4px;border-radius:12px;background:rgba(0,0,0,.05);margin-bottom:14px}
+.seg div{padding:9px 10px;border-radius:9px;font-size:11.5px;text-align:center;color:var(--muted);display:flex;align-items:center;justify-content:center;gap:7px}
+.seg div b{font-family:var(--mono);font-size:9.5px;background:rgba(0,0,0,.06);padding:1px 5px;border-radius:99px;color:var(--faint);font-weight:500}
+.seg div.on{background:#fff;color:var(--ink);box-shadow:0 2px 8px rgba(0,0,0,.09);font-weight:550}
+.seg div.on b{background:rgba(0,113,227,.11);color:#0b63c9}
+.flow{display:flex;align-items:center;gap:7px;flex-wrap:wrap;padding:10px 11px;border-radius:11px;background:rgba(255,255,255,.58);border:1px solid rgba(255,255,255,.9);margin-bottom:11px;font-size:10px;color:var(--muted)}
+.flow .chip{padding:4px 8px;border-radius:7px;background:rgba(0,0,0,.045);color:var(--ink-2);font-size:9.5px}
+.flow .chip.easy{background:rgba(0,113,227,.1);color:#0b63c9}
+.flow .arrow{color:#a7a7ad;font-size:10px}
+.flow .hit{margin-left:auto;font-family:var(--mono);font-size:9px;color:var(--muted)}
+.exec{padding:14px;border-radius:13px;background:rgba(255,255,255,.72);border:1px solid rgba(255,255,255,.95);box-shadow:0 6px 20px rgba(40,55,85,.06)}
+.exec .line{display:flex;align-items:center;justify-content:space-between;font-size:10.5px;color:var(--muted);padding:3px 0}
+.exec .line b{color:var(--ink);font-weight:500;font-size:10.5px}
+.exec .line .green{color:var(--green);font-size:9px;background:rgba(31,143,85,.1);padding:1px 6px;border-radius:99px}
+.exec .cta{margin-top:10px;display:flex;align-items:center;justify-content:center;gap:6px;background:var(--blue);color:#fff;border-radius:9px;padding:10px;font-size:11px;font-weight:550;box-shadow:0 6px 16px rgba(0,100,210,.2)}
+.exec .cta svg{width:12px;height:12px}
+.tip{margin-top:10px;padding:9px 11px;border-radius:9px;background:rgba(255,200,120,.13);border:1px solid rgba(196,106,26,.12);font-size:9px;color:#8d5a24;line-height:1.5}
+
+/* move panel */
+.move-row{display:grid;grid-template-columns:1fr 34px 1fr;align-items:center;gap:8px}
+.source,.target{border-radius:12px;padding:11px 12px;background:rgba(255,255,255,.7);border:1px solid rgba(255,255,255,.95);min-height:94px}
+.source small,.target small{font-size:8.5px;color:var(--faint);letter-spacing:.03em}
+.source .name{font-size:13px;font-weight:550;margin-top:6px}
+.source .sub{margin-top:3px;font-size:9px;color:var(--muted);font-family:var(--mono)}
+.arrow-mid{display:grid;place-items:center;color:#a0a4ad;font-size:15px}
+.target{border-color:rgba(0,113,227,.3);background:rgba(255,255,255,.82)}
+.target .fakeinput{margin-top:6px;border:1px solid rgba(0,113,227,.45);background:#fff;border-radius:7px;padding:6px 9px;font-size:10.5px;color:#0b63c9;display:flex;align-items:center;justify-content:space-between}
+.target .fakeinput i{width:2px;height:11px;background:#0b63c9;display:block;animation:blink 1.6s steps(1) infinite}
+@keyframes blink{50%{opacity:0}}
+.chips{display:flex;gap:5px;flex-wrap:wrap;margin-top:8px}
+.chips span{font-size:8px;color:var(--muted);background:rgba(0,0,0,.045);padding:2px 6px;border-radius:99px}
+.preserve{margin-top:11px;display:flex;gap:8px;align-items:flex-start;padding:10px 11px;border-radius:10px;background:rgba(0,113,227,.07);border:1px solid rgba(0,113,227,.12);font-size:9px;color:#2f5f96;line-height:1.55}
+.preserve b{color:#0b63c9;font-family:var(--mono);font-size:8px;font-weight:600;margin-top:1px}
+
+/* feature grid */
+.grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-top:52px}
+.fcard{padding:24px 22px 22px;border-radius:19px;background:rgba(255,255,255,.56);border:1px solid rgba(255,255,255,.9);box-shadow:0 8px 30px rgba(35,48,75,.06),inset 0 1px 0 rgba(255,255,255,.9);-webkit-backdrop-filter:blur(22px);backdrop-filter:blur(22px);transition:transform .25s,box-shadow .25s}
+.fcard:hover{transform:translateY(-4px);box-shadow:0 16px 44px rgba(35,48,75,.1)}
+.ficon{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;background:rgba(0,113,227,.09);color:#0b63c9}
+.ficon svg{width:17px;height:17px}
+.fcard:nth-child(2) .ficon{background:rgba(196,106,26,.1);color:#9a5518}
+.fcard:nth-child(3) .ficon{background:rgba(107,91,210,.1);color:#5b4bc4}
+.fcard:nth-child(4) .ficon{background:rgba(31,143,85,.1);color:#197348}
+.fcard h4{margin:16px 0 0;font-size:17px;letter-spacing:-.02em;font-weight:600}
+.fcard p{margin:7px 0 0;font-size:12.5px;line-height:1.6;color:var(--muted)}
+.fcard .kbd{display:inline-flex;margin-top:14px;font-family:var(--mono);font-size:10px;color:var(--muted);background:rgba(0,0,0,.045);border:1px solid rgba(0,0,0,.06);border-radius:5px;padding:2px 6px}
+
+/* architecture dark */
+.dark{margin-top:120px;background:#101216;color:#f5f5f7;padding:104px 0 96px;position:relative;overflow:clip}
+.dark::before{content:"";position:absolute;inset:0;background:radial-gradient(50% 60% at 76% 10%,rgba(40,96,200,.28),transparent 70%),radial-gradient(40% 45% at 16% 80%,rgba(130,70,160,.18),transparent 70%);pointer-events:none}
+.dark .eyebrow{color:#9a9aa2}.dark .eyebrow::before{background:rgba(255,255,255,.2)}
+.dark h2{color:#fff}
+.dark .lead{color:#a7a7b0}
+.pipe{display:grid;grid-template-columns:repeat(5,1fr);gap:10px;margin-top:52px;position:relative}
+.step{padding:18px 16px;border-radius:14px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.11);min-height:132px}
+.step .no{font-family:var(--mono);font-size:9px;color:#7f8da6;letter-spacing:.08em}
+.step h4{margin:14px 0 0;font-size:14px;font-weight:550;letter-spacing:-.01em;color:#fff}
+.step p{margin:7px 0 0;font-size:10.5px;line-height:1.6;color:#9a9aa5}
+.step .mono{margin-top:12px;display:block;color:#b8c4d8;font-size:8.5px;word-break:break-all}
+.dark-note{display:flex;gap:18px;align-items:center;margin-top:44px;padding-top:30px;border-top:1px solid rgba(255,255,255,.1);font-size:12px;color:#9a9aa5;line-height:1.6}
+.dark-note strong{color:#fff;font-weight:550}
+.dark-note .badge{flex:0 0 auto;font-family:var(--mono);font-size:9px;color:#8ecfae;background:rgba(40,160,100,.1);border:1px solid rgba(60,190,120,.2);padding:5px 9px;border-radius:99px}
+
+/* download */
+.download-head{margin-top:26px;display:flex;align-items:center;justify-content:space-between;gap:24px;flex-wrap:wrap;padding:18px 20px;border-radius:16px;background:rgba(255,255,255,.52);border:1px solid rgba(255,255,255,.9);box-shadow:var(--shadow-soft)}
+.download-head .v{display:flex;align-items:center;gap:11px}
+.download-head .v img{width:42px;height:42px;border-radius:11px}
+.download-head .v b{display:block;font-size:15px}
+.download-head .v span{display:block;font-size:10.5px;color:var(--faint);font-family:var(--mono)}
+.badge-ver{font-family:var(--mono);font-size:10px;color:#0b63c9;background:rgba(0,113,227,.09);border:1px solid rgba(0,113,227,.14);padding:3px 8px;border-radius:99px}
+.dl-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:14px}
+.dl{padding:25px 24px 21px;border-radius:21px;background:rgba(255,255,255,.62);border:1px solid rgba(255,255,255,.94);box-shadow:var(--shadow-soft);-webkit-backdrop-filter:blur(20px);backdrop-filter:blur(20px);position:relative;overflow:hidden}
+.dl::after{content:"";position:absolute;right:-40px;top:-40px;width:150px;height:150px;border-radius:50%;background:radial-gradient(circle,rgba(0,113,227,.13),transparent 68%);pointer-events:none}
+.dl-top{display:flex;align-items:center;gap:10px;font-size:12px;color:var(--muted)}
+.os-icon{width:30px;height:30px;border-radius:9px;background:rgba(0,0,0,.045);display:grid;place-items:center;color:var(--ink-2)}
+.os-icon svg{width:15px;height:15px}
+.dl h3{margin:13px 0 0;font-size:23px;letter-spacing:-.03em}
+.dl .meta{margin-top:4px;font-size:11px;color:var(--faint);font-family:var(--mono)}
+.dl .spec{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:17px 0;padding:12px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+.dl .spec div{font-size:9px;color:var(--faint)}
+.dl .spec b{display:block;margin-top:2px;font-size:10.5px;color:var(--ink-2);font-weight:500}
+.dl .btn{width:100%;min-height:42px;font-size:13px}
+.dl .sub-link{display:flex;align-items:center;justify-content:center;gap:6px;margin-top:9px;font-size:11px;color:var(--muted)}
+.dl .sub-link:hover{color:var(--ink)}
+.checks{margin-top:12px;border-top:1px solid var(--line);padding-top:10px}
+.checks summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:6px;font-size:10px;color:var(--faint);font-family:var(--mono)}
+.checks summary::-webkit-details-marker{display:none}
+.checks summary::after{content:"+";margin-left:auto;font-family:var(--sans);font-size:12px;color:var(--muted)}
+.checks[open] summary::after{content:"−"}
+.sha{margin-top:8px;font-family:var(--mono);font-size:8.5px;line-height:1.7;color:var(--muted);word-break:break-all;background:rgba(0,0,0,.035);padding:8px 9px;border-radius:7px;display:flex;gap:6px;align-items:flex-start}
+.sha span{flex:1}
+.copy{background:none;border:0;padding:0;color:#0b63c9;font-size:8.5px;flex:0 0 auto}
+.dl-note{margin-top:16px;font-size:11.5px;color:var(--faint);line-height:1.65}
+.dl-note a{color:var(--ink-2);text-decoration:underline;text-underline-offset:3px}
+
+/* install */
+.install-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-top:52px}
+.inst{padding:26px 24px;border-radius:21px;background:rgba(255,255,255,.58);border:1px solid rgba(255,255,255,.92);box-shadow:var(--shadow-soft)}
+.inst h3{margin:0;font-size:20px;display:flex;align-items:center;gap:9px}
+.inst .os{font-family:var(--mono);font-size:9px;color:var(--muted);background:rgba(0,0,0,.045);padding:3px 7px;border-radius:99px;font-weight:400}
+.inst ol{margin:19px 0 0;padding:0;list-style:none;counter-reset:s;display:grid;gap:0}
+.inst li{counter-increment:s;position:relative;padding:0 0 18px 38px;font-size:12.5px;color:var(--ink-2);line-height:1.6}
+.inst li::before{content:counter(s);position:absolute;left:0;top:-1px;width:24px;height:24px;border-radius:50%;background:rgba(0,113,227,.1);color:#0b63c9;display:grid;place-items:center;font-family:var(--mono);font-size:9px}
+.inst li::after{content:"";position:absolute;left:12px;top:25px;bottom:2px;width:1px;background:rgba(0,0,0,.08)}
+.inst li:last-child{padding-bottom:0}.inst li:last-child::after{display:none}
+.inst li b{color:var(--ink);font-weight:550}
+.inst code{font-family:var(--mono);font-size:10px;background:rgba(0,0,0,.05);padding:1px 5px;border-radius:4px;color:#3c4048}
+.prereq{margin-top:14px;display:flex;align-items:flex-start;gap:12px;padding:17px 18px;border-radius:15px;background:rgba(255,255,255,.68);border:1px solid rgba(255,255,255,.94);font-size:12px;color:var(--muted);line-height:1.6}
+.prereq b{color:var(--ink);font-weight:550}
+.prereq .pic{flex:0 0 auto;width:30px;height:30px;border-radius:9px;background:rgba(0,113,227,.09);color:#0b63c9;display:grid;place-items:center}
+.prereq .pic svg{width:15px;height:15px}
+
+/* changelog */
+.log{margin-top:52px;border-left:1px solid var(--line-strong);padding-left:28px;display:grid;gap:34px}
+.log-item{position:relative}
+.log-item::before{content:"";position:absolute;left:-34px;top:7px;width:11px;height:11px;border-radius:50%;background:var(--bg);border:2px solid #b9b9c0}
+.log-item.now::before{background:var(--blue);border-color:var(--blue);box-shadow:0 0 0 5px rgba(0,113,227,.1)}
+.log-top{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+.log-top b{font-family:var(--mono);font-size:16px;letter-spacing:-.02em}
+.log-top em{font-style:normal;font-size:9px;color:#0b63c9;background:rgba(0,113,227,.09);padding:2px 7px;border-radius:99px}
+.log-top time{font-family:var(--mono);font-size:10px;color:var(--faint);margin-left:auto}
+.log-item h4{margin:7px 0 0;font-size:17px;font-weight:550}
+.log-item ul{margin:9px 0 0;padding:0;list-style:none;display:grid;gap:5px}
+.log-item li{font-size:12px;color:var(--muted);line-height:1.6;padding-left:13px;position:relative}
+.log-item li::before{content:"";position:absolute;left:0;top:8px;width:4px;height:4px;border-radius:50%;background:#c4c4cb}
+.log-more{margin-top:22px;font-size:11.5px;color:var(--muted)}
+.log-more a{text-decoration:underline;text-underline-offset:3px;color:var(--ink-2)}
+
+/* faq */
+.faq{margin-top:50px;border-top:1px solid var(--line-strong)}
+.faq details{border-bottom:1px solid var(--line)}
+.faq summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:18px;padding:23px 2px;font-size:15.5px;font-weight:520;letter-spacing:-.015em}
+.faq summary::-webkit-details-marker{display:none}
+.faq summary .q{font-family:var(--mono);font-size:10px;color:var(--faint);flex:0 0 auto;width:24px}
+.faq summary .plus{margin-left:auto;width:22px;height:22px;border-radius:50%;background:rgba(0,0,0,.045);position:relative;flex:0 0 auto;transition:transform .25s,background .25s}
+.faq summary .plus::before,.faq summary .plus::after{content:"";position:absolute;left:50%;top:50%;background:var(--muted);transform:translate(-50%,-50%);transition:opacity .2s}
+.faq summary .plus::before{width:9px;height:1px}.faq summary .plus::after{width:1px;height:9px}
+.faq details[open] summary .plus{background:rgba(0,113,227,.1);transform:rotate(90deg)}
+.faq details[open] summary .plus::before,.faq details[open] summary .plus::after{background:#0b63c9}
+.faq details[open] summary .plus::after{opacity:0}
+.faq .ans{padding:0 46px 24px 44px;font-size:13.5px;color:var(--muted);line-height:1.7;max-width:820px}
+.faq .ans b{color:var(--ink);font-weight:550}
+.faq .ans code{font-family:var(--mono);font-size:10px;background:rgba(0,0,0,.05);padding:1px 5px;border-radius:4px;color:#3c4048}
+
+/* final cta */
+.final{padding:120px 0 130px;text-align:center}
+.final h2{margin:0 auto;max-width:760px;font-size:clamp(36px,5vw,60px);line-height:1.08;letter-spacing:-.05em}
+.final h2 em{font-family:var(--serif);font-style:italic;font-weight:500}
+.final p{margin:20px auto 0;max-width:520px;color:var(--muted);font-size:16px}
+.final .hero-actions{margin-top:32px}
+.final-meta{margin-top:22px;font-size:11px;color:var(--faint);font-family:var(--mono)}
+
+footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;color:var(--faint)}
+.foot{display:flex;align-items:flex-start;justify-content:space-between;gap:24px;flex-wrap:wrap}
+.foot-left{display:grid;gap:5px;max-width:620px}
+.foot-left .fb{display:flex;align-items:center;gap:7px;color:var(--muted);font-size:12px;font-weight:500}
+.foot-left .fb img{width:20px;height:20px;border-radius:5px}
+.foot-right{display:flex;gap:18px;flex-wrap:wrap}
+.foot-right a:hover{color:var(--ink)}
+
+/* toast */
+.toast{position:fixed;left:50%;bottom:28px;transform:translate(-50%,20px);background:rgba(29,29,31,.9);color:#fff;font-size:12px;padding:9px 16px;border-radius:99px;opacity:0;pointer-events:none;transition:.25s;z-index:99;-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px)}
+.toast.on{opacity:1;transform:translate(-50%,0)}
+
+
+@media (max-width:1000px){
+  .nav-links{display:none}
+  .mock-body{grid-template-columns:186px 1fr}
+  .mock-side{padding:10px}
+  .stat-grid{grid-template-columns:repeat(2,1fr)}
+  .mock-main{padding:15px}
+  .float.f1{right:-8px;top:70px}.float.f2{left:-8px;bottom:50px}
+  .grid4{grid-template-columns:repeat(2,1fr)}
+  .pipe{grid-template-columns:1fr 1fr;gap:8px}
+}
+@media (max-width:820px){
+  .stage{display:none}
+  .hero{padding-top:132px}
+  .hero h1{font-size:clamp(38px,9.6vw,54px)}
+  .hero-meta span+span::before{display:none}
+  .hero-meta{gap:8px 16px}
+  .split,.split.rev{grid-template-columns:1fr;gap:30px}
+  .split.rev .copy{order:1}.split.rev .panel{order:2}
+  .dl-grid,.install-grid{grid-template-columns:1fr}
+  .section{padding-top:88px}
+  .dark{padding:78px 0 70px}
+  .dark-note{flex-direction:column;align-items:flex-start}
+  .log-top time{margin-left:0}
+}
+@media (max-width:560px){
+  .wrap,.narrow,.stage{width:calc(100% - 32px)}
+  .nav-in{width:calc(100% - 28px);gap:10px}
+  .brand span{font-size:14px}
+  .ghost-link{display:none}
+  .hero-actions .btn{width:100%;max-width:330px}
+  .panel{padding:15px;border-radius:19px}
+  .mini-stats{grid-template-columns:1fr 1fr}
+  .seg div{font-size:10px}
+  .faq summary{font-size:14px}
+  .faq .ans{padding-left:2px;padding-right:26px}
+  .mini-table .hi,.mini-table .r{grid-template-columns:1.4fr .7fr .7fr;font-size:9px}
+  .mini-table .hi span:nth-child(2),.mini-table .r span:nth-child(2){display:none}
+}
+@media (prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto}
+  *,*::before,*::after{animation:none!important;transition:none!important}
+  .reveal{opacity:1;transform:none}
+}
+</style>
+</head>
+<body>
+
+<nav class="nav">
+  <div class="nav-in">
+    <a class="brand" href="#top" aria-label="AnkiHub 首页">
+      <img src="assets/icon.png" alt="">
+      <span>AnkiHub</span>
+    </a>
+    <div class="nav-links">
+      <a href="#overview">总览</a>
+      <a href="#batch">批量处理</a>
+      <a href="#decks">牌组管理</a>
+      <a href="#download">下载</a>
+      <a href="#faq">常见问题</a>
+    </div>
+    <div class="nav-cta">
+      <a class="ghost-link" href="https://github.com/andli0626/tools-anki-help" target="_blank" rel="noopener">GitHub</a>
+      <a class="mini-cta" href="#download">
+        下载 0.1.3
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2v8m0 0 3-3m-3 3-3-3M3 12h10"/></svg>
+      </a>
+    </div>
+  </div>
+</nav>
+
+<header class="hero" id="top">
+  <div class="wrap">
+    <div class="kicker"><span class="dot"></span>Anki 桌面管理器 · macOS + Windows · 完全本地</div>
+    <h1>牌组里的卡片，<br><em>一键</em>回到复习队列。</h1>
+    <p class="hero-sub">AnkiHub 把 Anki 的牌组、新卡和今日到期复习卡，搬进一张更清楚的桌面面板。批量标 Easy、移动分组、重命名与删除，写前自动备份，每一步都有日志。</p>
+    <div class="hero-actions">
+      <a class="btn btn-primary" href="#download">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2v8m0 0 3-3m-3 3-3-3M3 12h10"/></svg>
+        下载 AnkiHub 0.1.3
+      </a>
+      <a class="btn btn-glass" href="#batch">先看怎么用</a>
+    </div>
+    <div class="hero-meta">
+      <span>macOS 11+ · Universal</span>
+      <span>Windows 10/11 · x64</span>
+      <span>不需要账号 · 不联网</span>
+    </div>
+  </div>
+
+  <div class="stage">
+    <div class="float f1"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 8.5 6 12l7.5-8"/></svg><span>写前自动备份</span><b>ON</b></div>
+    <div class="float f2"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 6.5h11M2.5 10h11"/><circle cx="8" cy="8" r="6"/></svg><span>AnkiConnect</span><b>v6</b></div>
+    <div class="mock" role="img" aria-label="AnkiHub 总览界面示意">
+      <div class="mock-bar">
+        <div class="dots"><i></i><i></i><i></i></div>
+        <div class="mock-title">AnkiHub</div>
+        <div class="mock-status">
+          <span class="conn-pill"><b></b>AnkiConnect v6</span>
+          <span>v0.1.3</span>
+        </div>
+      </div>
+      <div class="mock-body">
+        <aside class="mock-side">
+          <div class="side-card">
+            <div class="row"><b></b>已连接</div>
+            <p>127.0.0.1:8765</p>
+            <p style="color:#9aa0ac">12 个牌组 · 8,642 张卡片</p>
+          </div>
+          <div class="side-nav">
+            <div class="side-item active"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="6"/><path d="M8 5v3l2 1.5"/></svg>概览</div>
+            <div class="side-item"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 5h10M3 8h10M3 11h6"/></svg>状态设置<span class="count">250</span></div>
+            <div class="side-item"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M4 3h8v4H4zM4 9h8v4H4zM8 7v2"/></svg>分组变更</div>
+            <div class="side-item"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 4.5h10M5 4.5V3h6v1.5M4.5 4.5l.6 8h6.8l.6-8"/></svg>牌组删除<span class="count">2</span></div>
+            <div class="side-item"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 8h10M8 3v10"/><path d="M4.5 5.5 8 3l3.5 2.5"/></svg>牌组命名</div>
+            <div class="side-item"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M8 2.5v11M5 6l3-3.5L11 6M5 10l3 3.5L11 10"/></svg>备份与日志</div>
+          </div>
+          <div class="side-list">
+            <div class="head"><span>牌组 · 12 组 / 8,642</span><em>同步</em></div>
+            <div class="deck-line on"><span>⌄</span>语言学习<span class="num">3,240</span></div>
+            <div class="deck-line sub"><span>›</span>01-词汇<span class="num">1,288</span></div>
+            <div class="deck-line sub"><span>›</span>02-语法<span class="num">1,952</span></div>
+            <div class="deck-line"><span>›</span>工作方法<span class="num">2,180</span></div>
+            <div class="deck-line"><span>›</span>读书笔记<span class="num">1,906</span></div>
+            <div class="deck-line"><span>›</span>项目复盘<span class="num">1,476</span></div>
+            <div class="deck-line"><span>›</span>考试冲刺<span class="num">1,240</span></div>
+            <div class="deck-line"><span>›</span>面试准备<span class="num">0</span></div>
+            <div class="deck-line"><span>›</span>英语听力<span class="num">0</span></div>
+          </div>
+        </aside>
+        <main class="mock-main">
+          <div class="main-head">
+            <div>
+              <h3>概览</h3>
+              <p>Anki 账户 1 · 8,642 张卡片 / 12 个牌组</p>
+            </div>
+            <div class="main-btns"><span class="tb">↻ 同步最新牌组</span><span class="tb">立即备份</span><span class="tb primary">一键处理（Easy）</span></div>
+          </div>
+          <div class="stat-grid">
+            <div class="stat"><small>未学习 · New</small><strong>184</strong><span>queue=0，可直接标 Easy</span></div>
+            <div class="stat"><small>学习中 · Learning</small><strong class="orange">12</strong><span>当前学习中的卡片</span></div>
+            <div class="stat"><small>今日到期 · Due Today</small><strong class="green">250</strong><span>共 8,642 张复习卡 · 暂停 2</span></div>
+            <div class="stat"><small>卡片总数</small><strong>8,642</strong><span>12 个牌组</span></div>
+          </div>
+          <div class="table-card">
+            <div class="table-top"><b>牌组总览</b><span>统计含子树 · 12 个牌组</span></div>
+            <div class="trow head"><span>牌组</span><span style="text-align:right">未学习</span><span style="text-align:right">今日到期</span><span style="text-align:right">总数</span><span>新卡占比</span></div>
+            <div class="trow"><span class="dn">语言学习</span><span class="n up">20</span><span class="n">124</span><span class="n">3,240</span><span class="bar"><i style="width:6%"></i></span></div>
+            <div class="trow"><span class="dn">工作方法</span><span class="n up">12</span><span class="n">36</span><span class="n">2,180</span><span class="bar"><i style="width:4%"></i></span></div>
+            <div class="trow"><span class="dn">读书笔记</span><span class="n">0</span><span class="n">8</span><span class="n">1,906</span><span class="bar"><i style="width:0%"></i></span></div>
+            <div class="trow"><span class="dn">项目复盘</span><span class="n up">4</span><span class="n">22</span><span class="n">1,476</span><span class="bar"><i style="width:1%"></i></span></div>
+            <div class="trow" style="background:rgba(0,113,227,.07)"><span class="dn" style="color:#0b5cbf">考试冲刺</span><span class="n up">148</span><span class="n">60</span><span class="n">1,240</span><span class="bar"><i style="width:12%"></i></span></div>
+            <div class="trow"><span class="dn">面试准备</span><span class="n">0</span><span class="n">0</span><span class="n">0</span><span class="bar"><i style="width:0%"></i></span></div>
+            <div class="trow"><span class="dn">英语听力</span><span class="n">0</span><span class="n">0</span><span class="n">0</span><span class="bar"><i style="width:0%"></i></span></div>
+          </div>
+        </main>
+      </div>
+    </div>
+  </div>
+</header>
+
+<div class="wrap">
+  <section class="section" id="overview">
+    <div class="section-head reveal">
+      <div>
+        <div class="eyebrow">01 / 总览</div>
+        <h2>先看清，<em>再动手</em>。</h2>
+        <p class="lead">未学习、学习中、今日到期、卡片总数，四个数字跟 Anki 主界面同一口径。每个牌组的新卡占比一栏看完，再决定今天处理谁。</p>
+      </div>
+    </div>
+    <div class="split">
+      <div class="copy reveal">
+        <h3>一张表，把 100 个牌组摊平</h3>
+        <p>支持多级牌组树，统计自动包含子树。展开、收起、选中、滚动位置都会保留；同步之后视图不会被重置。</p>
+        <ul>
+          <li><span class="tick">✓</span>今日到期只算 <b>queue=2 且 due ≤ 今天</b>，含逾期，不含未来</li>
+          <li><span class="tick">✓</span>新卡占比一眼看出哪些牌组还没开始</li>
+          <li><span class="tick">✓</span>搜索与多选，来源牌组按子树整体命中</li>
+        </ul>
+        <div class="note">读取走本地 SQLite 快照，不占用 Anki 的写锁。你的牌组结构、学习进度与复习历史都不会被改变。</div>
+      </div>
+      <div class="panel reveal">
+        <div class="panel-label"><span>OVERVIEW · LIVE SNAPSHOT</span><b>● 已连接</b></div>
+        <div class="mini-stats">
+          <div class="mini-stat"><small>未学习</small><strong>184</strong><span>New</span></div>
+          <div class="mini-stat"><small>学习中</small><strong class="o">12</strong><span>Learning</span></div>
+          <div class="mini-stat"><small>今日到期</small><strong class="g">250</strong><span>Due Today</span></div>
+          <div class="mini-stat"><small>卡片总数</small><strong>8,642</strong><span>12 个牌组</span></div>
+        </div>
+        <div class="mini-table">
+          <div class="hi"><span>牌组</span><span>未学习</span><span>到期</span><span>总数</span></div>
+          <div class="r"><b>语言学习</b><span>20</span><span class="due">124</span><span>3,240</span></div>
+          <div class="r"><b>工作方法</b><span>12</span><span class="due">36</span><span>2,180</span></div>
+          <div class="r"><b>读书笔记</b><span>0</span><span class="due">8</span><span>1,906</span></div>
+          <div class="r"><b>项目复盘</b><span>4</span><span class="due">22</span><span>1,476</span></div>
+          <div class="r sel"><b>考试冲刺</b><span>148</span><span class="due">60</span><span>1,240</span></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="batch">
+    <div class="reveal">
+      <div class="eyebrow">02 / 批量处理</div>
+      <h2>新卡和复习卡，<em>两套默认方案</em>。</h2>
+      <p class="lead">「处理对象」放在最上面。默认处理新卡：选中牌组 → 标 Easy → 进入复习队列。切到今日到期复习卡，同一套流程原地复用，只碰今天该复习的卡片。</p>
+    </div>
+    <div class="split rev">
+      <div class="panel reveal">
+        <div class="panel-label"><span>STATUS · BATCH</span><b>默认：新卡</b></div>
+        <div class="seg">
+          <div>新卡 <b>184</b></div>
+          <div class="on">今日到期复习卡 <b>250</b></div>
+        </div>
+        <div class="flow">
+          <span class="chip">2 个牌组</span><span class="arrow">→</span>
+          <span class="chip easy">Easy · ease=4</span><span class="arrow">→</span>
+          <span class="chip">进入复习队列</span>
+          <span class="hit">命中 250 张</span>
+        </div>
+        <div class="exec">
+          <div class="line"><span>范围</span><b>2 个牌组</b></div>
+          <div class="line"><span>操作</span><b>Easy 简单</b></div>
+          <div class="line"><span>命中</span><b>250 张（今日到期）</b></div>
+          <div class="line"><span>备份</span><span class="green">执行前自动</span></div>
+          <div class="cta">
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2v8m0 0 3-3m-3 3-3-3M3 12h10"/></svg>
+            一键标记 250 张复习卡为简单
+          </div>
+        </div>
+        <div class="tip">⚠ 只处理今天到期 / 逾期的复习卡，未来复习卡不受影响；Easy 会按原间隔 × Easy 系数顺延。</div>
+      </div>
+      <div class="copy reveal">
+        <h3>默认不是「全部」，是「新卡 → Easy」</h3>
+        <p>打开就能按默认方案执行：不碰学习中的卡，不碰未来复习卡，只把当前牌组里的新卡送进复习队列。想改口径，再切到复习卡。</p>
+        <ul>
+          <li><span class="tick">✓</span>复习卡口径 <b>is:due</b>，只算今天到期与逾期</li>
+          <li><span class="tick">✓</span>按 60 张一批分开执行，失败逐卡计数，不中断整批</li>
+          <li><span class="tick">✓</span>结果写 revlog，等同于一次真实作答</li>
+          <li><span class="tick">✓</span>执行前自动备份，日志保留错误文本</li>
+        </ul>
+        <div class="note">一次 614 张新卡批量的实测中全部成功；复习卡批次实测 2,116 张，0 失败。</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="decks">
+    <div class="reveal">
+      <div class="eyebrow">03 / 牌组管理</div>
+      <h2>改结构，<em>不丢历史</em>。</h2>
+      <p class="lead">分组变更保留 queue、type、interval、factor、reps 与 revlog；删除和离线改名之前，先复制一份 collection。牌组名可以用 <span class="mono">::</span> 自动创建层级。</p>
+    </div>
+    <div class="split">
+      <div class="copy reveal">
+        <h3>移动卡片，而不是重建卡片</h3>
+        <p>按卡类筛选后移动到目标牌组，学习进度与复习历史原样带过去。来源支持整棵子树，目标输入 <code style="font-family:var(--mono);font-size:12px">父牌组::子牌组</code> 时会自动补齐层级。</p>
+        <ul>
+          <li><span class="tick">✓</span>保留 queue / type / interval / factor / reps / revlog</li>
+          <li><span class="tick">✓</span>目标牌组不存在时自动创建，不要求先手动建组</li>
+          <li><span class="tick">✓</span>移动前预览命中张数，执行摘要确认再动手</li>
+        </ul>
+      </div>
+      <div class="panel reveal">
+        <div class="panel-label"><span>MOVE · PRESERVE HISTORY</span><b>移动 250 张</b></div>
+        <div class="move-row">
+          <div class="source">
+            <small>来源 · 含全部子牌组</small>
+            <div class="name">考试冲刺</div>
+            <div class="sub">148 新 · 60 到期 · 1,240</div>
+            <div class="chips"><span>新卡</span><span>今日到期</span></div>
+          </div>
+          <div class="arrow-mid">→</div>
+          <div class="target">
+            <small>目标牌组</small>
+            <div class="fakeinput">语言学习::04-冲刺<i></i></div>
+            <div class="chips"><span>自动创建层级</span><span>保留 revlog</span></div>
+          </div>
+        </div>
+        <div class="preserve"><b>INFO</b><span>移动保留 queue、type、interval、factor、reps 与 revlog；写操作前自动复制 collection.anki2 与 -wal/-shm。</span></div>
+      </div>
+    </div>
+
+    <div class="grid4">
+      <div class="fcard reveal">
+        <div class="ficon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M20 11a8 8 0 0 0-14-5M4 13a8 8 0 0 0 14 5"/><path d="M6 3v3h3M18 21v-3h-3"/></svg></div>
+        <h4>同步最新牌组</h4>
+        <p>在 Anki 里新建、删除或改了牌组，回到 AnkiHub 点一下同步。保留展开与选中，只提示新增 / 移除与统计变化。</p>
+        <span class="kbd">⌘R</span>
+      </div>
+      <div class="fcard reveal">
+        <div class="ficon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/><path d="M10 11v5M14 11v5"/></svg></div>
+        <h4>删除牌组</h4>
+        <p>按牌组删除，执行前先备份。删除结果写操作日志，误删可以从备份目录找回整份 collection。</p>
+      </div>
+      <div class="fcard reveal">
+        <div class="ficon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 7V5h5M20 17v2h-5"/><path d="M4 5l7 7M20 19l-7-7"/><circle cx="18" cy="6" r="2"/><circle cx="6" cy="18" r="2"/></svg></div>
+        <h4>牌组命名</h4>
+        <p>Anki 在线时直接走 AnkiConnect；离线时改本地快照，支持加前缀、替换与批量编号。</p>
+      </div>
+      <div class="fcard reveal">
+        <div class="ficon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3l8 4v6c0 5-3.5 7.5-8 8-4.5-.5-8-3-8-8V7l8-4z"/><path d="M8.5 12l2.5 2.5 4.5-5"/></svg></div>
+        <h4>备份与日志</h4>
+        <p>每次写操作前自动备份 collection 与 WAL；操作记录追加到 operations.jsonl，时间、动作、结果都可追溯。</p>
+      </div>
+    </div>
+  </section>
+</div>
+
+<section class="dark" id="trust">
+  <div class="wrap">
+    <div class="reveal">
+      <div class="eyebrow">04 / 它怎么动你的数据</div>
+      <h2>读，只读快照；写，<em>先备份</em>。</h2>
+      <p class="lead">AnkiHub 不直接改正在使用的 collection.anki2。读操作先复制一份快照，写操作交给 AnkiConnect，并在动手前留一份完整备份。</p>
+    </div>
+    <div class="pipe">
+      <div class="step reveal">
+        <div class="no">STEP 01</div>
+        <h4>复制快照</h4>
+        <p>把 collection.anki2 与 -wal / -shm 一起复制到临时目录，避免和 Anki 抢锁。</p>
+        <span class="mono">collection.anki2 (+wal/shm)</span>
+      </div>
+      <div class="step reveal">
+        <div class="no">STEP 02</div>
+        <h4>只读打开</h4>
+        <p>用 SQLite 只读连接解析牌组树、卡类、到期日与学习进度，不在原库上执行任何写语句。</p>
+        <span class="mono">SQLite · readonly</span>
+      </div>
+      <div class="step reveal">
+        <div class="no">STEP 03</div>
+        <h4>先备份</h4>
+        <p>写操作开始前复制一份完整 collection 到备份目录，保留时间戳，失败也能整份回退。</p>
+        <span class="mono">~/AnkiBackups/AnkiDeckManager/</span>
+      </div>
+      <div class="step reveal">
+        <div class="no">STEP 04</div>
+        <h4>经 AnkiConnect 写入</h4>
+        <p>标 Easy、移动、删除、改名都通过本地 AnkiConnect API 执行，复用 Anki 自己的写入逻辑。</p>
+        <span class="mono">127.0.0.1:8765 · API v6</span>
+      </div>
+      <div class="step reveal">
+        <div class="no">STEP 05</div>
+        <h4>落一条日志</h4>
+        <p>每批操作追加一条 JSONL，记录动作、牌组、命中与失败数；界面里能直接打开日志目录。</p>
+        <span class="mono">operations.jsonl</span>
+      </div>
+    </div>
+    <div class="dark-note">
+      <span class="badge">LOCAL ONLY</span>
+      <p><strong>没有云同步，没有账号，没有遥测。</strong>AnkiHub 只访问本机的 Anki 集合与 127.0.0.1 上的 AnkiConnect。断网也能用；你的牌组内容不会离开这台电脑。</p>
+    </div>
+  </div>
+</section>
+
+<div class="wrap">
+  <section class="section" id="download">
+    <div class="reveal">
+      <div class="eyebrow">05 / 下载</div>
+      <h2>选一个包，<em>装好就能用</em>。</h2>
+      <p class="lead">macOS 是 Universal 通用包，Apple Silicon 与 Intel 共用同一个 dmg；Windows 提供 exe 安装器与 msi。两个平台都需要先装 Anki 与 AnkiConnect。</p>
+    </div>
+
+    <div class="download-head reveal">
+      <div class="v">
+        <img src="assets/icon.png" alt="AnkiHub 图标">
+        <div><b>AnkiHub</b><span>v0.1.3 · 2026-12-08</span></div>
+      </div>
+      <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
+        <span class="badge-ver">LATEST</span>
+        <span style="font-size:11px;color:var(--faint)">macOS 14.3 MB · Windows 3.7 MB</span>
+      </div>
+    </div>
+
+    <div class="dl-grid">
+      <div class="dl reveal">
+        <div class="dl-top">
+          <span class="os-icon"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M16.7 12.9c0-2.3 1.9-3.4 2-3.5-1.1-1.6-2.8-1.8-3.4-1.8-1.4-.1-2.8.9-3.5.9-.7 0-1.8-.9-3-.9-1.5 0-2.9.9-3.7 2.4-1.9 3.3-1.7 5.2-.4 5.2.1 0 .9.1 1.9.6 2.5-.5 1.2-1.4 2.1-2.7 2.1-1.4 0-2.4-.8-3.5-.8zM14.4 6.3c.6-.7 1-1.8.9-2.8-.9 0-2 .6-2.6 1.3-.6.7-1.1 1.8-1 2.8.9.1 2-.5 2.7-1.3z"/></svg></span>
+          <span>macOS</span>
+        </div>
+        <h3>macOS · Universal</h3>
+        <p class="meta">AnkiHub_0.1.3_universal.dmg · 14.3 MB</p>
+        <div class="spec">
+          <div>系统<b>macOS 11+</b></div>
+          <div>架构<b>arm64 + x64</b></div>
+          <div>签名<b>未公证</b></div>
+        </div>
+        <a class="btn btn-primary" href="https://github.com/andli0626/tools-anki-help/releases/download/v0.1.3/AnkiHub_0.1.3_universal.dmg">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2v8m0 0 3-3m-3 3-3-3M3 12h10"/></svg>
+          下载 dmg
+        </a>
+        <div class="checks">
+          <details>
+            <summary>SHA-256</summary>
+            <div class="sha"><span>b2df2fdb96281f325933eef07505dc2b47f8fcd5ccca2ea7528c64286a103900</span><button class="copy" data-copy="b2df2fdb96281f325933eef07505dc2b47f8fcd5ccca2ea7528c64286a103900">复制</button></div>
+          </details>
+        </div>
+      </div>
+
+      <div class="dl reveal">
+        <div class="dl-top">
+          <span class="os-icon"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/></svg></span>
+          <span>Windows</span>
+        </div>
+        <h3>Windows · x64</h3>
+        <p class="meta">AnkiHub_0.1.3_x64-setup.exe · 3.7 MB</p>
+        <div class="spec">
+          <div>系统<b>Windows 10/11</b></div>
+          <div>架构<b>x64</b></div>
+          <div>安装<b>NSIS / MSI</b></div>
+        </div>
+        <a class="btn btn-primary" href="https://github.com/andli0626/tools-anki-help/releases/download/v0.1.3/AnkiHub_0.1.3_x64-setup.exe">
+          <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2v8m0 0 3-3m-3 3-3-3M3 12h10"/></svg>
+          下载 exe
+        </a>
+        <a class="sub-link" href="https://github.com/andli0626/tools-anki-help/releases/download/v0.1.3/AnkiHub_0.1.3_x64_en-US.msi">也可下载 MSI · 5.3 MB ↗</a>
+        <div class="checks">
+          <details>
+            <summary>SHA-256</summary>
+            <div class="sha"><span>383508c0e721ff851b7fe81cbb418855e4d919cf297bf002dc8ad1fec0d49434</span><button class="copy" data-copy="383508c0e721ff851b7fe81cbb418855e4d919cf297bf002dc8ad1fec0d49434">复制</button></div>
+          </details>
+        </div>
+      </div>
+    </div>
+    <p class="dl-note">安装包由 GitHub Release 直链提供，发布页与 Release 指向同一个文件；SHA-256 为对应资产的校验值。所有版本见 <a href="https://github.com/andli0626/tools-anki-help/releases" target="_blank" rel="noopener">GitHub Releases ↗</a>。</p>
+  </section>
+
+  <section class="section" id="install">
+    <div class="reveal">
+      <div class="eyebrow">06 / 安装</div>
+      <h2>三步装好，<em>不用登录</em>。</h2>
+      <p class="lead">AnkiHub 是独立桌面应用，不装插件、不改 Anki 安装目录。先确认 Anki 正在运行，并且安装了 AnkiConnect。</p>
+    </div>
+    <div class="prereq reveal">
+      <span class="pic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3l8 4v6c0 5-3.5 7.5-8 8-4.5-.5-8-3-8-8V7l8-4z"/><path d="M8.5 12l2.5 2.5 4.5-5"/></svg></span>
+      <div><b>前置：Anki + AnkiConnect。</b> AnkiHub 通过本机 <code style="font-family:var(--mono);font-size:10px">127.0.0.1:8765</code> 与 Anki 通信。在 Anki 里打开「工具 → 插件 → 获取插件」，输入代码 <b>2055492159</b> 安装 AnkiConnect，重启 Anki 即可。</div>
+    </div>
+    <div class="install-grid">
+      <div class="inst reveal">
+        <h3>macOS <span class="os">UNIVERSAL DMG</span></h3>
+        <ol>
+          <li>双击 <b>AnkiHub_0.1.3_universal.dmg</b> 挂载，把 <b>AnkiHub.app</b> 拖进「应用程序」。</li>
+          <li>首次打开用 <b>右键 → 打开 → 再点一次「打开」</b>。应用未做开发者签名与公证，Gatekeeper 会拦一次。</li>
+          <li>确认 Anki 正在运行、AnkiConnect 已安装，打开 AnkiHub，顶部出现「已连接」即成功。</li>
+          <li>先点「立即备份」跑一次，再执行第一条批量操作。</li>
+        </ol>
+      </div>
+      <div class="inst reveal">
+        <h3>Windows <span class="os">X64 SETUP</span></h3>
+        <ol>
+          <li>运行 <b>AnkiHub_0.1.3_x64-setup.exe</b>，按向导完成安装；也可以改用 msi。</li>
+          <li>若 SmartScreen 提示「Windows 已保护你的电脑」，点 <b>更多信息 → 仍要运行</b>。</li>
+          <li>确认 Anki 正在运行、AnkiConnect 已安装，打开 AnkiHub，顶部出现「已连接」即成功。</li>
+          <li>先点「立即备份」跑一次，再执行第一条批量操作。</li>
+        </ol>
+      </div>
+    </div>
+  </section>
+
+  <section class="section" id="updates">
+    <div class="reveal">
+      <div class="eyebrow">07 / 版本更新</div>
+      <h2>0.1.3：<em>复习卡</em>也能一键处理。</h2>
+      <p class="lead">这一版把「处理对象」做成显式切换：新卡与今日到期复习卡共用同一套选择、执行与日志流程；默认仍然是新卡。</p>
+    </div>
+    <div class="log">
+      <div class="log-item now reveal">
+        <div class="log-top"><b>0.1.3</b><em>当前版本</em><time>2026-12-08</time></div>
+        <h4>复习卡一键处理</h4>
+        <ul>
+          <li>新增处理对象切换：新卡 / 今日到期复习卡，默认新卡</li>
+          <li>复习卡口径改为 queue=2 且 due ≤ 今天，含逾期、不含未来</li>
+          <li>概览与牌组总览的到期数改为「今日到期」，与 Anki 主界面一致</li>
+          <li>分组变更继续使用全部复习卡口径，不与今日到期混用</li>
+        </ul>
+      </div>
+      <div class="log-item reveal">
+        <div class="log-top"><b>0.1.2</b><time>2026-12-07</time></div>
+        <h4>同步最新牌组</h4>
+        <ul>
+          <li>概览页按钮、侧栏「同步」与 ⌘R 三个入口</li>
+          <li>重新复制 collection 快照，保留展开与选中状态</li>
+          <li>提示新增 / 移除牌组与统计变化，侧栏显示上次同步时间</li>
+          <li>修复 AnkiConnect answerCards 参数，按返回结果逐卡计数</li>
+        </ul>
+      </div>
+      <div class="log-item reveal">
+        <div class="log-top"><b>0.1.1</b><time>2026-12-07</time></div>
+        <h4>改名、备份与操作日志</h4>
+        <ul>
+          <li>牌组命名支持在线 AnkiConnect 与离线快照两种模式</li>
+          <li>写操作前自动备份 collection.anki2 与 WAL / SHM</li>
+          <li>操作日志落 operations.jsonl，记录批次、命中与失败</li>
+        </ul>
+      </div>
+      <div class="log-item reveal">
+        <div class="log-top"><b>0.1.0</b><time>2026-12-06</time></div>
+        <h4>第一个可用版本</h4>
+        <ul>
+          <li>总览、状态设置、分组变更、牌组删除、牌组命名、备份与日志六个视图</li>
+          <li>Vue 3 + Tauri 2，macOS 与 Windows 双平台构建</li>
+        </ul>
+      </div>
+    </div>
+    <p class="log-more">完整记录与构建日志：<a href="https://github.com/andli0626/tools-anki-help/releases" target="_blank" rel="noopener">GitHub Releases ↗</a></p>
+  </section>
+
+  <section class="section" id="faq">
+    <div class="reveal">
+      <div class="eyebrow">08 / 常见问题</div>
+      <h2>遇到问题，<em>先看这里</em>。</h2>
+      <p class="lead">大多是 AnkiConnect、系统拦截与备份路径三件事。按下面的判据逐条核对，比重新安装更快。</p>
+    </div>
+    <div class="faq">
+      <details>
+        <summary><span class="q">01</span>macOS 提示「无法打开，因为无法验证开发者」<span class="plus"></span></summary>
+        <div class="ans">应用没有开发者签名与公证。在「应用程序」里找到 AnkiHub，<b>右键 → 打开 → 再点一次「打开」</b>，之后就能正常双击。也可以在「系统设置 → 隐私与安全性」里点「仍要打开」。不要用 <code>xattr -d</code> 全局关闭隔离，按应用单独放行即可。</div>
+      </details>
+      <details>
+        <summary><span class="q">02</span>Windows SmartScreen 拦住安装<span class="plus"></span></summary>
+        <div class="ans">安装器没有代码签名。点窗口里的 <b>更多信息 → 仍要运行</b>；如果被组织策略拦截，改用 msi 或联系管理员放行。安装完成后，首次启动若防火墙询问，允许本地回环即可，AnkiHub 只连 <code>127.0.0.1:8765</code>。</div>
+      </details>
+      <details>
+        <summary><span class="q">03</span>顶部一直显示「未连接」<span class="plus"></span></summary>
+        <div class="ans">按顺序核对：<b>Anki 是否正在运行</b>；AnkiConnect 是否安装（插件代码 <code>2055492159</code>）；Anki 是否监听 <code>127.0.0.1:8765</code>；是否有安全软件拦截本地回环。AnkiConnect 只在 Anki 运行时可用，Anki 关掉后写入与在线改名都会失败。</div>
+      </details>
+      <details>
+        <summary><span class="q">04</span>AnkiHub 会改我的 collection 吗？<span class="plus"></span></summary>
+        <div class="ans">读操作只打开复制出来的快照，不碰正在使用的 collection.anki2。写操作经 AnkiConnect 执行，等同于你在 Anki 里手动操作；执行前会自动复制一份完整 collection 到 <code>~/AnkiBackups/AnkiDeckManager/</code>。删除与离线改名一定先备份。</div>
+      </details>
+      <details>
+        <summary><span class="q">05</span>「今日到期」与 Anki 主界面数字不一致<span class="plus"></span></summary>
+        <div class="ans">AnkiHub 的今日到期口径是 <b>queue=2 且 due ≤ 今天</b>，含逾期卡，不含未来卡，也不含学习中卡片。Anki 主界面的红色数字可能受当日新卡上限、暂停牌组与自定义学习设置影响，先核对这三项。分组变更使用的是全部复习卡（is:due 的另一套口径），与今日到期不混用。</div>
+      </details>
+      <details>
+        <summary><span class="q">06</span>批量标 Easy 会不会误伤未来复习卡？<span class="plus"></span></summary>
+        <div class="ans">不会。复习卡模式只处理今天到期与逾期的卡片，未来卡不受影响；Easy 会按原间隔 × Easy 系数顺延。新卡模式只处理 queue=0 的新卡，不碰学习中与复习卡。执行前会显示命中张数，先看摘要再点。</div>
+      </details>
+      <details>
+        <summary><span class="q">07</span>同步最新牌组会重置我的展开状态吗？<span class="plus"></span></summary>
+        <div class="ans">不会。同步只重新复制快照并刷新统计，保留当前展开、选中与滚动位置；会提示新增 / 移除的牌组数量。侧栏底部显示上次同步时间。也可以用 ⌘R 或侧栏「同步」触发。</div>
+      </details>
+      <details>
+        <summary><span class="q">08</span>备份与日志在哪里？<span class="plus"></span></summary>
+        <div class="ans">备份目录：<code>~/AnkiBackups/AnkiDeckManager/&lt;yyyymmdd-hhmmss&gt;/</code>；操作日志：<code>~/AnkiBackups/AnkiDeckManager/operations.jsonl</code>。界面「备份与日志」页可以直接打开目录。回退时先退出 Anki，再用备份里的 collection.anki2 替换；替换前把当前库另存一份。</div>
+      </details>
+      <details>
+        <summary><span class="q">09</span>支持 Intel Mac 吗？支持 Windows ARM 吗？<span class="plus"></span></summary>
+        <div class="ans">macOS 包是 Universal，Apple Silicon 与 Intel 共用同一个 dmg。Windows 目前只发布 x64 安装包，Windows on ARM 可以尝试 x64 模拟运行，但未做专门验证；原生 arm64 构建不在当前发布范围。</div>
+      </details>
+      <details>
+        <summary><span class="q">10</span>怎么卸载？数据会留下吗？<span class="plus"></span></summary>
+        <div class="ans">macOS：退出 AnkiHub，把「应用程序」里的 AnkiHub.app 删除即可。Windows：设置 → 应用 → 卸载。备份与日志在 <code>~/AnkiBackups/AnkiDeckManager/</code>，不会随应用删除；确认不需要回退后再手动清理。AnkiHub 不写 Anki 安装目录。</div>
+      </details>
+      <details>
+        <summary><span class="q">11</span>为什么安装包没有签名？<span class="plus"></span></summary>
+        <div class="ans">项目是免费开源工具，没有购买 Apple Developer 与 Windows 代码签名证书。因此首次打开需要手动放行一次。构建由 GitHub Actions 在公开仓库完成，安装包与校验值都可复核；介意签名的可以按 README 自行编译。</div>
+      </details>
+      <details>
+        <summary><span class="q">12</span>会支持 Linux 吗？<span class="plus"></span></summary>
+        <div class="ans">当前不发布 Linux 包。Tauri 本身可以构建 Linux，但 AnkiHub 依赖 AnkiConnect 与本地 collection 路径，尚未做发行版适配与验证。需要的话可以在仓库提 issue，说明发行版与 Anki 安装方式。</div>
+      </details>
+    </div>
+  </section>
+</div>
+
+<section class="final">
+  <div class="narrow">
+    <h2>把整理牌组的时间，<br><em>还给复习</em>。</h2>
+    <p>免费、本地、不登录。装好之后，它就在桌面里安静地等你。</p>
+    <div class="hero-actions">
+      <a class="btn btn-primary" href="#download">下载 AnkiHub 0.1.3</a>
+      <a class="btn btn-glass" href="https://github.com/andli0626/tools-anki-help" target="_blank" rel="noopener">查看源码</a>
+    </div>
+    <div class="final-meta">macOS 11+ · Windows 10/11 x64 · v0.1.3 · 2026-12-08</div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap foot">
+    <div class="foot-left">
+      <div class="fb"><img src="assets/icon.png" alt="">AnkiHub</div>
+      <span>独立的第三方 Anki 桌面工具，与 Anki 官方无隶属关系。Anki 是 Anki 团队的商标。</span>
+      <span>© 2026 andli0626 · 代码以仓库内 LICENSE 为准</span>
+    </div>
+    <div class="foot-right">
+      <a href="https://github.com/andli0626/tools-anki-help" target="_blank" rel="noopener">GitHub</a>
+      <a href="https://github.com/andli0626/tools-anki-help/releases" target="_blank" rel="noopener">Releases</a>
+      <a href="https://github.com/andli0626/tools-anki-help/issues" target="_blank" rel="noopener">反馈问题</a>
+      <a href="https://ankiweb.net/shared/info/2055492159" target="_blank" rel="noopener">AnkiConnect</a>
+    </div>
+  </div>
+</footer>
+
+<div class="toast" id="toast">已复制</div>
+<script>
+(function(){
+  var toast=document.getElementById('toast'),t;
+  function showToast(msg){toast.textContent=msg;toast.classList.add('on');clearTimeout(t);t=setTimeout(function(){toast.classList.remove('on')},1800)}
+  document.querySelectorAll('[data-copy]').forEach(function(btn){
+    btn.addEventListener('click',function(){
+      var v=btn.getAttribute('data-copy');
+      function done(){showToast('SHA-256 已复制')}
+      if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(v).then(done).catch(fallback)}else{fallback()}
+      function fallback(){
+        var ta=document.createElement('textarea');ta.value=v;ta.style.position='fixed';ta.style.opacity='0';document.body.appendChild(ta);ta.select();
+        try{document.execCommand('copy');done()}catch(e){showToast('复制失败，请手动选择')}
+        document.body.removeChild(ta);
+      }
+    });
+  });
+})();
+</script>
+</body>
+</html>
