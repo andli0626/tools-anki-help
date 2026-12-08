@@ -47,7 +47,7 @@ Windows 构建需 WebView2 运行时（Win10/11 一般已内置）。
 
 ```bash
 # 需 Anki 与 AnkiConnect 运行中；会对指定牌组的新卡执行 Easy
-cd src-tauri && cargo run --bin regress -- "全栈交付" "AI一人公司笔记"
+cd src-tauri && cargo run --example regress -- "全栈交付" "AI一人公司笔记"
 ```
 
 2026-12-07 实测：全栈交付 80 张、AI一人公司笔记 534 张，成功 614 / 失败 0。详见 `docs/回归测试报告-2026-12-07.md`。
