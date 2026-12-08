@@ -316,10 +316,33 @@ pub async fn delete_decks(
     decks: Vec<String>,
     cards_too: bool,
 ) -> Result<String, String> {
+    if decks.is_empty() {
+        return Err("请先选择要删除的牌组".into());
+    }
+    // 界面上可能有虚拟父分组（集合里没有对应行），直接交给 AnkiConnect 会报
+    // `deck was not found`。这里统一展开成真实牌组名，并按最顶层去重。
+    let picked = decks.clone();
+    let resolved = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<String>, String> {
+        let snap = collection::snapshot()?;
+        let mut out: Vec<String> = Vec::new();
+        for name in picked.iter() {
+            for real in collection::real_top_decks(&snap, name)? {
+                if !out.contains(&real) {
+                    out.push(real);
+                }
+            }
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    if resolved.is_empty() {
+        return Err("未在 Anki 集合中找到所选牌组".into());
+    }
     backup_dir()?;
-    ac("deleteDecks", json!({ "decks": decks, "cardsToo": cards_too })).await?;
+    ac("deleteDecks", json!({ "decks": resolved, "cardsToo": cards_too })).await?;
     let _ = app.emit("deck-refresh", json!({}));
-    write_log("牌组删除", &decks.join("、"), decks.len() as i64, "已删除");
+    write_log("牌组删除", &resolved.join("、"), resolved.len() as i64, "已删除");
     Ok("已删除".into())
 }
 
@@ -423,7 +446,20 @@ where
     }
     // 4. 删除旧牌组（含子牌组），此时卡片已迁空
     // 只删根牌组；AnkiConnect 会连带删除它的子牌组。
-    ac("deleteDecks", json!({ "decks": [old], "cardsToo": true })).await?;
+    // 旧名可能是虚拟父分组（集合里没有对应行），先展开成真实牌组再删，
+    // 否则会报 deck was not found，留下空壳。
+    let delete_names = tauri::async_runtime::spawn_blocking({
+        let old = old.to_string();
+        move || -> Result<Vec<String>, String> {
+            let snap = collection::snapshot()?;
+            collection::real_top_decks(&snap, &old)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    if !delete_names.is_empty() {
+        ac("deleteDecks", json!({ "decks": delete_names, "cardsToo": true })).await?;
+    }
     Ok(RunResult { matched: total, done, failed, error: None })
 }
 
@@ -597,7 +633,19 @@ where
     }
 
     // 只删源分组根节点；子树由 AnkiConnect 一起删除，避免重复删子牌组报 Deck not found。
-    ac("deleteDecks", json!({ "decks": [source.clone()], "cardsToo": true })).await?;
+    // 源分组可能是虚拟父分组（集合里没有对应行），先展开成真实牌组再删。
+    let delete_names = tauri::async_runtime::spawn_blocking({
+        let source = source.clone();
+        move || -> Result<Vec<String>, String> {
+            let snap = collection::snapshot()?;
+            collection::real_top_decks(&snap, &source)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    if !delete_names.is_empty() {
+        ac("deleteDecks", json!({ "decks": delete_names, "cardsToo": true })).await?;
+    }
     write_log(
         "整组合并",
         &format!("{source} → {target}"),
