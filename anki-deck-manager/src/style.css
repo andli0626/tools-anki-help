@@ -205,3 +205,31 @@ body{
 .mount-preview{display:flex;align-items:center;gap:8px;margin-top:10px;padding:9px 11px;border-radius:9px;background:rgba(255,255,255,.55);border:1px solid var(--border);font-size:11.5px}
 .mount-preview b{flex:1;min-width:0;word-break:break-all;font-weight:600;color:#0057c2}
 @media (max-width:1180px){ .modes{grid-template-columns:1fr} }
+
+/* 版本更新 */
+.titlebar .ver{font-size:11px;color:var(--text-3);cursor:pointer;padding:3px 6px;border-radius:6px}
+.titlebar .ver:hover{background:rgba(255,255,255,.7);color:var(--text)}
+.pill.upd{cursor:pointer;color:#0057c2;background:rgba(10,132,255,.14);border-color:rgba(10,132,255,.3);font-weight:600}
+.pill.upd:hover{background:rgba(10,132,255,.2)}
+.upd-banner{display:flex;align-items:center;gap:12px;padding:12px 14px;margin-bottom:14px}
+.ub-ico{width:30px;height:30px;flex:none;border-radius:10px;background:rgba(10,132,255,.12);color:#0a84ff;
+  display:flex;align-items:center;justify-content:center;font-size:15px;font-weight:700}
+.ub-txt{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.ub-txt b{font-size:12.5px}
+.ub-txt span{font-size:11px;color:var(--text-3)}
+.ub-bar{margin-top:6px;max-width:420px}
+.ub-act{display:flex;gap:8px;flex:none}
+.set-row{display:flex;align-items:center;gap:14px;padding:11px 0;border-bottom:1px solid rgba(0,0,0,.05)}
+.set-row:last-of-type{border-bottom:none}
+.set-row .t{font-size:12.5px;font-weight:600}
+.set-row .s{font-size:10.5px;color:var(--text-3);margin-top:4px;line-height:1.55;max-width:340px}
+.switch{width:40px;height:22px;flex:none;border-radius:99px;background:rgba(0,0,0,.16);position:relative;
+  cursor:pointer;transition:background .2s var(--spring)}
+.switch i{position:absolute;top:2px;left:2px;width:18px;height:18px;border-radius:50%;background:#fff;
+  box-shadow:0 1px 3px rgba(0,0,0,.22);transition:left .2s var(--spring)}
+.switch.on{background:#0a84ff}
+.switch.on i{left:20px}
+.rel-head{display:flex;justify-content:space-between;gap:10px;font-size:11px;color:var(--text-2);margin-bottom:6px}
+.pbar.on{height:10px}
+.release-notes{margin-top:10px;max-height:180px;overflow:auto;padding:10px 12px;border-radius:10px;
+  background:rgba(0,0,0,.035);font-size:11px;line-height:1.6;color:var(--text-2);white-space:pre-wrap}

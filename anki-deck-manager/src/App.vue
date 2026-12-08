@@ -4,6 +4,9 @@ import { invoke } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { PhysicalPosition } from '@tauri-apps/api/dpi'
 import { listen } from '@tauri-apps/api/event'
+import { getVersion } from '@tauri-apps/api/app'
+import { check as checkForUpdate } from '@tauri-apps/plugin-updater'
+import { relaunch } from '@tauri-apps/plugin-process'
 import { message, dialog } from './ui'
 
 const appWin = getCurrentWindow()
@@ -49,6 +52,22 @@ const renameNew = ref('')
 const renameMode = ref('online')
 const renameBusy = ref(false)
 
+// —— 版本更新 ——
+const appVersion = ref('—')
+const autoUpdate = ref(localStorage.getItem('ankihub:auto-update') !== '0')
+const upd = ref({
+  checking: false, downloading: false, available: false, installed: false,
+  version: '', notes: '', date: '', total: 0, progress: 0, lastCheck: null, error: '',
+})
+let updateHandle = null
+const updPercent = computed(() => {
+  const u = upd.value
+  if (u.installed) return 100
+  if (!u.total) return 0
+  return Math.min(100, Math.round(u.progress / u.total * 100))
+})
+const RELEASES_URL = 'https://github.com/andli0626/tools-anki-help/releases'
+
 const NAV = [
   { k: 'overview', n: '概览', i: '◎' },
   { k: 'status', n: '状态设置', i: '⇅' },
@@ -56,8 +75,10 @@ const NAV = [
   { k: 'delete', n: '牌组删除', i: '⌫' },
   { k: 'rename', n: '牌组命名', i: '✎' },
   { k: 'logs', n: '备份与日志', i: '⤓' },
+  { k: 'settings', n: '设置', i: '⚙' },
 ]
 const fmt = n => Number(n || 0).toLocaleString('en-US')
+const fmtTime = d => d ? new Date(d).toLocaleTimeString('zh-CN', { hour12: false }) : '—'
 const fmtBytes = n => {
   const v = Number(n || 0)
   if (v >= 1024 * 1024 * 1024) return (v / 1024 / 1024 / 1024).toFixed(2) + ' GB'
@@ -564,6 +585,87 @@ function useRename(full) {
   view.value = 'rename'
 }
 
+// —— 版本更新 ——
+// 更新源为 GitHub Release 的 latest.json，更新包由 CI 用 minisign 私钥签名，
+// 客户端用 tauri.conf.json 里的公钥校验，签名不匹配会拒绝安装。
+function toggleAutoUpdate(v) {
+  autoUpdate.value = v
+  localStorage.setItem('ankihub:auto-update', v ? '1' : '0')
+  message.success(v ? '已开启：启动时自动检查并下载更新' : '已关闭：启动时不再自动检查更新')
+}
+
+function updAvailableLabel() {
+  if (upd.value.checking) return '检查中…'
+  if (upd.value.error) return '检查失败'
+  if (upd.value.available) return upd.value.installed ? '待重启' : '可更新'
+  return upd.value.lastCheck ? '已是最新' : '未检查'
+}
+
+async function checkAppUpdate(opts = {}) {
+  const auto = !!opts.auto
+  if (upd.value.checking || upd.value.downloading) return
+  upd.value.checking = true
+  upd.value.error = ''
+  try {
+    const u = await checkForUpdate()
+    upd.value.lastCheck = new Date()
+    if (u) {
+      updateHandle = u
+      upd.value.available = true
+      upd.value.installed = false
+      upd.value.version = u.version || ''
+      upd.value.notes = u.body || ''
+      upd.value.date = u.date || ''
+      if (autoUpdate.value) await downloadAppUpdate()
+      else if (!auto) message.info(`发现新版本 v${u.version}，可在「设置」中下载安装`)
+    } else {
+      updateHandle = null
+      upd.value.available = false
+      upd.value.version = ''
+      if (!auto) message.success(`已是最新版本 v${appVersion.value}`)
+    }
+  } catch (e) {
+    upd.value.error = String(e)
+    if (!auto) message.error('检查更新失败：' + String(e))
+  } finally {
+    upd.value.checking = false
+  }
+}
+
+async function downloadAppUpdate() {
+  if (!updateHandle || upd.value.downloading) return
+  upd.value.downloading = true
+  upd.value.progress = 0
+  upd.value.total = 0
+  upd.value.error = ''
+  try {
+    await updateHandle.downloadAndInstall(ev => {
+      const d = ev.data || {}
+      if (ev.event === 'Started') upd.value.total = d.contentLength || 0
+      else if (ev.event === 'Progress') upd.value.progress += d.chunkLength || 0
+      else if (ev.event === 'Finished') upd.value.progress = upd.value.total
+    })
+    upd.value.installed = true
+    message.success(`v${upd.value.version} 已下载并安装，重启后生效`)
+  } catch (e) {
+    upd.value.error = String(e)
+    message.error('更新下载失败：' + String(e))
+  } finally {
+    upd.value.downloading = false
+  }
+}
+
+async function restartToUpdate() {
+  try { await relaunch() } catch (e) { message.error('重启失败：' + String(e)) }
+}
+
+async function initUpdater() {
+  try { appVersion.value = await getVersion() } catch (e) { console.warn('read version failed', e) }
+  if (!autoUpdate.value) return
+  // 等首屏数据加载完再检查，避免和 AnkiConnect 请求抢带宽
+  setTimeout(() => { checkAppUpdate({ auto: true }) }, 2500)
+}
+
 let unlisten = []
 
 // —— 标题栏拖拽 ——
@@ -677,6 +779,7 @@ onMounted(async () => {
   unlisten.push(await listen('deck-refresh', () => refreshDecks()))
   window.addEventListener('keydown', onKeydown)
   await Promise.all([refreshDecks(), refreshHealth(), loadLogs(), loadBackups()])
+  initUpdater()
 })
 onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keydown', onKeydown) })
 </script>
@@ -687,7 +790,9 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
     <div class="t">AnkiHub</div>
     <div class="meta">
       <span class="pill"><span class="dot" :class="{ off: !health.connected }"></span>{{ health.connected ? `AnkiConnect v${health.api}` : '未连接' }}</span>
-      <span>v1.0.3</span>
+      <span v-if="upd.downloading" class="pill upd" @click="go('settings')">更新下载 {{ updPercent }}%</span>
+      <span v-else-if="upd.available" class="pill upd" @click="go('settings')">{{ upd.installed ? '待重启更新' : `发现 v${upd.version}` }}</span>
+      <span class="ver" title="版本与更新设置" @click="go('settings')">v{{ appVersion }}</span>
     </div>
   </div>
 
@@ -732,6 +837,20 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
             </button>
             <button class="btn" @click="doBackup">立即备份</button>
             <button class="btn primary" @click="go('status')">一键处理（Easy）</button>
+          </div>
+        </div>
+
+        <div v-if="upd.available" class="glass upd-banner">
+          <div class="ub-ico">↑</div>
+          <div class="ub-txt">
+            <b>发现新版本 v{{ upd.version }}</b>
+            <span>{{ upd.downloading ? `正在后台下载 ${updPercent}%` : upd.installed ? '已下载完成，重启后即生效' : '可从 GitHub 下载并自动安装' }}</span>
+            <div v-if="upd.total" class="pbar ub-bar"><i :style="{ width: updPercent + '%' }"></i></div>
+          </div>
+          <div class="ub-act">
+            <button v-if="upd.installed" class="btn primary small" @click="restartToUpdate">立即重启</button>
+            <button v-else-if="!upd.downloading" class="btn primary small" @click="downloadAppUpdate">下载并安装</button>
+            <button class="btn small" @click="go('settings')">更新设置</button>
           </div>
         </div>
 
@@ -1192,6 +1311,95 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
               <tr v-if="!logs.length"><td colspan="5" class="empty">暂无操作日志</td></tr>
             </tbody>
           </table>
+        </div>
+      </template>
+      <!-- 设置 · 版本更新 -->
+      <template v-else-if="view === 'settings'">
+        <div class="page-hd">
+          <div><h1>设置</h1><div class="desc">版本更新与偏好设置 · 更新包从 GitHub Releases 获取并校验签名</div></div>
+          <div class="right">
+            <button class="btn" :disabled="upd.checking || upd.downloading" @click="checkAppUpdate()">
+              {{ upd.checking ? '检查中…' : '检查更新' }}
+            </button>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="glass card">
+            <div class="card-head">
+              <h3>版本更新</h3>
+              <div class="right">
+                <span class="tag" :class="upd.installed ? 'warn' : upd.available ? 'blue' : upd.error ? 'red' : upd.lastCheck ? 'green' : 'outline'">{{ updAvailableLabel() }}</span>
+              </div>
+            </div>
+            <div class="kv">
+              <div class="kv-row"><span class="k">当前版本</span><span class="v">v{{ appVersion }}</span></div>
+              <div class="kv-row"><span class="k">最新版本</span><span class="v">{{ upd.version ? 'v' + upd.version : '—' }}</span></div>
+              <div class="kv-row"><span class="k">上次检查</span><span class="v">{{ upd.lastCheck ? fmtTime(upd.lastCheck) : '—' }}</span></div>
+              <div class="kv-row"><span class="k">更新源</span><span class="v" style="font-size:10.5px">GitHub · andli0626/tools-anki-help</span></div>
+            </div>
+
+            <div v-if="upd.available" style="margin-top:12px">
+              <div class="rel-head">
+                <span>v{{ upd.version }} {{ upd.date ? '· ' + upd.date.slice(0, 10) : '' }}</span>
+                <span v-if="upd.downloading" class="muted">{{ fmtBytes(upd.progress) }} / {{ upd.total ? fmtBytes(upd.total) : '—' }}</span>
+              </div>
+              <div class="pbar" :class="{ on: upd.downloading || upd.installed }"><i :style="{ width: updPercent + '%' }"></i></div>
+              <div v-if="upd.notes" class="release-notes">{{ upd.notes }}</div>
+
+              <div style="display:flex;gap:8px;margin-top:12px">
+                <button v-if="upd.installed" class="btn primary" style="flex:1" @click="restartToUpdate">立即重启完成更新</button>
+                <button v-else class="btn primary" style="flex:1" :disabled="upd.downloading" @click="downloadAppUpdate">
+                  {{ upd.downloading ? `正在下载 ${updPercent}%` : '下载并安装' }}
+                </button>
+                <button v-if="upd.installed" class="btn" :disabled="upd.downloading" @click="downloadAppUpdate">重新下载</button>
+              </div>
+            </div>
+
+            <div v-if="!upd.available && upd.lastCheck && !upd.error" class="note info" style="margin-top:12px">
+              <span>ⓘ</span><span>当前已是最新版本 v{{ appVersion }}，无需更新。</span>
+            </div>
+            <div v-if="upd.error" class="note danger" style="margin-top:12px;word-break:break-all">
+              <span>!</span><span>{{ upd.error }}</span>
+            </div>
+            <div class="note info" style="margin-top:12px">
+              <span>ⓘ</span><span>下载完成后点击「立即重启」完成安装；macOS 会原地替换应用，Windows 会静默运行安装程序。</span>
+            </div>
+          </div>
+
+          <div class="glass card">
+            <div class="card-head"><h3>更新设置</h3></div>
+            <div class="set-row">
+              <div>
+                <div class="t">启动时自动检查并下载更新</div>
+                <div class="s">启动 2.5 秒后静默检查 GitHub 最新版本，有更新则在后台下载，完成后提示重启。</div>
+              </div>
+              <div class="switch" :class="{ on: autoUpdate }" role="switch" :aria-checked="autoUpdate" @click="toggleAutoUpdate(!autoUpdate)">
+                <i></i>
+              </div>
+            </div>
+            <div class="set-row" style="cursor:default">
+              <div>
+                <div class="t">手动更新</div>
+                <div class="s">随时点击右上角「检查更新」，或前往 GitHub Releases 手动下载对应的 dmg / exe 安装包。</div>
+              </div>
+              <span class="tag outline">v{{ appVersion }}</span>
+            </div>
+
+            <div class="kv" style="margin-top:14px">
+              <div class="kv-row"><span class="k">更新清单</span><span class="v" style="font-size:10.5px;word-break:break-all">latest.json</span></div>
+              <div class="kv-row"><span class="k">签名校验</span><span class="v"><span class="tag green">minisign 公钥内置</span></span></div>
+              <div class="kv-row"><span class="k">安装方式</span><span class="v">原地替换 · 重启生效</span></div>
+            </div>
+
+            <div class="note info" style="margin-top:12px">
+              <span>ⓘ</span><span>更新包必须由发布流程的私钥签名，客户端校验不通过会直接拒绝安装，避免下载到被篡改的文件。</span>
+            </div>
+            <div class="note warn" style="margin-top:8px">
+              <span>⚠</span><span>当前安装包未做 Apple / Windows 代码签名，系统首次运行仍可能提示「未验证的开发者」，与自动更新无关。</span>
+            </div>
+            <div class="muted" style="margin-top:12px;font-size:10.5px;word-break:break-all">{{ RELEASES_URL }}</div>
+          </div>
         </div>
       </template>
     </main>

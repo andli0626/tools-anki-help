@@ -1,6 +1,6 @@
 # AnkiHub（Tauri 2 + Rust + Vue 3）
 
-当前版本：**1.0.3**（卡片移动支持选中子分组，来源支持多选）。
+当前版本：**1.1.0**（新增应用内自动更新与设置页手动更新）。
 
 本地桌面工具，通过 AnkiConnect 批量处理 Anki 牌组，读取真实集合统计。
 
@@ -12,6 +12,7 @@
 - **牌组命名**：在线迁移（建新牌组→移卡→删空壳）与离线精确改名（需退出 Anki，改 decks 表，保留 ID/配置）。
 - **同步最新牌组**：一键重读 Anki 本地集合，拉取新增/移除的牌组与最新队列统计；显示上次同步时间，快捷键 `⌘R`。
 - **备份与日志**：一键整库备份到 `~/AnkiBackups/AnkiDeckManager/`；页面可查看备份时间、大小、文件数与 WAL，直接打开备份目录；操作日志写入本地 JSONL。
+- **应用内更新**：启动后自动检查 GitHub 最新版本并后台下载（可在设置页关闭）；「设置」页可手动检查、查看更新说明与下载进度、重启完成安装；更新包经 minisign 签名校验。
 
 ## 环境要求
 
@@ -42,6 +43,13 @@ Windows 构建需 WebView2 运行时（Win10/11 一般已内置）。
 - 评分/Easy 会写 revlog，不可静默撤销；整批回退请用备份。
 - 首期只启用 Easy 评分；其他评分、重置、学习中操作后续版本。
 - 批量 Easy 前会自动备份整库；删除、离线改名同样自动备份。
+
+## 自动更新
+
+- 更新源：GitHub Release 资产 `latest.json`（`plugins.updater.endpoints`）。
+- 签名：`npm run tauri build` 需要 `TAURI_SIGNING_PRIVATE_KEY` 与 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`；私钥保存在 `src-tauri/.keys/ankihub.key`（已 gitignore），公钥写在 `tauri.conf.json`。
+- 发布：推 `v*` 标签后，工作流构建各平台更新包（`.app.tar.gz` / `.exe` + `.sig`），并生成 `latest.json` 一并发布。
+- 详见 `docs/更新说明-1.1.0.md`。
 
 ## 回归测试
 

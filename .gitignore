@@ -11,3 +11,6 @@ anki-deck-manager/src-tauri/gen/
 # 产品发布页（覆盖全局 docs 忽略规则）
 !docs/
 !docs/**
+
+# 更新签名私钥（勿提交）
+anki-deck-manager/src-tauri/.keys/
