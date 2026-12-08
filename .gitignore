@@ -1,0 +1,9 @@
+.DS_Store
+*.dmg
+*.app
+*.zip
+anki-deck-manager/node_modules/
+anki-deck-manager/dist/
+anki-deck-manager/src-tauri/target/
+
+anki-deck-manager/src-tauri/gen/

@@ -1,0 +1,57 @@
+# AnkiHub
+
+Anki 牌组批量管理桌面工具（Tauri 2 + Rust + Vue 3），面向 macOS 与 Windows。
+
+## 功能
+
+- **状态设置**：选中牌组的新卡或「今日到期复习卡」一键按 Easy 重排；默认新卡，复习卡只处理 `is:due`，未来复习不受影响。
+- **分组变更**：按新卡 / 学习中 / 待复习（全部）/ 全部，批量移动到目标牌组。
+- **牌组删除**：按根牌组连带子树删除，执行前自动备份。
+- **牌组命名**：在线迁移改名与离线精确改名（保留牌组 ID 与配置）。
+- **同步最新牌组**：一键重读 Anki 本地集合，提示新增/移除/统计更新；`⌘R` / `Ctrl+R` 快捷键。
+- **备份与日志**：操作前整库备份到 `~/AnkiBackups/AnkiDeckManager`，JSONL 操作日志可回查。
+
+## 下载安装
+
+前往 [Releases](https://github.com/andli0626/tools-anki-help/releases) 下载：
+
+- macOS（Intel + Apple Silicon 通用）：`AnkiHub_*_universal.dmg`
+- Windows x64：`AnkiHub_*_x64-setup.exe` 或 `.msi`
+
+安装包未做代码签名：macOS 首次打开请右键「打开」；Windows 如遇 SmartScreen，选择「更多信息 → 仍要运行」。
+
+使用前请启动 Anki 桌面端，并确保 AnkiConnect 监听 `127.0.0.1:8765`。
+
+## 开发
+
+```bash
+cd anki-deck-manager
+npm install
+npm run tauri dev
+```
+
+## 构建
+
+```bash
+cd anki-deck-manager
+npm run tauri build
+# macOS 产物：src-tauri/target/release/bundle/dmg/*.dmg
+# Windows 产物：src-tauri/target/release/bundle/nsis/*.exe、msi/*.msi
+```
+
+## 版本发布
+
+GitHub Actions 在推送 `v*` 标签或手动触发时，构建 macOS Universal 与 Windows x64 安装包并发布 Release：
+
+```bash
+git tag v0.1.3
+git push origin v0.1.3
+```
+
+详细架构与已知限制见 [`anki-deck-manager/docs/开发说明.md`](anki-deck-manager/docs/开发说明.md)。
+
+## 目录
+
+- `anki-deck-manager/`：桌面端源码
+- `anki-deck-manager/docs/`：开发说明、回归报告、版本更新说明
+- `Anki牌组批量管理-高保真原型.html`：早期高保真原型

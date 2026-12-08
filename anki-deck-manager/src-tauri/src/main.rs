@@ -1,0 +1,21 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod anki;
+mod collection;
+
+fn main() {
+    tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![
+            anki::health,
+            anki::deck_tree,
+            anki::run_easy,
+            anki::move_cards,
+            anki::delete_decks,
+            anki::rename_online,
+            anki::rename_offline,
+            anki::make_backup,
+            anki::logs,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}

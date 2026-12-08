@@ -1,0 +1,680 @@
+<script setup>
+import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
+import { message, dialog } from './ui'
+
+const view = ref(new URLSearchParams(location.search).get('v') || 'overview')
+const decks = ref([])
+const open = ref(new Set())
+const selected = ref(new Set())
+const health = ref({ connected: false, api: 0, collection: '', deckCount: 0 })
+const loading = ref(false)
+const run = ref(null)
+const logs = ref([])
+const syncing = ref(false)
+const lastSync = ref(null)
+
+const op = ref('easy')
+const batch = ref(60)
+const cardKind = ref('new')
+
+const moveSel = ref('')
+const moveType = ref('new')
+const moveTarget = ref('')
+
+const delSel = ref(new Set())
+
+const renameDeck = ref('')
+const renameNew = ref('')
+const renameMode = ref('online')
+const renameBusy = ref(false)
+
+const NAV = [
+  { k: 'overview', n: '概览', i: '◎' },
+  { k: 'status', n: '状态设置', i: '⇅' },
+  { k: 'move', n: '分组变更', i: '⇄' },
+  { k: 'delete', n: '牌组删除', i: '⌫' },
+  { k: 'rename', n: '牌组命名', i: '✎' },
+  { k: 'logs', n: '备份与日志', i: '⤓' },
+]
+const fmt = n => Number(n || 0).toLocaleString('en-US')
+
+function flatten(nodes) {
+  const out = []
+  const go = ns => { for (const n of ns) { out.push(n); go(n.children || []) } }
+  go(nodes)
+  return out
+}
+function deckMap() {
+  const m = new Map()
+  for (const r of flatten(decks.value)) m.set(r.full, { new: r.new, learn: r.learn, due: r.due, total: r.total })
+  return m
+}
+
+function walk(nodes, depth, out) {
+  for (const n of nodes) {
+    out.push({ ...n, depth })
+    if (open.value.has(n.id)) walk(n.children || [], depth + 1, out)
+  }
+  return out
+}
+const allRows = computed(() => walk(decks.value, 0, []))
+const treeRows = computed(() => allRows.value)
+const flatAll = computed(() => {
+  const out = []
+  const go = nodes => { for (const n of nodes) { out.push(n); go(n.children || []) } }
+  go(decks.value)
+  return out
+})
+const deckCount = computed(() => flatAll.value.length)
+const subtreeCount = full => 1 + flatAll.value.filter(r => r.full.startsWith(full + '::')).length
+
+const stats = computed(() => {
+  const s = { n: 0, l: 0, r: 0, rt: 0, s: 0, t: 0 }
+  for (const d of decks.value) {
+    s.n += d.new; s.l += d.learn; s.r += d.due; s.rt += d.due_today; s.s += d.susp; s.t += d.total
+  }
+  return s
+})
+
+const selectedRoots = computed(() => decks.value.filter(d => selected.value.has(d.full)))
+const pickedNew = computed(() => selectedRoots.value.reduce((a, d) => a + d.new, 0))
+const pickedDueToday = computed(() => selectedRoots.value.reduce((a, d) => a + d.due_today, 0))
+const pickedCount = computed(() => cardKind.value === 'new' ? pickedNew.value : pickedDueToday.value)
+const kindLabel = computed(() => cardKind.value === 'new' ? '新卡' : '今日到期复习卡')
+const kindShort = computed(() => cardKind.value === 'new' ? '新卡' : '复习卡')
+const selectedLabel = computed(() => {
+  if (selectedRoots.value.length === 0) return '未选择'
+  if (selectedRoots.value.length === 1) return selectedRoots.value[0].name
+  return `${selectedRoots.value.length} 个牌组`
+})
+
+function findNode(full, nodes = decks.value) {
+  for (const n of nodes) {
+    if (n.full === full) return n
+    const c = findNode(full, n.children || [])
+    if (c) return c
+  }
+  return null
+}
+const moveNode = computed(() => findNode(moveSel.value))
+const moveCount = computed(() => {
+  const n = moveNode.value
+  if (!n) return 0
+  return { new: n.new, learn: n.learn, due: n.due, all: n.total }[moveType.value]
+})
+
+const allDeckNames = computed(() => allRows.value.map(r => r.full))
+const delCards = computed(() => decks.value.filter(d => delSel.value.has(d.full)).reduce((a, d) => a + d.total, 0))
+
+async function refreshDecks() {
+  loading.value = true
+  try {
+    const data = await invoke('deck_tree')
+    const prevOpen = new Set(open.value)
+    const prevSelected = new Set(selected.value)
+    const prevDel = new Set(delSel.value)
+    decks.value = data
+    const flat = flatten(data)
+    const fullSet = new Set(flat.map(r => r.full))
+    const idSet = new Set(flat.map(r => r.id))
+    const best = [...data].sort((a, b) => b.new - a.new)[0]
+
+    open.value = new Set([...prevOpen].filter(id => idSet.has(id)))
+    if (!open.value.size && data.length) {
+      const top = [...data].sort((a, b) => b.total - a.total)[0]
+      open.value = new Set([top.id])
+    }
+    selected.value = new Set([...prevSelected].filter(f => fullSet.has(f)))
+    if (!selected.value.size && best) selected.value = new Set([best.full])
+    delSel.value = new Set([...prevDel].filter(f => fullSet.has(f)))
+
+    if (!fullSet.has(moveSel.value)) moveSel.value = best ? best.full : ''
+    if (!fullSet.has(renameDeck.value)) {
+      const first = data[0]
+      if (first) { renameDeck.value = first.full; renameNew.value = first.full }
+    }
+    if (moveTarget.value && !fullSet.has(moveTarget.value)) moveTarget.value = ''
+    lastSync.value = new Date()
+    return true
+  } catch (e) {
+    message.error('读取牌组失败：' + String(e))
+    return false
+  } finally {
+    loading.value = false
+  }
+}
+
+const lastSyncText = computed(() => lastSync.value
+  ? lastSync.value.toLocaleTimeString('zh-CN', { hour12: false })
+  : '未同步')
+
+async function syncDecks() {
+  if (syncing.value) return
+  syncing.value = true
+  const before = deckMap()
+  try {
+    const ok = await refreshDecks()
+    if (!ok) return
+    await refreshHealth()
+    const after = deckMap()
+    let added = 0, removed = 0, changed = 0
+    for (const [name, stats] of after) {
+      const old = before.get(name)
+      if (!old) added++
+      else if (old.new !== stats.new || old.learn !== stats.learn || old.due !== stats.due || old.total !== stats.total) changed++
+    }
+    for (const name of before.keys()) if (!after.has(name)) removed++
+    if (!after.size) {
+      message.error('未读取到牌组，请确认 Anki 已打开并完成同步')
+    } else if (!added && !removed && !changed) {
+      message.success(`已是最新：${after.size} 个牌组`)
+    } else {
+      const parts = []
+      if (added) parts.push(`新增 ${added} 个`)
+      if (removed) parts.push(`移除 ${removed} 个`)
+      if (changed) parts.push(`更新 ${changed} 个统计`)
+      message.success(`已同步最新牌组：${parts.join(' · ')}`)
+    }
+  } finally {
+    syncing.value = false
+  }
+}
+
+function onKeydown(e) {
+  if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'r') {
+    e.preventDefault()
+    syncDecks()
+  }
+}
+
+async function refreshHealth() {
+  try {
+    const h = await invoke('health')
+    health.value = { connected: true, api: h.api_version, collection: h.collection, deckCount: h.deck_count }
+  } catch (e) {
+    health.value = { connected: false, api: 0, collection: health.value.collection, deckCount: 0 }
+  }
+}
+
+async function loadLogs() {
+  try { logs.value = await invoke('logs', { limit: 100 }) } catch (e) { logs.value = [] }
+}
+
+function toggleOpen(id) {
+  const s = new Set(open.value)
+  s.has(id) ? s.delete(id) : s.add(id)
+  open.value = s
+}
+function expandAll(v) { open.value = v ? new Set(allRows.value.map(r => r.id)) : new Set() }
+function toggleSelect(full) {
+  const s = new Set(selected.value)
+  s.has(full) ? s.delete(full) : s.add(full)
+  selected.value = s
+}
+function rootOf(full) { return full.split('::')[0] }
+function pick(full) { selected.value = new Set([rootOf(full)]); view.value = 'status' }
+function toggleDel(full) {
+  const s = new Set(delSel.value)
+  s.has(full) ? s.delete(full) : s.add(full)
+  delSel.value = s
+}
+function go(k) {
+  view.value = k
+  if (k === 'logs') loadLogs()
+}
+
+function confirm(title, content, danger = false) {
+  return new Promise(resolve => {
+    dialog[danger ? 'error' : 'warning']({
+      title, content, positiveText: '继续', negativeText: '取消',
+      onPositiveClick: () => resolve(true),
+      onNegativeClick: () => resolve(false),
+      onClose: () => resolve(false),
+      onMaskClick: () => resolve(false),
+    })
+  })
+}
+
+async function doRunEasy() {
+  if (pickedCount.value === 0) return message.warning(`所选牌组没有${kindLabel.value}`)
+  const ok = await confirm('批量标记为「简单」', `将 ${fmt(pickedCount.value)} 张${kindLabel.value}按 Easy 送入复习队列，分 ${Math.ceil(pickedCount.value / batch.value)} 批执行。`, false)
+  if (!ok) return
+  run.value = { active: true, done: 0, total: pickedCount.value, failed: 0, title: `标记简单 · ${kindLabel.value}` }
+  try {
+    const r = await invoke('run_easy', { decks: [...selected.value], batch: batch.value, cardType: cardKind.value })
+    run.value.active = false
+    message.success(`完成：成功 ${fmt(r.done)} 张${r.failed ? `，失败 ${fmt(r.failed)} 张` : ''}`)
+    await refreshDecks()
+  } catch (e) {
+    run.value.active = false
+    message.error(String(e))
+  }
+}
+
+async function doMove() {
+  if (!moveTarget.value.trim()) return message.warning('请填写目标牌组')
+  if (moveCount.value === 0) return message.warning('所选类型没有卡片')
+  const ok = await confirm('确认移动卡片', `将「${moveSel.value}」的 ${fmt(moveCount.value)} 张卡片移动到「${moveTarget.value}」。`, false)
+  if (!ok) return
+  run.value = { active: true, done: 0, total: moveCount.value, failed: 0, title: '分组变更' }
+  try {
+    const r = await invoke('move_cards', { decks: [moveSel.value], target: moveTarget.value.trim(), cardType: moveType.value })
+    run.value.active = false
+    message.success(`移动完成：${fmt(r.done)} 张${r.failed ? `，失败 ${fmt(r.failed)}` : ''}`)
+    await refreshDecks()
+  } catch (e) {
+    run.value.active = false
+    message.error(String(e))
+  }
+}
+
+async function doDelete() {
+  if (!delSel.value.size) return
+  const ok = await confirm('不可撤销：删除牌组', `将删除 ${delSel.value.size} 个牌组、连带 ${fmt(delCards.value)} 张卡片与复习历史。执行前会自动备份 collection.anki2。`, true)
+  if (!ok) return
+  try {
+    await invoke('delete_decks', { decks: [...delSel.value], cardsToo: true })
+    delSel.value = new Set()
+    message.success('已删除所选牌组')
+    await refreshDecks()
+  } catch (e) { message.error(String(e)) }
+}
+
+async function doRename() {
+  if (!renameDeck.value) return message.warning('请先选择牌组')
+  if (!renameNew.value.trim()) return message.warning('请填写新名称')
+  if (renameMode.value === 'offline') {
+    const ok = await confirm('离线精确改名', '需要 Anki 完全退出。将先备份 collection.anki2，再修改 decks.name（含子牌组前缀）。', true)
+    if (!ok) return
+  }
+  renameBusy.value = true
+  try {
+    if (renameMode.value === 'online') {
+      const ok = await confirm('在线迁移改名', `将「${renameDeck.value}」及其子牌组迁移到「${renameNew.value}」，卡片进度保留，牌组选项回退默认。`)
+      if (!ok) { renameBusy.value = false; return }
+      const r = await invoke('rename_online', { old: renameDeck.value, new: renameNew.value.trim() })
+      message.success(`改名完成，迁移 ${fmt(r.done)} 张卡片`)
+    } else {
+      await invoke('rename_offline', { old: renameDeck.value, new: renameNew.value.trim() })
+      message.success('改名完成，请重新打开 Anki 校验')
+    }
+    await refreshDecks()
+  } catch (e) { message.error(String(e)) } finally { renameBusy.value = false }
+}
+
+async function doBackup() {
+  try {
+    const p = await invoke('make_backup')
+    message.success('已备份到 ' + p)
+  } catch (e) { message.error(String(e)) }
+}
+
+function useRename(full) {
+  renameDeck.value = full
+  renameNew.value = full
+  view.value = 'rename'
+}
+
+let unlisten = []
+onMounted(async () => {
+  unlisten.push(await listen('op-progress', e => { if (run.value) Object.assign(run.value, e.payload) }))
+  unlisten.push(await listen('deck-refresh', () => refreshDecks()))
+  window.addEventListener('keydown', onKeydown)
+  await Promise.all([refreshDecks(), refreshHealth(), loadLogs()])
+})
+onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keydown', onKeydown) })
+</script>
+
+<template>
+<div class="app">
+  <div class="titlebar" data-tauri-drag-region>
+    <div class="t">AnkiHub</div>
+    <div class="meta">
+      <span class="pill"><span class="dot" :class="{ off: !health.connected }"></span>{{ health.connected ? `AnkiConnect v${health.api}` : '未连接' }}</span>
+      <span>v0.1.3</span>
+    </div>
+  </div>
+
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="glass conn">
+        <div class="row"><span class="dot" :class="{ off: !health.connected }"></span><span class="lbl">{{ health.connected ? '已连接' : '未连接' }}</span></div>
+        <div class="sub">{{ health.connected ? '127.0.0.1:8765' : '请启动 Anki + AnkiConnect' }}</div>
+        <div class="sub">牌组 {{ deckCount }} 个 · 卡片 {{ fmt(stats.t) }} 张</div>
+      </div>
+
+      <div class="glass nav">
+        <div v-for="n in NAV" :key="n.k" class="nav-item" :class="{ on: view === n.k }" @click="go(n.k)">
+          <span class="ico">{{ n.i }}</span><span>{{ n.n }}</span>
+          <span v-if="n.k === 'status'" class="cnt">{{ fmt(stats.n) }}</span>
+          <span v-else-if="n.k === 'delete'" class="cnt">{{ decks.length }}</span>
+        </div>
+      </div>
+
+      <div class="glass deckbox">
+        <div class="hd"><span>牌组 · {{ decks.length }} 根 / {{ deckCount }} 个</span><span class="lnk" @click="syncDecks">{{ syncing ? '同步中…' : '同步' }}</span></div>
+        <div class="tree">
+          <div v-for="r in treeRows" :key="r.id" class="tree-row" :class="{ sub: r.depth > 0 }" :style="{ paddingLeft: (8 + r.depth * 13) + 'px' }" @click="pick(r.full)" :title="r.full">
+            <span class="caret" :class="{ open: open.has(r.id), blank: !r.children.length }" @click.stop="toggleOpen(r.id)">{{ r.children.length ? '›' : '' }}</span>
+            <span class="nm">{{ r.name }}</span>
+            <span class="cnt" :class="{ zero: !r.new }">{{ r.new ? fmt(r.new) : '0' }}</span>
+          </div>
+          <div v-if="!treeRows.length" class="empty">加载中…</div>
+        </div>
+        <div class="side-foot"><span>{{ health.connected ? '已连接' : '离线' }}</span><span>同步 {{ lastSyncText }}</span></div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <!-- 概览 -->
+      <template v-if="view === 'overview'">
+        <div class="page-hd">
+          <div><h1>概览</h1><div class="desc">Anki 账户 1 · {{ fmt(stats.t) }} 张卡片 / {{ deckCount }} 个牌组</div></div>
+          <div class="right">
+            <button class="btn sync" :disabled="syncing" @click="syncDecks" title="读取 Anki 本地集合的最新牌组；如使用 AnkiWeb，请先在 Anki 完成同步。快捷键 ⌘R">
+              <span class="sync-ico" :class="{ spin: syncing }">⟳</span>{{ syncing ? '同步中…' : '同步最新牌组' }}
+            </button>
+            <button class="btn" @click="doBackup">立即备份</button>
+            <button class="btn primary" @click="go('status')">一键处理（Easy）</button>
+          </div>
+        </div>
+
+        <div class="stats">
+          <div class="glass stat new"><div class="lb">未学习 · New</div><div class="no">{{ fmt(stats.n) }}</div><div class="sub">queue=0，可直接按 Easy 送入复习</div></div>
+          <div class="glass stat learn"><div class="lb">学习中 · Learning</div><div class="no">{{ fmt(stats.l) }}</div><div class="sub">当前无学习中的卡片</div></div>
+          <div class="glass stat rev"><div class="lb">今日到期 · Due Today</div><div class="no">{{ fmt(stats.rt) }}</div><div class="sub">共 {{ fmt(stats.r) }} 张复习卡（含未来）· 暂停 {{ fmt(stats.s) }}</div></div>
+          <div class="glass stat"><div class="lb">卡片总数</div><div class="no">{{ fmt(stats.t) }}</div><div class="sub">{{ decks.length }} 个根牌组 · 共 {{ deckCount }} 个</div></div>
+        </div>
+
+        <div class="grid-2">
+          <div class="glass card">
+            <div class="card-head"><h3>牌组总览</h3><span class="desc">统计含子树汇总</span>
+              <div class="right"><span class="tag outline">{{ deckCount }} 个牌组</span>
+                <button class="btn small" @click="expandAll(true)">全部展开</button>
+                <button class="btn small" @click="expandAll(false)">收起</button>
+              </div>
+            </div>
+            <table class="table">
+              <thead><tr><th>牌组</th><th class="num">未学习</th><th class="num">学习中</th><th class="num">今日到期</th><th class="num">总数</th><th>新卡占比</th><th></th></tr></thead>
+              <tbody>
+                <tr v-for="r in treeRows" :key="r.id" :class="{ 'sub-row': r.depth > 0 }">
+                  <td class="name">
+                    <span style="display:inline-flex;align-items:center;gap:4px">
+                      <span class="caret" :class="{ open: open.has(r.id), blank: !r.children.length }" @click.stop="toggleOpen(r.id)">{{ r.children.length ? '›' : '' }}</span>
+                      <span :style="{ paddingLeft: (r.depth * 14) + 'px' }">{{ r.name }}</span>
+                    </span>
+                  </td>
+                  <td class="num" style="color:#0a84ff;font-weight:600">{{ fmt(r.new) }}</td>
+                  <td class="num">{{ fmt(r.learn) }}</td>
+                  <td class="num" :title="`复习卡共 ${fmt(r.due)} 张`">{{ fmt(r.due_today) }}</td>
+                  <td class="num">{{ fmt(r.total) }}</td>
+                  <td><span class="bar"><i :style="{ width: Math.round(r.new / Math.max(1, r.total) * 100) + '%' }"></i></span> <span class="muted" style="font-size:10.5px">{{ Math.round(r.new / Math.max(1, r.total) * 100) }}%</span></td>
+                  <td><button class="btn small" @click="useRename(r.full)">重命名</button></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="glass card">
+            <div class="card-head"><h3>环境与安全</h3></div>
+            <div class="kv">
+              <div class="kv-row"><span class="k">AnkiConnect</span><span class="v"><span class="tag" :class="health.connected ? 'green' : 'red'">{{ health.connected ? '已连接' : '未连接' }}</span></span></div>
+              <div class="kv-row"><span class="k">集合路径</span><span class="v" style="font-size:10.5px;word-break:break-all">{{ health.collection || '—' }}</span></div>
+              <div class="kv-row"><span class="k">牌组 / 卡片</span><span class="v">{{ deckCount }} 个 / {{ fmt(stats.t) }} 张</span></div>
+              <div class="kv-row"><span class="k">写操作前备份</span><span class="v"><span class="tag green">已开启</span></span></div>
+            </div>
+            <div class="note info" style="margin-top:12px"><span>ⓘ</span><span>删除与离线改名会先复制 collection.anki2 及 -wal/-shm 到 ~/AnkiBackups/AnkiDeckManager。</span></div>
+          </div>
+        </div>
+      </template>
+
+      <!-- 状态设置 -->
+      <template v-else-if="view === 'status'">
+        <div class="page-hd">
+          <div><h1>状态设置</h1><div class="desc">选中牌组的新卡或今日到期复习卡 → 简单 Easy → 重新排入复习队列</div></div>
+          <div class="right"><button class="btn" @click="go('logs')">操作日志</button></div>
+        </div>
+
+        <div class="glass kindbar">
+          <span class="kl">处理对象</span>
+          <div class="seg">
+            <button :class="{ on: cardKind === 'new' }" @click="cardKind = 'new'">新卡 <b>{{ fmt(pickedNew) }}</b></button>
+            <button :class="{ on: cardKind === 'review' }" @click="cardKind = 'review'">今日到期复习卡 <b>{{ fmt(pickedDueToday) }}</b></button>
+          </div>
+          <span class="hint">{{ cardKind === 'new' ? '未学习卡（queue=0）' : '只处理今天到期/逾期复习卡（is:due），未来复习卡不受影响' }}</span>
+        </div>
+
+        <div class="glass preset">
+          <span class="pl">默认方案</span>
+          <span class="pstep">{{ selectedLabel }} 的{{ kindLabel }}</span>
+          <span class="muted">→</span>
+          <span class="pstep blue">简单 Easy（ease=4）</span>
+          <span class="muted">→</span>
+          <span class="pstep">送入复习队列</span>
+          <span class="pnum">命中 <b>{{ fmt(pickedCount) }}</b> 张</span>
+        </div>
+
+        <div v-if="run && run.title.startsWith('标记简单')" class="glass progress">
+          <div class="top"><span>{{ run.title }} · 已完成 {{ fmt(run.done) }} / {{ fmt(run.total) }}</span><span v-if="run.failed" style="color:#c0271e">失败 {{ fmt(run.failed) }}</span></div>
+          <div class="pbar"><i :style="{ width: Math.round(run.done / Math.max(1, run.total) * 100) + '%' }"></i></div>
+        </div>
+
+        <div class="grid-2b">
+          <div>
+            <div class="glass card" style="margin-bottom:14px">
+              <div class="card-head"><h3>1 · 选择范围</h3><span class="desc">勾选根牌组即包含其全部子牌组</span>
+                <div class="right"><span class="tag outline">已选 {{ selectedRoots.length }}</span></div></div>
+              <div class="scope-list">
+                <div v-for="d in decks" :key="d.id" class="scope-row" :class="{ on: selected.has(d.full) }" @click="toggleSelect(d.full)">
+                  <span class="chk" :class="{ on: selected.has(d.full) }"></span>
+                  <span class="nm">{{ d.name }}</span>
+                  <span class="meta">{{ fmt(d.new) }} 新 · {{ fmt(d.due_today) }} 到期 / {{ fmt(d.total) }}</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="glass card">
+              <div class="card-head"><h3>2 · 选择操作</h3><span class="desc">评分会写入 revlog，等同一次真实作答</span></div>
+              <div class="ops">
+                <div class="op on"><div class="t"><span class="chk on"></span><span>简单 Easy</span></div><div class="s">ease=4 · 间隔 3~5 天 · 默认</div></div>
+                <div class="op" style="opacity:.5;cursor:not-allowed"><div class="t"><span class="chk"></span><span>良好 / 尚可 / 困难</span></div><div class="s">后续版本启用</div></div>
+                <div class="op" style="opacity:.5;cursor:not-allowed"><div class="t"><span class="chk"></span><span>重置为新卡</span></div><div class="s">后续版本启用</div></div>
+                <div class="op" style="opacity:.5;cursor:not-allowed"><div class="t"><span class="chk"></span><span>重回学习中</span></div><div class="s">后续版本启用</div></div>
+              </div>
+              <div class="note warn" style="margin-top:12px"><span>⚠</span><span>{{ cardKind === 'review' ? '只处理今天到期/逾期的复习卡，未来复习卡不受影响；Easy 会按原间隔 × Easy 系数顺延。' : '评分不可静默撤销；整批回退请使用操作前的整库备份。' }}</span></div>
+            </div>
+          </div>
+
+          <div>
+            <div class="glass card">
+              <div class="card-head"><h3>3 · 执行</h3></div>
+              <div class="kv">
+                <div class="kv-row"><span class="k">范围</span><span class="v">{{ selectedLabel }}</span></div>
+                <div class="kv-row"><span class="k">操作</span><span class="v">Easy 简单</span></div>
+                <div class="kv-row"><span class="k">命中</span><span class="v">{{ fmt(pickedCount) }} 张（{{ kindLabel }}）</span></div>
+                <div class="kv-row"><span class="k">分批</span><span class="v">{{ batch }} 张/批 · 约 {{ Math.ceil(pickedCount / batch) }} 批</span></div>
+                <div class="kv-row"><span class="k">备份</span><span class="v"><span class="tag green">执行前自动</span></span></div>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;margin-top:12px">
+                <span class="muted" style="font-size:11px">每批</span>
+                <input class="input" style="width:72px" v-model.number="batch" type="number" min="1" max="500" />
+                <span class="muted" style="font-size:11px">张</span>
+              </div>
+              <button class="btn primary" style="width:100%;margin-top:14px;height:34px" :disabled="!!(run && run.active) || pickedCount === 0" @click="doRunEasy">
+                一键标记 {{ fmt(pickedCount) }} 张{{ kindShort }}为简单
+              </button>
+            </div>
+          </div>
+        </div>
+      </template>
+
+      <!-- 分组变更 -->
+      <template v-else-if="view === 'move'">
+        <div class="page-hd">
+          <div><h1>分组变更</h1><div class="desc">按卡片类型筛选后移动到目标牌组，保留学习进度与复习历史 · 默认「新卡」</div></div>
+        </div>
+
+        <div v-if="run && run.title === '分组变更'" class="glass progress">
+          <div class="top"><span>分组变更 · 已完成 {{ fmt(run.done) }} / {{ fmt(run.total) }}</span><span v-if="run.failed" style="color:#c0271e">失败 {{ fmt(run.failed) }}</span></div>
+          <div class="pbar"><i :style="{ width: Math.round(run.done / Math.max(1, run.total) * 100) + '%' }"></i></div>
+        </div>
+
+        <div class="grid-2b">
+          <div>
+            <div class="glass card" style="margin-bottom:14px">
+              <div class="card-head"><h3>1 · 来源</h3><span class="desc">默认含全部子牌组</span></div>
+              <div class="scope-list">
+                <div v-for="d in decks" :key="d.id" class="scope-row" :class="{ on: moveSel === d.full }" @click="moveSel = d.full">
+                  <span class="chk" :class="{ on: moveSel === d.full }"></span>
+                  <span class="nm">{{ d.name }}</span>
+                  <span class="meta">{{ fmt(d.new) }} 新 · 共 {{ fmt(d.total) }}</span>
+                </div>
+              </div>
+              <div style="display:flex;align-items:center;gap:10px;margin-top:12px">
+                <span class="muted" style="font-size:11px">卡片类型</span>
+                <div class="seg">
+                  <button :class="{ on: moveType === 'new' }" @click="moveType = 'new'">新卡 <b>{{ fmt(moveNode?.new || 0) }}</b></button>
+                  <button :class="{ on: moveType === 'learn' }" @click="moveType = 'learn'">学习中 <b>{{ fmt(moveNode?.learn || 0) }}</b></button>
+                  <button :class="{ on: moveType === 'due' }" @click="moveType = 'due'">待复习（全部） <b>{{ fmt(moveNode?.due || 0) }}</b></button>
+                  <button :class="{ on: moveType === 'all' }" @click="moveType = 'all'">全部 <b>{{ fmt(moveNode?.total || 0) }}</b></button>
+                </div>
+              </div>
+            </div>
+
+            <div class="glass card">
+              <div class="card-head"><h3>2 · 目标牌组</h3><span class="desc">输入 :: 自动创建层级</span></div>
+              <input class="input" v-model="moveTarget" placeholder="例如 全栈开发::03-开发" />
+              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">
+                <span v-for="t in ['管项目::研发代表','全栈开发::03-开发','AI智能体','归档']" :key="t" class="tag outline" style="cursor:pointer" @click="moveTarget = t">{{ t }}</span>
+              </div>
+              <div class="note info" style="margin-top:12px"><span>ⓘ</span><span>移动保留 queue、type、interval、factor、reps 与 revlog。</span></div>
+            </div>
+          </div>
+
+          <div class="glass card">
+            <div class="card-head"><h3>3 · 执行摘要</h3></div>
+            <div class="kv">
+              <div class="kv-row"><span class="k">来源</span><span class="v">{{ moveSel || '未选择' }}</span></div>
+              <div class="kv-row"><span class="k">目标</span><span class="v">{{ moveTarget || '未填写' }}</span></div>
+              <div class="kv-row"><span class="k">类型</span><span class="v">{{ { new: '新卡', learn: '学习中', due: '待复习', all: '全部' }[moveType] }}</span></div>
+              <div class="kv-row"><span class="k">将移动</span><span class="v">{{ fmt(moveCount) }} 张</span></div>
+            </div>
+            <button class="btn primary" style="width:100%;margin-top:14px;height:34px" :disabled="!!(run && run.active) || !moveTarget || !moveCount" @click="doMove">
+              移动 {{ fmt(moveCount) }} 张卡片
+            </button>
+          </div>
+        </div>
+      </template>
+
+      <!-- 牌组删除 -->
+      <template v-else-if="view === 'delete'">
+        <div class="page-hd">
+          <div><h1>牌组删除</h1><div class="desc">删除牌组及其全部卡片，操作前自动备份并二次确认</div></div>
+        </div>
+        <div class="note danger" style="margin-bottom:14px"><span>⚠</span><span><b>不可撤销：</b>删除会连同卡片、复习历史与 revlog 一并移除，执行前自动备份到 ~/AnkiBackups/AnkiDeckManager。</span></div>
+
+        <div class="glass card">
+          <div class="card-head"><h3>选择要删除的牌组</h3><span class="desc">勾选根牌组将连带其子牌组</span>
+            <div class="right"><span class="tag outline">勾选 {{ delSel.size }} 个</span></div></div>
+          <table class="table">
+            <thead><tr><th></th><th>牌组</th><th>子树</th><th class="num">未学习</th><th class="num">卡片数</th><th>状态</th></tr></thead>
+            <tbody>
+              <tr v-for="d in decks" :key="d.id">
+                <td style="width:34px"><span class="chk" :class="{ on: delSel.has(d.full) }" @click="toggleDel(d.full)"></span></td>
+                <td class="name">{{ d.name }}</td>
+                <td><span class="tag outline">{{ subtreeCount(d.full) }} 个</span></td>
+                <td class="num">{{ fmt(d.new) }}</td>
+                <td class="num">{{ fmt(d.total) }}</td>
+                <td><span class="tag" :class="d.new ? 'warn' : 'outline'">{{ d.new ? '有新卡' : '无新卡' }}</span></td>
+              </tr>
+            </tbody>
+          </table>
+          <div style="display:flex;align-items:center;gap:10px;margin-top:12px">
+            <span class="muted" style="font-size:11.5px">已选 <b>{{ delSel.size }}</b> 个牌组 · 连带 <b>{{ fmt(delCards) }}</b> 张卡片</span>
+            <button class="btn small" style="margin-left:auto" @click="delSel = new Set()">清空选择</button>
+            <button class="btn danger" :disabled="!delSel.size" @click="doDelete">删除所选牌组</button>
+          </div>
+        </div>
+      </template>
+
+      <!-- 牌组命名 -->
+      <template v-else-if="view === 'rename'">
+        <div class="page-hd">
+          <div><h1>牌组命名</h1><div class="desc">AnkiConnect 不支持原生改名，这里提供「在线迁移」与「离线精确改名」两种方式</div></div>
+          <div class="right"><button class="btn" @click="renameMode = 'offline'">离线模式说明</button></div>
+        </div>
+
+        <div class="grid-2b">
+          <div class="glass card">
+            <div class="card-head"><h3>牌组列表</h3><span class="desc">点击行载入右侧</span></div>
+            <table class="table">
+              <thead><tr><th>牌组</th><th class="num">卡片</th><th>子树</th><th class="num">未学习</th><th></th></tr></thead>
+              <tbody>
+                <tr v-for="d in decks" :key="d.id" :class="{ 'sub-row': renameDeck === d.full }" style="cursor:pointer" @click="renameDeck = d.full; renameNew = d.full">
+                  <td class="name">{{ d.name }}</td>
+                  <td class="num">{{ fmt(d.total) }}</td>
+                  <td><span class="tag outline">{{ subtreeCount(d.full) }} 个</span></td>
+                  <td class="num">{{ fmt(d.new) }}</td>
+                  <td><button class="btn small" @click.stop="renameDeck = d.full; renameNew = d.full">选择</button></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div class="glass card">
+            <div class="card-head"><h3>重命名</h3><div class="right"><span class="tag outline">{{ renameMode === 'online' ? '在线迁移' : '离线改名' }}</span></div></div>
+            <div class="muted" style="font-size:11px;margin-bottom:4px">当前牌组</div>
+            <input class="input" :value="renameDeck" readonly />
+            <div class="muted" style="font-size:11px;margin:12px 0 4px">新名称</div>
+            <input class="input" v-model="renameNew" placeholder="例如 全栈开发::03-开发" />
+            <div class="muted" style="font-size:10.5px;margin-top:6px">名字里的层级用 <b>::</b> 表达；含 :: 的新名称会同时移动子树。</div>
+
+            <div style="display:flex;gap:10px;margin-top:14px">
+              <div class="op" :class="{ on: renameMode === 'online' }" style="flex:1" @click="renameMode = 'online'">
+                <div class="t"><span class="chk" :class="{ on: renameMode === 'online' }"></span><span>在线迁移</span></div>
+                <div class="s">建新牌组 → 移卡 → 删除空壳，不中断 Anki。</div>
+              </div>
+              <div class="op" :class="{ on: renameMode === 'offline' }" style="flex:1" @click="renameMode = 'offline'">
+                <div class="t"><span class="chk" :class="{ on: renameMode === 'offline' }"></span><span>离线精确改名</span></div>
+                <div class="s">需退出 Anki，直接改 decks 表，保留 ID 与配置。</div>
+              </div>
+            </div>
+
+            <div class="note warn" style="margin-top:12px"><span>⚠</span><span>离线模式会先备份 collection.anki2 及其 -wal/-shm；请从 Anki 菜单正常退出。</span></div>
+            <button class="btn primary" style="width:100%;margin-top:12px;height:34px" :disabled="renameBusy || !renameDeck || !renameNew" @click="doRename">
+              {{ renameMode === 'online' ? '开始在线迁移' : '开始离线改名' }}
+            </button>
+          </div>
+        </div>
+      </template>
+
+      <!-- 备份与日志 -->
+      <template v-else-if="view === 'logs'">
+        <div class="page-hd">
+          <div><h1>备份与日志</h1><div class="desc">本地操作日志与整库备份，可回查每次批量动作</div></div>
+          <div class="right"><button class="btn" @click="loadLogs">刷新</button><button class="btn primary" @click="doBackup">立即备份</button></div>
+        </div>
+
+        <div class="glass card">
+          <div class="card-head"><h3>操作日志</h3><span class="desc">本地 JSONL · 最近 100 条</span></div>
+          <table class="table log-table">
+            <thead><tr><th>时间</th><th>动作</th><th>范围</th><th class="num">数量</th><th>结果</th></tr></thead>
+            <tbody>
+              <tr v-for="(l, i) in logs" :key="i">
+                <td class="muted">{{ l.time }}</td>
+                <td><span class="tag blue">{{ l.action }}</span></td>
+                <td>{{ l.scope }}</td>
+                <td class="num">{{ fmt(l.count) }}</td>
+                <td><span class="tag green">{{ l.result }}</span></td>
+              </tr>
+              <tr v-if="!logs.length"><td colspan="5" class="empty">暂无操作日志</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </template>
+    </main>
+  </div>
+</div>
+</template>

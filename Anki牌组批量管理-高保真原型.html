@@ -1,0 +1,1591 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Anki 牌组批量管理 · 高保真原型</title>
+<style>
+/* ===== 基础 ===== */
+*{box-sizing:border-box;margin:0;padding:0}
+:root{
+  --bg:#f4f5f7; --panel:#ffffff; --panel-2:#fbfbfc;
+  --border:#e8e9ec; --border-2:#eff0f3;
+  --text:#1f2225; --text-2:#565d66; --text-3:#8b9199;
+  --primary:#18a058; --primary-h:#36ad6a; --primary-weak:#e8f6ee;
+  --danger:#d03050; --danger-weak:#fdeef0;
+  --warn:#e0891b; --warn-weak:#fdf5e6;
+  --blue:#2080f0; --blue-weak:#eaf3fe;
+  --radius:8px;
+  --shadow:0 1px 2px rgba(16,24,40,.05);
+}
+html,body{height:100%}
+body{
+  font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Segoe UI","Microsoft YaHei",sans-serif;
+  font-size:13px;line-height:1.55;color:var(--text);background:var(--bg);
+  -webkit-font-smoothing:antialiased;overflow:hidden;
+}
+button{font-family:inherit;font-size:inherit;cursor:pointer}
+input{font-family:inherit;font-size:inherit;color:inherit}
+svg{flex:none}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-thumb{background:#d8dade;border-radius:6px;border:3px solid transparent;background-clip:content-box}
+::-webkit-scrollbar-thumb:hover{background:#c3c6cb;background-clip:content-box}
+::-webkit-scrollbar-track{background:transparent}
+
+/* ===== 窗口 ===== */
+.app{display:flex;flex-direction:column;height:100vh}
+.titlebar{
+  position:sticky;top:0;z-index:30;height:44px;flex:none;
+  display:flex;align-items:center;gap:12px;padding:0 14px;
+  background:linear-gradient(#ffffff,#fcfcfd);border-bottom:1px solid var(--border);
+}
+.lights{display:flex;gap:8px;align-items:center}
+.light{width:12px;height:12px;border-radius:50%;box-shadow:inset 0 0 0 .5px rgba(0,0,0,.12)}
+.light.r{background:#ff5f57}.light.y{background:#febc2e}.light.g{background:#28c840}
+.tb-title{font-size:12.5px;font-weight:600;color:var(--text-2);letter-spacing:.2px}
+.tb-sep{width:1px;height:16px;background:var(--border)}
+.tb-right{margin-left:auto;display:flex;align-items:center;gap:10px}
+.tb-note{font-size:11.5px;color:var(--text-3)}
+.pill{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 9px;border-radius:999px;font-size:11.5px;border:1px solid var(--border);background:#fff;color:var(--text-2)}
+.dot{width:6px;height:6px;border-radius:50%;background:var(--primary);box-shadow:0 0 0 2px rgba(24,160,88,.14)}
+.dot.off{background:var(--danger);box-shadow:0 0 0 2px rgba(208,48,80,.12)}
+
+.shell{display:flex;flex:1;min-height:0}
+
+/* ===== 侧栏 ===== */
+.sidebar{
+  width:236px;flex:none;background:var(--panel-2);border-right:1px solid var(--border);
+  display:flex;flex-direction:column;min-height:0;
+}
+.conn{display:flex;align-items:center;gap:10px;padding:14px 14px 12px}
+.conn-card{flex:1;min-width:0;overflow:hidden}
+.conn-t span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.conn-s{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.conn-gear{flex:none}
+.conn-t{display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;min-width:0}
+.conn-s{font-size:11px;color:var(--text-3);margin-top:1px;font-variant-numeric:tabular-nums}
+.conn-gear{width:26px;height:26px;border-radius:6px;border:1px solid var(--border);background:#fff;display:flex;align-items:center;justify-content:center;color:var(--text-3)}
+.conn-gear:hover{color:var(--primary);border-color:var(--primary)}
+
+.nav{padding:4px 8px 10px;border-bottom:1px solid var(--border-2)}
+.nav-item{
+  display:flex;align-items:center;gap:9px;height:32px;padding:0 9px;border-radius:6px;
+  color:var(--text-2);cursor:pointer;user-select:none;transition:background .12s;
+}
+.nav-item:hover{background:#f0f2f4;color:var(--text)}
+.nav-item.on{background:var(--primary-weak);color:#12864a;font-weight:600}
+.nav-item.on svg{opacity:1}
+.nav-item svg{opacity:.62}
+.nav-item .badge-n{margin-left:auto;font-size:10.5px;color:var(--text-3);font-variant-numeric:tabular-nums}
+.nav-item.on .badge-n{color:#12864a}
+
+.decktree{flex:1;min-height:0;overflow-y:auto;padding:10px 8px 16px}
+.tree-hd{display:flex;align-items:center;justify-content:space-between;padding:2px 9px 8px;font-size:11px;color:var(--text-3)}
+.tree-hd .lnk{color:var(--text-3);cursor:pointer}
+.tree-hd .lnk:hover{color:var(--primary)}
+.clamp2{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.clamp3{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.preset{display:flex;align-items:center;gap:9px;margin:-4px 0 14px;padding:10px 14px;border-radius:12px;border:1px solid rgba(255,255,255,.7);background:rgba(255,255,255,.55);backdrop-filter:blur(20px) saturate(160%);box-shadow:0 1px 2px rgba(0,0,0,.04),0 8px 24px -12px rgba(0,60,120,.18);font-size:12px}
+.preset .pl{font-size:10.5px;letter-spacing:.06em;color:var(--text-3);text-transform:uppercase}
+.preset .pstep{padding:3px 9px;border-radius:7px;background:rgba(120,130,145,.10);color:var(--text-2);white-space:nowrap}
+.preset .pstep.blue{background:rgba(0,122,255,.12);color:#0b63ce;font-weight:600}
+.preset .parrow{color:#b6b9be;font-size:11px}
+.preset .pnum{margin-left:auto;color:var(--text-3)}
+.preset .pnum b{color:var(--text);font-variant-numeric:tabular-nums}
+.preset .plink{color:var(--primary);cursor:pointer;white-space:nowrap;margin-left:12px}
+.tree-row{
+  display:flex;align-items:center;gap:7px;height:27px;padding:0 9px;border-radius:5px;cursor:pointer;
+}
+.tree-row:hover{background:#f0f2f4}
+.tree-row .nm{display:flex;align-items:center;gap:0;font-size:12px;color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tree-row:hover .nm{color:var(--text)}
+.caret{width:12px;flex:none;font-size:10px;line-height:1;color:#9aa0a8;display:inline-block;transition:transform .16s var(--spring);cursor:pointer}
+.caret.open{transform:rotate(90deg)}
+.caret.spacer{visibility:hidden}
+.tree-row .cnt{font-size:10.5px;color:var(--primary);font-variant-numeric:tabular-nums;margin-left:auto;background:var(--primary-weak);border-radius:4px;padding:0 5px;line-height:16px}
+.tree-row .cnt.zero{color:var(--text-3);background:#f1f2f4}
+.tree-row.sub{padding-left:24px}
+.tree-row.sub .nm{font-size:11.5px;color:var(--text-3)}
+.side-foot{padding:9px 14px;border-top:1px solid var(--border-2);font-size:10.5px;color:var(--text-3);display:flex;justify-content:space-between}
+
+/* ===== 主区 ===== */
+.main{flex:1;min-width:0;overflow-y:auto;background:var(--bg);padding:20px 24px 40px}
+.page-hd{display:flex;align-items:flex-start;gap:16px;margin-bottom:16px}
+.page-hd h1{font-size:19px;font-weight:650;letter-spacing:-.2px}
+.page-hd p{font-size:12px;color:var(--text-3);margin-top:3px}
+.page-actions{margin-left:auto;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+
+.card{background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);box-shadow:var(--shadow)}
+.card + .card{margin-top:14px}
+.card-hd{display:flex;align-items:center;gap:10px;padding:13px 16px;border-bottom:1px solid var(--border-2)}
+.card-hd h3{font-size:13px;font-weight:600}
+.card-hd .desc{font-size:11.5px;color:var(--text-3)}
+.card-hd .right{margin-left:auto;display:flex;gap:8px;align-items:center}
+.card-bd{padding:16px}
+.card-bd.flush{padding:0}
+
+/* 按钮 */
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:30px;padding:0 13px;border-radius:6px;border:1px solid var(--border);background:#fff;color:var(--text-2);font-size:12.5px;transition:all .12s;white-space:nowrap}
+.btn:hover{border-color:#c9ccd1;color:var(--text);background:#fcfcfd}
+.btn-primary{background:var(--primary);border-color:var(--primary);color:#fff}
+.btn-primary:hover{background:var(--primary-h);border-color:var(--primary-h);color:#fff}
+.btn-danger{background:#fff;border-color:#f0b6c1;color:var(--danger)}
+.btn-danger:hover{background:var(--danger-weak);border-color:var(--danger);color:var(--danger)}
+.btn-danger-solid{background:var(--danger);border-color:var(--danger);color:#fff}
+.btn-danger-solid:hover{background:#e04261;border-color:#e04261;color:#fff}
+.btn-sm{height:26px;padding:0 10px;font-size:12px}
+.btn-lg{height:34px;padding:0 18px;font-size:13px}
+.btn:disabled{opacity:.55;cursor:not-allowed}
+.btn-ghost{border-color:transparent;background:transparent;color:var(--text-2)}
+.btn-ghost:hover{background:#f0f2f4;border-color:transparent}
+
+/* 统计卡 */
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:14px}
+.stat{background:#fff;border:1px solid var(--border);border-radius:var(--radius);padding:13px 15px;box-shadow:var(--shadow);position:relative;overflow:hidden}
+.stat .lb{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--text-3)}
+.stat .no{font-size:24px;font-weight:650;letter-spacing:-.5px;margin-top:6px;font-variant-numeric:tabular-nums}
+.stat .sub{font-size:11px;color:var(--text-3);margin-top:2px}
+.stat .ic{position:absolute;right:12px;top:12px;opacity:.5}
+.stat.new .no{color:var(--blue)} .stat.learn .no{color:var(--warn)} .stat.rev .no{color:var(--primary)} .stat.total .no{color:var(--text)}
+
+.grid-2{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:14px;align-items:start}
+.grid-2b{display:grid;grid-template-columns:minmax(0,1fr) 360px;gap:14px;align-items:start}
+
+/* 表格 */
+.tbl{width:100%;border-collapse:collapse;font-size:12.5px}
+.tbl th{text-align:left;font-weight:500;font-size:11.5px;color:var(--text-3);padding:9px 14px;background:#fafbfc;border-bottom:1px solid var(--border-2);white-space:nowrap}
+.tbl td{padding:9px 14px;border-bottom:1px solid var(--border-2);color:var(--text-2);vertical-align:middle}
+.tbl tr:last-child td{border-bottom:none}
+.tbl tbody tr:hover{background:#fafbfc}
+.tbl .num{text-align:right;font-variant-numeric:tabular-nums}
+.tbl .name{color:var(--text);font-weight:500}
+.tbl .sub-row td{background:#fcfcfd}
+.tbl .sub-row .name{color:var(--text-3);font-weight:400}
+.tbl .sub-row:hover td{background:#f7f8fa}
+.indent{display:inline-block;width:14px}
+.c-mono{font-variant-numeric:tabular-nums;font-feature-settings:"tnum"}
+
+/* 徽标 */
+.tag{display:inline-flex;align-items:center;gap:4px;height:20px;padding:0 7px;border-radius:4px;font-size:11px;background:#f1f2f4;color:var(--text-2);white-space:nowrap}
+.tag.green{background:var(--primary-weak);color:#12864a}
+.tag.blue{background:var(--blue-weak);color:#1667c9}
+.tag.warn{background:var(--warn-weak);color:#a8650a}
+.tag.red{background:var(--danger-weak);color:var(--danger)}
+.tag.outline{background:transparent;border:1px solid var(--border);color:var(--text-3)}
+
+/* 进度条 */
+.bar{height:6px;border-radius:4px;background:#eef0f2;overflow:hidden}
+.bar > i{display:block;height:100%;background:var(--primary);border-radius:4px;transition:width .3s}
+.bar.blue > i{background:var(--blue)}
+.bar.warn > i{background:var(--warn)}
+.bar-wrap{display:flex;align-items:center;gap:8px}
+.bar-wrap .bar{flex:1;min-width:52px}
+.bar-wrap em{font-style:normal;font-size:11px;color:var(--text-3);font-variant-numeric:tabular-nums;min-width:34px;text-align:right}
+
+/* 分段控件 */
+.seg{display:inline-flex;padding:2px;background:#f1f2f4;border-radius:7px;gap:2px}
+.seg button{height:26px;padding:0 12px;border:none;background:transparent;border-radius:5px;color:var(--text-2);font-size:12px}
+.seg button.on{background:#fff;color:var(--text);font-weight:600;box-shadow:0 1px 2px rgba(16,24,40,.06)}
+.seg-4{display:grid;grid-template-columns:repeat(4,1fr);width:100%;gap:2px}
+.seg-4 button{display:flex;align-items:center;justify-content:center;gap:5px;padding:0 6px}
+.seg-4 button b{font-weight:500;font-size:11px;color:var(--text-3);font-variant-numeric:tabular-nums}
+.seg-4 button.on b{color:#12864a}
+
+/* 范围列表 */
+.scope-list{max-height:212px;overflow-y:auto;border:1px solid var(--border-2);border-radius:7px;background:#fcfcfd}
+.scope-row{display:flex;align-items:center;gap:9px;padding:8px 12px;border-bottom:1px solid var(--border-2);cursor:pointer}
+.scope-row:last-child{border-bottom:none}
+.scope-row:hover{background:#f6f8f9}
+.scope-row.on{background:var(--primary-weak)}
+.scope-row .nm{font-size:12.5px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.scope-row .meta{font-size:11px;color:var(--text-3);margin-left:auto;white-space:nowrap}
+.chk{width:15px;height:15px;border-radius:4px;border:1px solid #d3d6db;background:#fff;display:flex;align-items:center;justify-content:center;flex:none}
+.chk.on{background:var(--primary);border-color:var(--primary)}
+.chk.on::after{content:"";width:7px;height:4px;border-left:1.6px solid #fff;border-bottom:1.6px solid #fff;transform:rotate(-45deg) translate(1px,-1px)}
+
+/* 操作方式 */
+.ops{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.op{border:1px solid var(--border);border-radius:7px;padding:11px 12px;background:#fff;cursor:pointer;transition:all .12s}
+.op:hover{border-color:#cfd3d8;box-shadow:0 2px 6px rgba(16,24,40,.05)}
+.op.on{border-color:var(--primary);background:var(--primary-weak);box-shadow:0 0 0 1px var(--primary) inset}
+.op .t{display:flex;align-items:center;gap:6px;font-size:12.5px;font-weight:600;color:var(--text)}
+.op .s{font-size:11px;color:var(--text-3);margin-top:4px}
+.op.on .t{color:#12864a}
+.kbd{display:inline-block;padding:0 4px;border:1px solid var(--border);border-radius:3px;background:#fff;font-size:10px;color:var(--text-3);line-height:14px}
+
+.row2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.fld{margin-bottom:0}
+.fld .lbl{font-size:11.5px;color:var(--text-3);margin-bottom:5px}
+.inp{width:100%;height:32px;border:1px solid var(--border);border-radius:6px;padding:0 10px;background:#fff;outline:none}
+.inp:focus{border-color:var(--primary);box-shadow:0 0 0 2px rgba(24,160,88,.12)}
+.inp.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
+.hint{font-size:11px;color:var(--text-3);margin-top:5px}
+.hint.warn{color:#a8650a}
+.switch{display:inline-flex;align-items:center;gap:8px;cursor:pointer;user-select:none;font-size:12px;color:var(--text-2)}
+.sw{width:32px;height:18px;border-radius:999px;background:#e2e4e8;position:relative;transition:background .15s}
+.sw::after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.15);transition:left .15s}
+.sw.on{background:var(--primary)}
+.sw.on::after{left:16px}
+
+/* 底部执行条 */
+.actionbar{
+  display:flex;align-items:center;gap:14px;padding:12px 16px;border:1px solid var(--border);border-radius:var(--radius);
+  background:#fff;box-shadow:0 -1px 0 rgba(16,24,40,.02);margin-top:14px;
+}
+.actionbar .sum{font-size:12.5px;color:var(--text-2)}
+.actionbar .sum b{color:var(--text);font-weight:650;font-variant-numeric:tabular-nums}
+.actionbar .right{margin-left:auto;display:flex;gap:10px;align-items:center}
+
+/* 进度面板 */
+.progress-box{border:1px solid var(--border);border-radius:8px;background:#fff;padding:14px 16px;margin-top:14px}
+.progress-box .top{display:flex;align-items:center;gap:10px;margin-bottom:10px}
+.progress-box .top h4{font-size:12.5px;font-weight:600}
+.progress-box .top .st{margin-left:auto;font-size:11.5px;color:var(--text-3)}
+.pb{height:8px;border-radius:5px;background:#eef0f2;overflow:hidden}
+.pb > i{display:block;height:100%;background:linear-gradient(90deg,#18a058,#41c07d);transition:width .25s}
+.pmeta{display:flex;gap:18px;margin-top:10px;font-size:11.5px;color:var(--text-3);font-variant-numeric:tabular-nums}
+.pmeta b{color:var(--text);font-weight:600}
+.pmeta .bad{color:var(--danger)}
+
+/* 提示条 */
+.note{display:flex;gap:10px;padding:11px 13px;border-radius:7px;border:1px solid;font-size:12px;line-height:1.6}
+.note.info{background:var(--blue-weak);border-color:#cfe3fb;color:#14599f}
+.note.warn{background:var(--warn-weak);border-color:#f7e2b8;color:#8a560a}
+.note.danger{background:var(--danger-weak);border-color:#f6cbd4;color:#a5203c}
+.note.green{background:var(--primary-weak);border-color:#c7e8d6;color:#0f6f3f}
+.note b{font-weight:650}
+
+/* 向导 */
+.stepper{display:flex;align-items:center;gap:0;margin-bottom:16px}
+.step{display:flex;align-items:center;gap:7px}
+.step .no{width:20px;height:20px;border-radius:50%;background:#f0f2f4;color:var(--text-3);display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:600}
+.step .lb{font-size:11px;color:var(--text-3);white-space:nowrap;letter-spacing:-.01em}
+.step .no{flex:none}
+.step{flex:none}
+.step.on .no{background:var(--primary);color:#fff}
+.step.on .lb{color:var(--text);font-weight:600}
+.step.done .no{background:var(--primary-weak);color:#12864a}
+.step-line{flex:1;height:1px;background:var(--border);margin:0 8px;min-width:16px}
+
+.mode{display:flex;gap:10px;flex-direction:column}
+.mode-card{border:1px solid var(--border);border-radius:8px;padding:12px 13px;cursor:pointer;transition:all .12s;background:#fff}
+.mode-card:hover{border-color:#cfd3d8}
+.mode-card.on{border-color:var(--primary);background:var(--primary-weak);box-shadow:0 0 0 1px var(--primary) inset}
+.mode-card .t{display:flex;align-items:center;gap:7px;font-size:12.5px;font-weight:600;color:var(--text)}
+.mode-card .d{font-size:11.5px;color:var(--text-3);margin-top:4px;line-height:1.6}
+.mode-card.on .t{color:#12864a}
+
+.kv{border:1px solid var(--border-2);border-radius:7px;overflow:hidden}
+.kv-row{display:flex;gap:12px;padding:8px 12px;border-bottom:1px solid var(--border-2);font-size:12px}
+.kv-row:last-child{border-bottom:none}
+.kv-row .k{color:var(--text-3);width:88px;flex:none}
+.kv-row .v{color:var(--text);flex:1;min-width:0;word-break:break-word}
+
+.impact{margin-top:10px;font-size:12px;color:var(--text-2)}
+.impact li{margin-left:16px;margin-top:3px}
+
+/* 弹窗 */
+.overlay{position:fixed;inset:0;background:rgba(20,24,29,.38);backdrop-filter:blur(2px);z-index:100;display:flex;align-items:center;justify-content:center;padding:24px}
+.modal{width:520px;max-width:100%;background:#fff;border-radius:10px;box-shadow:0 12px 40px rgba(16,24,40,.22);overflow:hidden}
+.modal.wide{width:600px}
+.modal-hd{display:flex;align-items:center;gap:9px;padding:15px 18px;border-bottom:1px solid var(--border-2)}
+.modal-hd h3{font-size:14.5px;font-weight:650}
+.modal-hd .x{margin-left:auto;width:26px;height:26px;border:none;background:transparent;color:var(--text-3);border-radius:6px}
+.modal-hd .x:hover{background:#f0f2f4;color:var(--text)}
+.modal-bd{padding:18px}
+.modal-ft{display:flex;justify-content:flex-end;gap:10px;padding:13px 18px;border-top:1px solid var(--border-2);background:#fcfcfd}
+.modal .sum-row{display:flex;justify-content:space-between;padding:7px 0;font-size:12.5px;color:var(--text-2);border-bottom:1px dashed var(--border-2)}
+.modal .sum-row:last-child{border-bottom:none}
+.modal .sum-row b{color:var(--text);font-weight:650;font-variant-numeric:tabular-nums}
+
+/* toast */
+.toasts{position:fixed;right:20px;bottom:20px;z-index:200;display:flex;flex-direction:column;gap:8px;align-items:flex-end}
+.toast{display:flex;align-items:center;gap:9px;padding:10px 14px;background:#fff;border:1px solid var(--border);border-radius:8px;box-shadow:0 8px 24px rgba(16,24,40,.14);font-size:12.5px;color:var(--text);animation:tin .18s ease}
+.toast .ic{width:16px;height:16px;border-radius:50%;background:var(--primary-weak);color:#12864a;display:flex;align-items:center;justify-content:center;font-size:11px}
+.toast.err .ic{background:var(--danger-weak);color:var(--danger)}
+@keyframes tin{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+
+.muted{color:var(--text-3)}
+.divider{height:1px;background:var(--border-2);margin:12px 0}
+.flex{display:flex;align-items:center;gap:8px}
+.wrap{flex-wrap:wrap}
+.mt8{margin-top:8px}.mt10{margin-top:10px}.mt12{margin-top:12px}.mt16{margin-top:16px}
+.small{font-size:11.5px}
+.card-inner{background:#fcfcfd;border:1px solid var(--border-2);border-radius:7px;padding:12px}
+.copy{font-size:12px;color:var(--text-2);line-height:1.7}
+@media (max-width:1180px){
+  .grid-2,.grid-2b{grid-template-columns:1fr}
+  .stats{grid-template-columns:repeat(2,1fr)}
+  .ops{grid-template-columns:repeat(2,1fr)}
+}
+
+/* =====================================================================
+   Apple 设计语言层：柔和壁纸 + 毛玻璃材质 + SF 层级
+   ===================================================================== */
+:root{
+  --bg:transparent;
+  --panel:rgba(255,255,255,.62);
+  --panel-2:rgba(255,255,255,.46);
+  --border:rgba(60,60,67,.11);
+  --border-2:rgba(60,60,67,.07);
+  --text:#1d1d1f; --text-2:#4a4a4f; --text-3:#86868b;
+  --primary:#0071e3; --primary-h:#0a84ff; --primary-weak:rgba(0,113,227,.10);
+  --danger:#ff3b30; --danger-weak:rgba(255,59,48,.10);
+  --warn:#ff9500; --warn-weak:rgba(255,149,0,.13);
+  --blue:#007aff; --blue-weak:rgba(0,122,255,.11);
+  --green:#34c759; --green-ink:#248a3d; --green-weak:rgba(52,199,89,.14);
+  --radius:14px;
+  --glass:blur(26px) saturate(175%);
+  --shadow:0 10px 30px rgba(30,40,80,.07), 0 1px 2px rgba(30,40,80,.04);
+  --spring:cubic-bezier(.32,.72,0,1);
+}
+body{
+  font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","SF Pro Display","PingFang SC","Helvetica Neue",sans-serif;
+  font-size:13px;color:var(--text);
+  background:
+    radial-gradient(1200px 820px at 6% 0%, rgba(104,126,255,.80), transparent 62%),
+    radial-gradient(980px 760px at 98% 4%, rgba(255,134,186,.70), transparent 60%),
+    radial-gradient(1100px 900px at 80% 98%, rgba(62,198,182,.70), transparent 64%),
+    radial-gradient(860px 720px at 8% 94%, rgba(255,190,122,.66), transparent 62%),
+    radial-gradient(760px 560px at 46% 22%, rgba(150,166,255,.52), transparent 66%),
+    radial-gradient(700px 520px at 42% 86%, rgba(255,170,132,.42), transparent 64%),
+    linear-gradient(165deg,#f4f7fd 0%,#fbf9fe 46%,#f1f9f6 100%);
+  background-attachment:fixed;
+  letter-spacing:-.003em;
+  -webkit-font-smoothing:antialiased;
+}
+::-webkit-scrollbar-thumb{background:rgba(60,60,67,.22);border:3px solid transparent;background-clip:content-box}
+::-webkit-scrollbar-thumb:hover{background:rgba(60,60,67,.34);background-clip:content-box}
+
+/* 标题栏 */
+.titlebar{
+  height:46px;background:rgba(255,255,255,.58);
+  -webkit-backdrop-filter:var(--glass);backdrop-filter:var(--glass);
+  border-bottom:1px solid rgba(60,60,67,.12);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.65);
+}
+.light{width:12px;height:12px;box-shadow:inset 0 0 0 .5px rgba(0,0,0,.14)}
+.tb-title{font-size:12.5px;font-weight:600;letter-spacing:-.01em;color:#3a3a3f;position:absolute;left:50%;transform:translateX(-50%);pointer-events:none}
+.tb-note{font-size:11.5px;color:#9a9aa0}
+.pill{height:24px;background:rgba(255,255,255,.6);border:1px solid rgba(60,60,67,.12);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);color:#4a4a4f}
+.dot{background:var(--green);box-shadow:0 0 0 2px rgba(52,199,89,.18)}
+.dot.off{background:var(--danger);box-shadow:0 0 0 2px rgba(255,59,48,.16)}
+
+/* 侧栏 */
+.sidebar{
+  background:rgba(255,255,255,.30);
+  -webkit-backdrop-filter:blur(36px) saturate(190%);backdrop-filter:blur(30px) saturate(180%);
+  border-right:1px solid rgba(60,60,67,.10);
+  box-shadow:inset -1px 0 0 rgba(255,255,255,.5);
+}
+.conn-t{font-weight:600;letter-spacing:-.01em}
+.conn-gear{background:rgba(255,255,255,.5);border-color:rgba(60,60,67,.10);border-radius:9px}
+.nav{padding:4px 8px 10px;border-bottom:1px solid rgba(60,60,67,.07)}
+.nav-item{height:33px;border-radius:9px;color:#4a4a4f;font-weight:450;transition:background .16s var(--spring),color .16s var(--spring)}
+.nav-item:hover{background:rgba(255,255,255,.55)}
+.nav-item.on{background:rgba(0,122,255,.13);color:#0056b3;font-weight:600}
+.nav-item.on .badge-n{color:#0056b3}
+.tree-hd{color:#98989e}
+.clamp2{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.clamp3{display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.tree-row{height:28px;border-radius:8px}
+.tree-row:hover{background:rgba(255,255,255,.55)}
+.tree-row .nm{color:#4a4a4f}
+.tree-row .cnt{background:rgba(0,122,255,.10);color:#0b63ce;border-radius:6px}
+.tree-row .cnt.zero{background:rgba(120,120,128,.10);color:#98989e}
+.tree-row.sub .nm{color:#86868b}
+.side-foot{border-top:1px solid rgba(60,60,67,.07);color:#9a9aa0}
+
+/* 主区 */
+.main{padding:24px 26px 48px;background:transparent}
+.page-hd h1{font-size:21px;font-weight:600;letter-spacing:-.022em;color:#161617}
+.page-hd p{font-size:12.5px;color:#86868b;margin-top:4px}
+.page-actions .btn{backdrop-filter:blur(12px)}
+
+/* 卡片 = 毛玻璃面板 */
+.card{
+  background:rgba(255,255,255,.46);
+  -webkit-backdrop-filter:blur(26px) saturate(165%);backdrop-filter:blur(22px) saturate(165%);
+  border:1px solid rgba(255,255,255,.62);
+  border-radius:14px;
+  overflow:hidden;
+  box-shadow:0 10px 30px rgba(30,40,80,.07), 0 1px 1px rgba(30,40,80,.03), inset 0 1px 0 rgba(255,255,255,.7);
+}
+.btn:focus-visible,.nav-item:focus-visible,.inp:focus-visible{outline:none;box-shadow:0 0 0 3.5px rgba(0,122,255,.28)}
+.card-hd{padding:14px 17px;border-bottom:1px solid rgba(60,60,67,.08);background:rgba(255,255,255,.18)}
+.card-hd h3{font-size:13px;font-weight:600;letter-spacing:-.01em}
+.card-hd .desc{color:#8d8d93}
+.card-bd{padding:17px}
+.stat{
+  background:rgba(255,255,255,.42);
+  -webkit-backdrop-filter:blur(22px) saturate(165%);backdrop-filter:blur(20px) saturate(165%);
+  border:1px solid rgba(255,255,255,.62);border-radius:14px;
+  box-shadow:0 8px 24px rgba(30,40,80,.06);
+}
+.stat .lb{color:#86868b}
+.stat .no{font-size:26px;font-weight:600;letter-spacing:-.032em}
+.stat .sub{color:#98989e}
+.stat.new .no{color:#007aff}
+.stat.learn .no{color:#f08c00}
+.stat.rev .no{color:var(--green-ink)}
+.stat.total .no{color:#161617}
+
+/* 按钮 */
+.btn{
+  height:30px;border-radius:9px;border:1px solid rgba(60,60,67,.14);
+  background:rgba(255,255,255,.74);color:#1d1d1f;font-weight:450;
+  box-shadow:0 1px 1.5px rgba(30,40,80,.05);
+  -webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);
+  transition:background .14s var(--spring),border-color .14s var(--spring),transform .14s var(--spring);
+}
+.btn:hover{background:rgba(255,255,255,.92);border-color:rgba(60,60,67,.22)}
+.btn:active{transform:scale(.985)}
+.btn-primary{
+  background:linear-gradient(180deg,#0a84ff,#0071e3);border-color:rgba(0,90,180,.38);color:#fff;
+  box-shadow:0 1px 3px rgba(0,113,227,.30), inset 0 1px 0 rgba(255,255,255,.28);
+}
+.btn-primary:hover{background:linear-gradient(180deg,#2491ff,#0a7bea);border-color:rgba(0,90,180,.45);color:#fff}
+.btn-danger{background:rgba(255,255,255,.74);border-color:rgba(255,59,48,.28);color:#d1302b}
+.btn-danger:hover{background:rgba(255,59,48,.10);border-color:rgba(255,59,48,.5);color:#c4241a}
+.btn-danger-solid{background:linear-gradient(180deg,#ff5b51,#ff3b30);border-color:rgba(200,30,20,.4);box-shadow:0 1px 3px rgba(255,59,48,.28)}
+.btn-danger-solid:hover{background:linear-gradient(180deg,#ff6d63,#ff483d)}
+.btn-ghost{background:transparent;border-color:transparent;color:#4a4a4f;box-shadow:none;backdrop-filter:none}
+.btn-ghost:hover{background:rgba(0,0,0,.045);border-color:transparent}
+
+/* 表格：iOS 分组列表观感 */
+.tbl th{background:transparent;color:#8d8d93;font-weight:500;font-size:11.5px;padding:10px 16px;border-bottom:1px solid rgba(60,60,67,.10)}
+.tbl td{padding:10px 16px;border-bottom:1px solid rgba(60,60,67,.06);color:#4a4a4f}
+.tbl tbody tr:hover{background:rgba(255,255,255,.52)}
+.tbl .sub-row td{background:rgba(255,255,255,.22)}
+.tbl .sub-row:hover td{background:rgba(255,255,255,.45)}
+.tbl .name{color:#161617;font-weight:500}
+.tbl td .btn{white-space:nowrap}
+
+/* 徽标 */
+.tag{border-radius:7px;font-size:11px;height:20px;padding:0 8px;font-weight:450}
+.tag.green{background:var(--green-weak);color:var(--green-ink)}
+.tag.blue{background:rgba(0,122,255,.11);color:#0b63ce}
+.tag.warn{background:rgba(255,149,0,.14);color:#9a5c00}
+.tag.red{background:rgba(255,59,48,.11);color:#c4241a}
+.tag.outline{background:rgba(255,255,255,.55);border:1px solid rgba(60,60,67,.13);color:#86868b}
+
+/* 进度 */
+.bar{background:rgba(60,60,67,.10);border-radius:5px}
+.bar > i{background:linear-gradient(90deg,#0a84ff,#5ac8fa);border-radius:5px}
+.bar.blue > i{background:linear-gradient(90deg,#007aff,#64d2ff)}
+.bar.warn > i{background:linear-gradient(90deg,#ff9500,#ffcc00)}
+.pb{background:rgba(60,60,67,.09);border-radius:6px;height:8px}
+.pb > i{background:linear-gradient(90deg,#34c759,#0a84ff);border-radius:6px}
+
+/* 分段控件 */
+.seg{background:rgba(120,120,128,.14);border-radius:9px;padding:2px}
+.seg button{border-radius:7px;height:25px;font-size:12px;color:#4a4a4f}
+.seg button.on{background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.12),0 0 0 .5px rgba(0,0,0,.04);font-weight:590;color:#161617}
+.seg-4 button.on b{color:#0056b3}
+
+/* 选择列表 / 选项卡 */
+.scope-list{background:rgba(255,255,255,.38);border:1px solid rgba(60,60,67,.09);border-radius:11px;-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px)}
+.scope-row{transition:background .14s var(--spring)}
+.scope-row:hover{background:rgba(255,255,255,.58)}
+.scope-row.on{background:rgba(0,122,255,.10)}
+.chk{border-radius:5px;border-color:rgba(60,60,67,.24);background:rgba(255,255,255,.9)}
+.chk.on{background:linear-gradient(180deg,#0a84ff,#0071e3);border-color:transparent}
+.op{background:rgba(255,255,255,.52);border:1px solid rgba(60,60,67,.10);border-radius:12px;-webkit-backdrop-filter:blur(12px);backdrop-filter:blur(12px);transition:all .16s var(--spring)}
+.op:hover{background:rgba(255,255,255,.72);border-color:rgba(60,60,67,.18);box-shadow:0 4px 14px rgba(30,40,80,.06)}
+.op.on{background:rgba(0,122,255,.10);border-color:rgba(0,122,255,.55);box-shadow:0 0 0 1px rgba(0,122,255,.28) inset}
+.op.on .t{color:#0056b3}
+.impact.copy{color:#4a4a4f}
+
+/* 表单 */
+.inp{background:rgba(255,255,255,.82);border:1px solid rgba(60,60,67,.14);border-radius:9px;height:32px;transition:box-shadow .16s,border-color .16s}
+.inp:focus{border-color:rgba(0,122,255,.55);box-shadow:0 0 0 3.5px rgba(0,122,255,.16)}
+.sw{background:rgba(120,120,128,.22)}
+.sw.on{background:linear-gradient(180deg,#40d16a,#34c759)}
+
+/* 摘要 / 键值 */
+.kv{background:rgba(255,255,255,.35);border:1px solid rgba(60,60,67,.09);border-radius:11px;overflow:hidden}
+.kv-row{border-bottom:1px solid rgba(60,60,67,.06);padding:9px 12px}
+.kv-row .k{color:#8d8d93}
+
+/* 提示条 */
+.note{border-radius:11px;padding:11px 13px;border:1px solid;font-size:12px;backdrop-filter:blur(8px)}
+.note.info{background:rgba(0,122,255,.08);border-color:rgba(0,122,255,.18);color:#0b4f9c}
+.note.warn{background:rgba(255,149,0,.10);border-color:rgba(255,149,0,.22);color:#8a5200}
+.note.danger{background:rgba(255,59,48,.09);border-color:rgba(255,59,48,.22);color:#b0241c}
+.note.green{background:rgba(52,199,89,.11);border-color:rgba(52,199,89,.24);color:#1c6e34}
+
+/* 底部执行条 */
+.actionbar{
+  background:rgba(255,255,255,.52);
+  -webkit-backdrop-filter:blur(26px) saturate(175%);backdrop-filter:blur(26px) saturate(175%);
+  border:1px solid rgba(255,255,255,.62);border-radius:14px;
+  box-shadow:0 10px 30px rgba(30,40,80,.08);
+}
+.actionbar .sum b{font-weight:600;letter-spacing:-.01em}
+.progress-box{
+  background:rgba(255,255,255,.52);-webkit-backdrop-filter:blur(24px) saturate(175%);backdrop-filter:blur(24px) saturate(175%);
+  border:1px solid rgba(255,255,255,.62);border-radius:14px;box-shadow:0 10px 30px rgba(30,40,80,.07);
+}
+
+/* 向导 */
+.stepper .no{width:22px;height:22px;border-radius:50%;background:rgba(120,120,128,.14);color:#8d8d93;font-weight:600}
+.step.on .no{background:linear-gradient(180deg,#0a84ff,#0071e3);color:#fff}
+.step.done .no{background:rgba(0,122,255,.14);color:#0056b3}
+.step .lb{color:#8d8d93}
+.step.on .lb{color:#161617;font-weight:600}
+.step-line{background:rgba(60,60,67,.12)}
+.mode-card{background:rgba(255,255,255,.52);border:1px solid rgba(60,60,67,.10);border-radius:12px;transition:all .16s var(--spring);backdrop-filter:blur(10px)}
+.mode-card:hover{background:rgba(255,255,255,.74);border-color:rgba(60,60,67,.18)}
+.mode-card.on{background:rgba(0,122,255,.10);border-color:rgba(0,122,255,.55);box-shadow:0 0 0 1px rgba(0,122,255,.28) inset}
+.mode-card.on .t{color:#0056b3}
+
+/* 弹窗：强毛玻璃 */
+.overlay{background:rgba(20,24,34,.30);-webkit-backdrop-filter:blur(10px) saturate(120%);backdrop-filter:blur(10px) saturate(120%)}
+.modal{
+  background:rgba(252,252,253,.84);
+  -webkit-backdrop-filter:blur(44px) saturate(190%);backdrop-filter:blur(44px) saturate(190%);
+  border:1px solid rgba(255,255,255,.6);border-radius:18px;
+  box-shadow:0 32px 90px rgba(16,24,40,.30), 0 2px 8px rgba(16,24,40,.10);
+  animation:min .22s var(--spring);
+}
+@keyframes min{from{opacity:0;transform:scale(.96) translateY(6px)}to{opacity:1;transform:none}}
+.modal-hd{border-bottom:1px solid rgba(60,60,67,.09);padding:16px 20px}
+.modal-hd h3{font-size:15px;font-weight:600;letter-spacing:-.015em}
+.modal-hd .x{border-radius:50%;color:#86868b}
+.modal-hd .x:hover{background:rgba(120,120,128,.14);color:#1d1d1f}
+.modal-bd{padding:20px}
+.modal-ft{border-top:1px solid rgba(60,60,67,.09);background:transparent;padding:14px 20px}
+.modal .sum-row{border-bottom:1px dashed rgba(60,60,67,.12)}
+
+/* Toast */
+.toast{
+  background:rgba(255,255,255,.82);
+  -webkit-backdrop-filter:blur(28px) saturate(180%);backdrop-filter:blur(28px) saturate(180%);
+  border:1px solid rgba(255,255,255,.66);border-radius:13px;
+  box-shadow:0 16px 44px rgba(16,24,40,.18);font-weight:450;
+  animation:tin .28s var(--spring);
+}
+.toast .ic{background:rgba(52,199,89,.16);color:#1c7a36;border-radius:50%}
+.toast.err .ic{background:rgba(255,59,48,.14);color:#c4241a}
+
+/* 悬浮窗口容器：更像 macOS 上的一个 App 窗口 */
+body{padding:14px 16px}
+.app{
+  height:calc(100vh - 28px);
+  border-radius:16px;overflow:hidden;
+  background:rgba(255,255,255,.16);
+  border:1px solid rgba(255,255,255,.62);
+  box-shadow:0 34px 90px rgba(24,34,64,.22), 0 2px 8px rgba(24,34,64,.08);
+}
+.titlebar{background:rgba(255,255,255,.66);border-bottom:1px solid rgba(60,60,67,.10)}
+.sidebar{border-right:1px solid rgba(60,60,67,.08)}
+
+@media (prefers-reduced-motion: reduce){
+  *{animation-duration:.01ms !important;transition-duration:.01ms !important}
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- ===== 标题栏 ===== -->
+  <header class="titlebar">
+    <div class="lights"><i class="light r"></i><i class="light y"></i><i class="light g"></i></div>
+    <span class="tb-title">Anki 牌组批量管理</span>
+    <div class="tb-right">
+      <span class="tb-note">v1.4 · 牌组数据来自本机 Anki，日志为示例</span>
+      <span class="pill"><i class="dot"></i><span>AnkiConnect 已连接 · v6</span></span>
+    </div>
+  </header>
+
+  <div class="shell">
+    <!-- ===== 侧栏 ===== -->
+    <aside class="sidebar">
+      <div class="conn">
+        <div class="conn-card">
+          <div class="conn-t"><i class="dot"></i><span id="connState">已连接</span></div>
+          <div class="conn-s">127.0.0.1:8765 · 延迟 4 ms</div>
+        </div>
+        <button class="conn-gear" title="连接设置" onclick="toast('连接设置：地址 / 端口 / API Key / 超时')">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.7 1.7 0 0 0 4.6 15a1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.6 8.9 1.7 1.7 0 0 0 4.26 7l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.7 1.7 0 0 0 8.96 4.5 1.7 1.7 0 0 0 10 2.94V2.9a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.7 1.7 0 0 0 19.4 8.9 1.7 1.7 0 0 0 21 10h.1a2 2 0 1 1 0 4H21a1.7 1.7 0 0 0-1.6 1.03z"/></svg>
+        </button>
+      </div>
+
+      <nav class="nav" id="nav"></nav>
+
+      <div class="decktree" id="tree"></div>
+      <div class="side-foot"><span>账户 1</span><span>Anki 2.1.60</span></div>
+    </aside>
+
+    <!-- ===== 主区 ===== -->
+    <main class="main" id="main"></main>
+  </div>
+</div>
+
+<div id="modalRoot"></div>
+<div class="toasts" id="toasts"></div>
+
+<script>
+/* =====================================================================
+   原型数据
+   ===================================================================== */
+const DATA_META = {decks:115, roots:9, empty:3, snapshot:"19:06"};
+const DECKS = [{"id":"d1634602822131","name":"管团队","full":"管团队","new":0,"learn":0,"due":10473,"susp":0,"bury":0,"total":10473,"children":[{"id":"d1796344655993","name":"经营分析","full":"管团队::经营分析","new":0,"learn":0,"due":152,"susp":0,"bury":0,"total":152,"children":[]},{"id":"d1796371115802","name":"AI原生组织","full":"管团队::AI原生组织","new":0,"learn":0,"due":1939,"susp":0,"bury":0,"total":1939,"children":[{"id":"d1796369221438","name":"zwbg-method","full":"管团队::AI原生组织::zwbg-method","new":0,"learn":0,"due":195,"susp":0,"bury":0,"total":195,"children":[]},{"id":"d1796456996342","name":"SDD","full":"管团队::AI原生组织::SDD","new":0,"learn":0,"due":550,"susp":0,"bury":0,"total":550,"children":[]},{"id":"d1796609990139","name":"Claude","full":"管团队::AI原生组织::Claude","new":0,"learn":0,"due":736,"susp":0,"bury":0,"total":736,"children":[]}]}]},{"id":"d1636588310456","name":"管个人","full":"管个人","new":470,"learn":0,"due":19152,"susp":2,"bury":0,"total":19624,"children":[{"id":"d1796391625897","name":"软技能","full":"管个人::软技能","new":470,"learn":0,"due":2293,"susp":0,"bury":0,"total":2763,"children":[]},{"id":"d1796459863711","name":"独立开发","full":"管个人::独立开发","new":0,"learn":0,"due":551,"susp":0,"bury":0,"total":551,"children":[]}]},{"id":"d1783212428936","name":"AI智能体","full":"AI智能体","new":0,"learn":0,"due":2991,"susp":0,"bury":0,"total":2991,"children":[{"id":"d1796299270444","name":"提示词","full":"AI智能体::提示词","new":0,"learn":0,"due":16,"susp":0,"bury":0,"total":16,"children":[]},{"id":"d1796299270445","name":"智能体","full":"AI智能体::智能体","new":0,"learn":0,"due":154,"susp":0,"bury":0,"total":154,"children":[]},{"id":"d1796299270446","name":"skills","full":"AI智能体::skills","new":0,"learn":0,"due":318,"susp":0,"bury":0,"total":318,"children":[]},{"id":"d1796299270447","name":"本体","full":"AI智能体::本体","new":0,"learn":0,"due":514,"susp":0,"bury":0,"total":514,"children":[]},{"id":"d1796353228060","name":"Harness","full":"AI智能体::Harness","new":0,"learn":0,"due":296,"susp":0,"bury":0,"total":296,"children":[]},{"id":"d1796436990892","name":"知识图谱","full":"AI智能体::知识图谱","new":0,"learn":0,"due":16,"susp":0,"bury":0,"total":16,"children":[]},{"id":"d1796444510127","name":"Nexbot","full":"AI智能体::Nexbot","new":0,"learn":0,"due":104,"susp":0,"bury":0,"total":104,"children":[]},{"id":"d1796558656591","name":"机器学习","full":"AI智能体::机器学习","new":0,"learn":0,"due":136,"susp":0,"bury":0,"total":136,"children":[]}]},{"id":"d1796295196291","name":"全栈交付","full":"全栈交付","new":90,"learn":0,"due":4256,"susp":0,"bury":0,"total":4346,"children":[{"id":"d1796303659605","name":"FDE","full":"全栈交付::FDE","new":0,"learn":0,"due":142,"susp":0,"bury":0,"total":142,"children":[]},{"id":"d1796345201780","name":"售前评估","full":"全栈交付::售前评估","new":0,"learn":0,"due":375,"susp":0,"bury":0,"total":375,"children":[]},{"id":"d1796347138076","name":"业务专家","full":"全栈交付::业务专家","new":90,"learn":0,"due":1637,"susp":0,"bury":0,"total":1727,"children":[{"id":"d1796350638755","name":"保险业务","full":"全栈交付::业务专家::保险业务","new":0,"learn":0,"due":86,"susp":0,"bury":0,"total":86,"children":[]},{"id":"d1796367166619","name":"GA","full":"全栈交付::业务专家::GA","new":0,"learn":0,"due":369,"susp":0,"bury":0,"total":369,"children":[]},{"id":"d1796442987336","name":"企业商城","full":"全栈交付::业务专家::企业商城","new":0,"learn":0,"due":60,"susp":0,"bury":0,"total":60,"children":[]},{"id":"d1796443062809","name":"大数据","full":"全栈交付::业务专家::大数据","new":0,"learn":0,"due":80,"susp":0,"bury":0,"total":80,"children":[]},{"id":"d1796443553793","name":"电子交易","full":"全栈交付::业务专家::电子交易","new":0,"learn":0,"due":64,"susp":0,"bury":0,"total":64,"children":[]}]},{"id":"d1796348419158","name":"项目案例","full":"全栈交付::项目案例","new":0,"learn":0,"due":976,"susp":0,"bury":0,"total":976,"children":[{"id":"d1796561946308","name":"小程序商城","full":"全栈交付::项目案例::小程序商城","new":0,"learn":0,"due":277,"susp":0,"bury":0,"total":277,"children":[]}]},{"id":"d1796356212347","name":"解决方案","full":"全栈交付::解决方案","new":0,"learn":0,"due":639,"susp":0,"bury":0,"total":639,"children":[]}]},{"id":"d1796301185538","name":"全栈开发","full":"全栈开发","new":370,"learn":0,"due":35728,"susp":0,"bury":0,"total":36098,"children":[{"id":"d1783005622483","name":"05-部署","full":"全栈开发::05-部署","new":0,"learn":0,"due":6013,"susp":0,"bury":0,"total":6013,"children":[{"id":"d1796356201329","name":"持续集成","full":"全栈开发::05-部署::持续集成","new":0,"learn":0,"due":1500,"susp":0,"bury":0,"total":1500,"children":[]},{"id":"d1796442220652","name":"网络","full":"全栈开发::05-部署::网络","new":0,"learn":0,"due":917,"susp":0,"bury":0,"total":917,"children":[]},{"id":"d1796445768308","name":"Linux","full":"全栈开发::05-部署::Linux","new":0,"learn":0,"due":90,"susp":0,"bury":0,"total":90,"children":[]},{"id":"d1796476070744","name":"中间件","full":"全栈开发::05-部署::中间件","new":0,"learn":0,"due":546,"susp":0,"bury":0,"total":546,"children":[]},{"id":"d1796482896061","name":"ZooKeeper","full":"全栈开发::05-部署::ZooKeeper","new":0,"learn":0,"due":59,"susp":0,"bury":0,"total":59,"children":[]},{"id":"d1796615829697","name":"Nginx","full":"全栈开发::05-部署::Nginx","new":0,"learn":0,"due":1326,"susp":0,"bury":0,"total":1326,"children":[]},{"id":"d1796615839401","name":"Redis","full":"全栈开发::05-部署::Redis","new":0,"learn":0,"due":1309,"susp":0,"bury":0,"total":1309,"children":[]}]},{"id":"d1796371172320","name":"02-设计","full":"全栈开发::02-设计","new":200,"learn":0,"due":2527,"susp":0,"bury":0,"total":2727,"children":[{"id":"d1796536069590","name":"架构设计","full":"全栈开发::02-设计::架构设计","new":0,"learn":0,"due":1565,"susp":0,"bury":0,"total":1565,"children":[]},{"id":"d1796556698882","name":"设计模式","full":"全栈开发::02-设计::设计模式","new":0,"learn":0,"due":309,"susp":0,"bury":0,"total":309,"children":[]},{"id":"d1796596977089","name":"安全设计","full":"全栈开发::02-设计::安全设计","new":0,"learn":0,"due":289,"susp":0,"bury":0,"total":289,"children":[]},{"id":"d1796640402238","name":"统一权限","full":"全栈开发::02-设计::统一权限","new":200,"learn":0,"due":7,"susp":0,"bury":0,"total":207,"children":[]}]},{"id":"d1796375133772","name":"01-需求","full":"全栈开发::01-需求","new":0,"learn":0,"due":360,"susp":0,"bury":0,"total":360,"children":[]},{"id":"d1796375487462","name":"03-开发","full":"全栈开发::03-开发","new":170,"learn":0,"due":23941,"susp":0,"bury":0,"total":24111,"children":[{"id":"d1659224992614","name":"后端","full":"全栈开发::03-开发::后端","new":0,"learn":0,"due":8595,"susp":0,"bury":0,"total":8595,"children":[{"id":"d1796345043096","name":"信创适配","full":"全栈开发::03-开发::后端::信创适配","new":0,"learn":0,"due":257,"susp":0,"bury":0,"total":257,"children":[]},{"id":"d1796348760550","name":"F10","full":"全栈开发::03-开发::后端::F10","new":0,"learn":0,"due":863,"susp":0,"bury":0,"total":863,"children":[]},{"id":"d1796359644887","name":"F9","full":"全栈开发::03-开发::后端::F9","new":0,"learn":0,"due":1683,"susp":0,"bury":0,"total":1683,"children":[]},{"id":"d1796632933941","name":"支撑平台","full":"全栈开发::03-开发::后端::支撑平台","new":0,"learn":0,"due":599,"susp":0,"bury":0,"total":599,"children":[]}]},{"id":"d1796285431939","name":"数据库","full":"全栈开发::03-开发::数据库","new":170,"learn":0,"due":446,"susp":0,"bury":0,"total":616,"children":[{"id":"d1796366204567","name":"MySQL","full":"全栈开发::03-开发::数据库::MySQL","new":0,"learn":0,"due":110,"susp":0,"bury":0,"total":110,"children":[]},{"id":"d1796485103642","name":"MongoDB","full":"全栈开发::03-开发::数据库::MongoDB","new":0,"learn":0,"due":60,"susp":0,"bury":0,"total":60,"children":[]},{"id":"d1796485121464","name":"PostgreSQL","full":"全栈开发::03-开发::数据库::PostgreSQL","new":0,"learn":0,"due":60,"susp":0,"bury":0,"total":60,"children":[]},{"id":"d1796615941769","name":"达梦","full":"全栈开发::03-开发::数据库::达梦","new":170,"learn":0,"due":80,"susp":0,"bury":0,"total":250,"children":[]}]},{"id":"d1796297064686","name":"桌面端","full":"全栈开发::03-开发::桌面端","new":0,"learn":0,"due":142,"susp":0,"bury":0,"total":142,"children":[]},{"id":"d1796299498389","name":"APP","full":"全栈开发::03-开发::APP","new":0,"learn":0,"due":1399,"susp":0,"bury":0,"total":1399,"children":[{"id":"d1783005611661","name":"苹果","full":"全栈开发::03-开发::APP::苹果","new":0,"learn":0,"due":189,"susp":0,"bury":0,"total":189,"children":[]},{"id":"d1796297129211","name":"鸿蒙","full":"全栈开发::03-开发::APP::鸿蒙","new":0,"learn":0,"due":572,"susp":0,"bury":0,"total":572,"children":[]},{"id":"d1796301356488","name":"安卓","full":"全栈开发::03-开发::APP::安卓","new":0,"learn":0,"due":279,"susp":0,"bury":0,"total":279,"children":[{"id":"d1796299363839","name":"01 环境与项目结构","full":"全栈开发::03-开发::APP::安卓::01 环境与项目结构","new":0,"learn":0,"due":10,"susp":0,"bury":0,"total":10,"children":[]},{"id":"d1796299363840","name":"02 Kotlin基础","full":"全栈开发::03-开发::APP::安卓::02 Kotlin基础","new":0,"learn":0,"due":13,"susp":0,"bury":0,"total":13,"children":[]},{"id":"d1796299363841","name":"03 UI与布局","full":"全栈开发::03-开发::APP::安卓::03 UI与布局","new":0,"learn":0,"due":13,"susp":0,"bury":0,"total":13,"children":[]},{"id":"d1796299363842","name":"04 Activity生命周期","full":"全栈开发::03-开发::APP::安卓::04 Activity生命周期","new":0,"learn":0,"due":7,"susp":0,"bury":0,"total":7,"children":[]},{"id":"d1796299363843","name":"05 Intent与组件","full":"全栈开发::03-开发::APP::安卓::05 Intent与组件","new":0,"learn":0,"due":11,"susp":0,"bury":0,"total":11,"children":[]},{"id":"d1796299363844","name":"06 存储","full":"全栈开发::03-开发::APP::安卓::06 存储","new":0,"learn":0,"due":8,"susp":0,"bury":0,"total":8,"children":[]},{"id":"d1796299363845","name":"07 网络与权限","full":"全栈开发::03-开发::APP::安卓::07 网络与权限","new":0,"learn":0,"due":8,"susp":0,"bury":0,"total":8,"children":[]},{"id":"d1796299363846","name":"08 调试与发布","full":"全栈开发::03-开发::APP::安卓::08 调试与发布","new":0,"learn":0,"due":9,"susp":0,"bury":0,"total":9,"children":[]}]},{"id":"d1796303449361","name":"uni-app","full":"全栈开发::03-开发::APP::uni-app","new":0,"learn":0,"due":300,"susp":0,"bury":0,"total":300,"children":[]}]},{"id":"d1796360881688","name":"低代码","full":"全栈开发::03-开发::低代码","new":0,"learn":0,"due":199,"susp":0,"bury":0,"total":199,"children":[]},{"id":"d1796361057393","name":"前端","full":"全栈开发::03-开发::前端","new":0,"learn":0,"due":12706,"susp":0,"bury":0,"total":12706,"children":[{"id":"d1634171773369","name":"H5","full":"全栈开发::03-开发::前端::H5","new":0,"learn":0,"due":10603,"susp":0,"bury":0,"total":10603,"children":[{"id":"d1796351404804","name":"接入三方","full":"全栈开发::03-开发::前端::H5::接入三方","new":0,"learn":0,"due":488,"susp":0,"bury":0,"total":488,"children":[]},{"id":"d1796460041068","name":"公众号","full":"全栈开发::03-开发::前端::H5::公众号","new":0,"learn":0,"due":219,"susp":0,"bury":0,"total":219,"children":[]}]},{"id":"d1783005639124","name":"PC","full":"全栈开发::03-开发::前端::PC","new":0,"learn":0,"due":360,"susp":0,"bury":0,"total":360,"children":[]},{"id":"d1796367711962","name":"小程序","full":"全栈开发::03-开发::前端::小程序","new":0,"learn":0,"due":1043,"susp":0,"bury":0,"total":1043,"children":[]},{"id":"d1796461868606","name":"浏览器插件","full":"全栈开发::03-开发::前端::浏览器插件","new":0,"learn":0,"due":72,"susp":0,"bury":0,"total":72,"children":[]}]},{"id":"d1796375596803","name":"三方框架","full":"全栈开发::03-开发::三方框架","new":0,"learn":0,"due":353,"susp":0,"bury":0,"total":353,"children":[{"id":"d1796303449359","name":"JeecgBoot","full":"全栈开发::03-开发::三方框架::JeecgBoot","new":0,"learn":0,"due":156,"susp":0,"bury":0,"total":156,"children":[]},{"id":"d1796303449362","name":"若依","full":"全栈开发::03-开发::三方框架::若依","new":0,"learn":0,"due":168,"susp":0,"bury":0,"total":168,"children":[]}]}]},{"id":"d1796375695810","name":"04-测试","full":"全栈开发::04-测试","new":0,"learn":0,"due":1935,"susp":0,"bury":0,"total":1935,"children":[{"id":"d1796435812890","name":"等保测评","full":"全栈开发::04-测试::等保测评","new":0,"learn":0,"due":79,"susp":0,"bury":0,"total":79,"children":[]},{"id":"d1796446737613","name":"安全测试","full":"全栈开发::04-测试::安全测试","new":0,"learn":0,"due":65,"susp":0,"bury":0,"total":65,"children":[]},{"id":"d1796548776766","name":"性能测试","full":"全栈开发::04-测试::性能测试","new":0,"learn":0,"due":133,"susp":0,"bury":0,"total":133,"children":[]}]},{"id":"d1796597085234","name":"云开发","full":"全栈开发::云开发","new":0,"learn":0,"due":638,"susp":0,"bury":0,"total":638,"children":[]}]},{"id":"d1796356900467","name":"开发基础","full":"开发基础","new":0,"learn":0,"due":3290,"susp":0,"bury":0,"total":3290,"children":[{"id":"d1796356909175","name":"Java","full":"开发基础::Java","new":0,"learn":0,"due":234,"susp":0,"bury":0,"total":234,"children":[]},{"id":"d1796357569270","name":"vue2","full":"开发基础::vue2","new":0,"learn":0,"due":56,"susp":0,"bury":0,"total":56,"children":[]},{"id":"d1796357576215","name":"vue3","full":"开发基础::vue3","new":0,"learn":0,"due":134,"susp":0,"bury":0,"total":134,"children":[]},{"id":"d1796357602016","name":"Python","full":"开发基础::Python","new":0,"learn":0,"due":56,"susp":0,"bury":0,"total":56,"children":[]},{"id":"d1796357880433","name":"FastAPI","full":"开发基础::FastAPI","new":0,"learn":0,"due":55,"susp":0,"bury":0,"total":55,"children":[]},{"id":"d1796360064282","name":"M8","full":"开发基础::M8","new":0,"learn":0,"due":101,"susp":0,"bury":0,"total":101,"children":[]},{"id":"d1796374826870","name":"前端","full":"开发基础::前端","new":0,"learn":0,"due":793,"susp":0,"bury":0,"total":793,"children":[]},{"id":"d1796518363797","name":"ArcTS","full":"开发基础::ArcTS","new":0,"learn":0,"due":63,"susp":0,"bury":0,"total":63,"children":[]},{"id":"d1796529506843","name":"小程序","full":"开发基础::小程序","new":0,"learn":0,"due":98,"susp":0,"bury":0,"total":98,"children":[]},{"id":"d1796537391604","name":"Spring","full":"开发基础::Spring","new":0,"learn":0,"due":676,"susp":0,"bury":0,"total":676,"children":[]},{"id":"d1796564627940","name":"React","full":"开发基础::React","new":0,"learn":0,"due":160,"susp":0,"bury":0,"total":160,"children":[]},{"id":"d1796609949713","name":"ES6","full":"开发基础::ES6","new":0,"learn":0,"due":864,"susp":0,"bury":0,"total":864,"children":[]}]},{"id":"d1796367212769","name":"管产品","full":"管产品","new":0,"learn":0,"due":6251,"susp":0,"bury":0,"total":6251,"children":[{"id":"d1796367379908","name":"智撰助手","full":"管产品::智撰助手","new":0,"learn":0,"due":384,"susp":0,"bury":0,"total":384,"children":[]},{"id":"d1796545311759","name":"产品经理","full":"管产品::产品经理","new":0,"learn":0,"due":98,"susp":0,"bury":0,"total":98,"children":[]},{"id":"d1796548429666","name":"产品运营","full":"管产品::产品运营","new":0,"learn":0,"due":45,"susp":0,"bury":0,"total":45,"children":[]}]},{"id":"d1796368822293","name":"管项目","full":"管项目","new":0,"learn":0,"due":10781,"susp":0,"bury":0,"total":10781,"children":[{"id":"d1796372684140","name":"研发代表","full":"管项目::研发代表","new":0,"learn":0,"due":270,"susp":0,"bury":0,"total":270,"children":[]},{"id":"d1796373340496","name":"项目经理","full":"管项目::项目经理","new":0,"learn":0,"due":531,"susp":0,"bury":0,"total":531,"children":[]}]},{"id":"d1796639556840","name":"AI一人公司笔记","full":"AI一人公司笔记","new":309,"learn":0,"due":4,"susp":0,"bury":0,"total":313,"children":[{"id":"d1796639556841","name":"第1章 从投融资行业从业者到创业者","full":"AI一人公司笔记::第1章 从投融资行业从业者到创业者","new":57,"learn":0,"due":0,"susp":0,"bury":0,"total":57,"children":[]},{"id":"d1796639976943","name":"序与推荐","full":"AI一人公司笔记::序与推荐","new":43,"learn":0,"due":4,"susp":0,"bury":0,"total":47,"children":[]},{"id":"d1796640322428","name":"第2章 旁观者与实践者：隔着全部身家的裂缝","full":"AI一人公司笔记::第2章 旁观者与实践者：隔着全部身家的裂缝","new":39,"learn":0,"due":0,"susp":0,"bury":0,"total":39,"children":[]},{"id":"d1796640638959","name":"第3章 第一个合伙人，不是人","full":"AI一人公司笔记::第3章 第一个合伙人，不是人","new":44,"learn":0,"due":0,"susp":0,"bury":0,"total":44,"children":[]},{"id":"d1796640890579","name":"第4章 定位：你要为谁提供什么价值","full":"AI一人公司笔记::第4章 定位：你要为谁提供什么价值","new":42,"learn":0,"due":0,"susp":0,"bury":0,"total":42,"children":[]},{"id":"d1796641151169","name":"第5章 产品：把能力变成可以卖的东西","full":"AI一人公司笔记::第5章 产品：把能力变成可以卖的东西","new":38,"learn":0,"due":0,"susp":0,"bury":0,"total":38,"children":[]},{"id":"d1796641584950","name":"第6章 获客：找到第一批真正愿意掏钱的客户","full":"AI一人公司笔记::第6章 获客：找到第一批真正愿意掏钱的客户","new":46,"learn":0,"due":0,"susp":0,"bury":0,"total":46,"children":[]}]}];
+function descCount(n){let c=0;(n.children||[]).forEach(k=>{c+=1+descCount(k)});return c}
+function allIds(nodes,out){out=out||[];nodes.forEach(n=>{out.push(n.id);if(n.children)allIds(n.children,out)});return out}
+
+
+const PREVIEW = [{"id":1000000,"front":"问答题 「画地成图」这一步需要运用哪两种方式搭建总体框架？","back":"自上而下疑问回答做分解 自下而上概括总结做聚合 二者结合搭建层次分明的总体框架 分类：导论 …","deck":"管个人::软技能","state":"新卡","did":"d1796391625897"},{"id":1000001,"front":"问答题 横向结构选顺序时，每组思想呈现的策略要符合哪条原则？","back":"符合相互独立、完全穷尽的 MECE 原则 以保证表达更加清晰有说服力 横向结构包含演绎与归纳…","deck":"管个人::软技能","state":"新卡","did":"d1796391625897"},{"id":1000002,"front":"问答题 胜间和代在《创造商业头脑的7种框架力》中把形象化表达定义为什么？","back":"定义为「可视力」 大脑一次能够处理的图像形式的信息数量，是文字、数字形式的信息数量的好几百倍…","deck":"管个人::软技能","state":"新卡","did":"d1796391625897"},{"id":1000003,"front":"问答题 智能客服四类数据分别是哪些？ 图：四类数据量——个人服务类单轮 3112 条、法人服务类单轮 1062 条、…","back":"个人服务类 3112 条单轮、法人服务类 1062 条单轮、政策法规单轮 105 条、17 …","deck":"全栈交付::业务专家","state":"新卡","did":"d1796347138076"},{"id":1000004,"front":"填空题 智能客服的单轮问答数据中，个人服务类 3112 条、法人服务类 1062 条、{{c1:: 105 条}}政…","back":"智能客服数据按服务对象与业务领域组织，多轮以场景为单位计数。 分类：业务资产生成：2026-…","deck":"全栈交付::业务专家","state":"新卡","did":"d1796347138076"},{"id":1000005,"front":"问答题 证明在线开具（无证明）页面归档的四地无证明材料是哪些？","back":"吉林四平无证明、浙江金华无证明城市、山东日照无证明城市、宁乡无证明城市 四份材料最新编辑均为…","deck":"全栈交付::业务专家","state":"新卡","did":"d1796347138076"},{"id":1000006,"front":"问答题 策略效果为不允许时，操作会有什么表现？","back":"操作内的按钮不会显示 接口不允许调用 分类：产品概述生成：2026-12-07 18:23来…","deck":"全栈开发::02-设计::统一权限","state":"新卡","did":"d1796640402238"},{"id":1000007,"front":"问答题 BACKUP DATABASE 中 TRACE 与线程参数的要点是什么？","back":"TRACE LEVEL 有效值为 1、2，默认 1 不启用；不指定 TRACE FILE 默…","deck":"全栈开发::03-开发::数据库::达梦","state":"新卡","did":"d1796615941769"},{"id":1000008,"front":"问答题 数据权限和访问权限在防御时机上有何不同？","back":"数据权限：动作执行中防御，实现是执行哪一种数据筛选 访问权限：动作执行前防御，决定要不要执行…","deck":"全栈开发::02-设计::统一权限","state":"新卡","did":"d1796640402238"},{"id":1000009,"front":"问答题 《AI一人公司》第1章在全书起什么作用，主线是什么？ 第1章时间线","back":"定位：全书的“原罪”章节，交代作者创业失败的前史 主线：两次自我放大（时代红利 + 职业光环…","deck":"AI一人公司笔记::第1章 从投融资行业从业者到创业者","state":"新卡","did":"d1796639556841"},{"id":1000010,"front":"问答题 为什么工具的普及反而会扩大经营者之间的差距？","back":"工具普及会迅速抹平操作层面的差距 但会扩大不同经营者在选择上的差距——选择质量来自判断力，而…","deck":"AI一人公司笔记::序与推荐","state":"新卡","did":"d1796639976943"},{"id":1000011,"front":"问答题 第2章用五个失败样本要回答的核心问题是什么？ 看懂 vs 做成","back":"为什么起点不低的人下场创业也会全军覆没 核心命题：能看懂一门生意，并不等于能从零做成一门生意…","deck":"AI一人公司笔记::第2章 旁观者与实践者：隔着全部身家的裂缝","state":"新卡","did":"d1796640322428"}];
+
+const BACKUPS = [
+  { t:'2026-12-07 17:38', size:'41.8 MB', type:'操作前自动', why:'全栈开发::03-开发::数据库 · 批量标记简单', files:'3 个文件' },
+  { t:'2026-12-07 16:02', size:'41.6 MB', type:'操作前自动', why:'全栈开发 · 批量标记简单', files:'3 个文件' },
+  { t:'2026-12-07 11:26', size:'41.5 MB', type:'手动', why:'整库备份', files:'3 个文件' },
+  { t:'2026-12-06 20:55', size:'41.4 MB', type:'操作前自动', why:'管项目 · 分组变更', files:'3 个文件' },
+];
+
+const LOGS = [
+  { t:'2026-12-07 17:42', act:'批量标记简单', scope:'全栈开发::03-开发::数据库::达梦（整树）', cnt:'170', res:'成功 170 / 失败 0' },
+  { t:'2026-12-07 16:10', act:'批量标记简单', scope:'全栈开发（整树）', cnt:'370', res:'成功 370 / 失败 0' },
+  { t:'2026-12-07 15:58', act:'整库备份', scope:'collection.anki2 + wal + shm', cnt:'41.6 MB', res:'完成' },
+  { t:'2026-12-06 21:03', act:'分组变更', scope:'管项目::研发代表 → 管项目（根）', cnt:'57', res:'成功 57 / 失败 0' },
+  { t:'2026-12-06 20:46', act:'牌组重命名（离线）', scope:'Spring实战 → 精通Spring', cnt:'1 个牌组', res:'成功 · 已校验' },
+];
+
+const TOTAL = (function(){
+  return DECKS.reduce((a,d)=>a+d.total,0);
+})();
+const SUM = (function(){
+  return DECKS.reduce((a,d)=>({n:a.n+d.new,l:a.l+d.learn,r:a.r+d.due,s:a.s+(d.susp||0),t:a.t+d.total}),{n:0,l:0,r:0,s:0,t:0});
+})();
+
+/* =====================================================================
+   全局状态
+   ===================================================================== */
+const S = {
+  view:'overview',
+  open:new Set([DECKS.slice().sort((a,b)=>b.total-a.total)[0].id]),
+  scopeMode:'deck',
+  picked:new Set([DECKS.slice().sort((a,b)=>b.total-a.total)[0].id]),
+  op:'easy',
+  moveType:'new',
+  batch:60,
+  retries:3,
+  recheck:true,
+  run:null,             // {done,total,ok,fail,timer}
+  del:new Set(),
+  naming:{ deck:DECKS.slice().sort((a,b)=>b.total-a.total)[0].id, name:'', mode:'online', step:1, running:false, done:false, pct:0, stepMsg:'' },
+  toastN:0,
+};
+
+const fmt = n => Number(n).toLocaleString('en-US');
+const $ = id => document.getElementById(id);
+
+const TYPES = [
+  { k:'new',   label:'新卡',   q:'queue=0' },
+  { k:'learn', label:'学习中', q:'queue=1/3' },
+  { k:'due',   label:'待复习', q:'queue=2' },
+  { k:'all',   label:'全部',   q:'不限' },
+];
+const typeCount = (d,k) => k==='learn' ? d.learn : k==='due' ? d.due : k==='all' ? d.total : d.new;
+const typeLabel = k => (TYPES.find(t=>t.k===k)||TYPES[0]).label;
+const typeQuery = k => (TYPES.find(t=>t.k===k)||TYPES[0]).q;
+
+/* =====================================================================
+   图标
+   ===================================================================== */
+const ICON = {
+  grid:'<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.5"/></svg>',
+  slider:'<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2.2"/><circle cx="8" cy="17" r="2.2"/></svg>',
+  move:'<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 7a1.5 1.5 0 0 1 1.5-1.5H9l1.6 1.8h8.9A1.5 1.5 0 0 1 21 8.8v9.7A1.5 1.5 0 0 1 19.5 20H4.5A1.5 1.5 0 0 1 3 18.5z"/><path d="M9 14h7m-2.5-2.5L16 14l-2.5 2.5"/></svg>',
+  trash:'<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 6.5h16M9.5 6.5V4.8A1.3 1.3 0 0 1 10.8 3.5h2.4a1.3 1.3 0 0 1 1.3 1.3v1.7M6.5 6.5l.8 13a1.4 1.4 0 0 0 1.4 1.3h6.6a1.4 1.4 0 0 0 1.4-1.3l.8-13"/></svg>',
+  tag:'<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M11.6 3.6H5.4A1.8 1.8 0 0 0 3.6 5.4v6.2c0 .5.2.9.5 1.2l7.7 7.7c.7.7 1.8.7 2.5 0l6.2-6.2c.7-.7.7-1.8 0-2.5l-7.7-7.7a1.7 1.7 0 0 0-1.2-.5z"/><circle cx="8" cy="8" r="1.4"/></svg>',
+  archive:'<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="3.2" y="4" width="17.6" height="4.4" rx="1.2"/><path d="M4.6 8.4v10a1.6 1.6 0 0 0 1.6 1.6h11.6a1.6 1.6 0 0 0 1.6-1.6V8.4"/><path d="M9.4 12.4h5.2"/></svg>',
+};
+
+/* =====================================================================
+   侧栏
+   ===================================================================== */
+const NAV = [
+  { k:'overview', n:'概览', ic:'grid' },
+  { k:'status',   n:'状态设置', ic:'slider' },
+  { k:'move',     n:'分组变更', ic:'move' },
+  { k:'delete',   n:'牌组删除', ic:'trash' },
+  { k:'rename',   n:'牌组命名', ic:'tag' },
+  { k:'logs',     n:'备份与日志', ic:'archive' },
+];
+
+function renderNav(){
+  $('nav').innerHTML = NAV.map(i=>`
+    <div class="nav-item ${S.view===i.k?'on':''}" onclick="go('${i.k}')">
+      ${ICON[i.ic]}<span>${i.n}</span>
+      ${i.k==='status'?`<span class="badge-n">${fmt(SUM.n)}</span>`:''}
+      ${i.k==='delete'?`<span class="badge-n">${DECKS.length}</span>`:''}
+    </div>`).join('');
+}
+
+function treeRow(n, depth){
+  const kids = n.children || [];
+  const open = S.open.has(n.id);
+  return `<div class="tree-row ${depth?'sub':''}" style="padding-left:${9+depth*13}px" onclick="pickFromTree('${n.id}')" title="${n.full||n.name}">
+      <span class="caret ${open&&kids.length?'open':''} ${kids.length?'':'spacer'}" onclick="event.stopPropagation();toggleOpen('${n.id}')">${kids.length?'▸':''}</span>
+      <span class="nm">${n.name}</span>
+      <span class="cnt ${n.new?'':'zero'}">${n.new?fmt(n.new):'0'}</span>
+    </div>` + (open ? kids.map(k=>treeRow(k, depth+1)).join('') : '');
+}
+function renderTree(){
+  $('tree').innerHTML = `
+    <div class="tree-hd"><span>牌组 · ${DECKS.length} 根 / ${DATA_META.decks} 个</span>
+      <span class="lnk" onclick="toast('已刷新：${DATA_META.decks} 个牌组 / '+fmt(SUM.n)+' 张新卡')">刷新</span></div>
+    ${DECKS.map(d=>treeRow(d,0)).join('')}`;
+}
+
+/* =====================================================================
+   通用组件
+   ===================================================================== */
+function pageHead(title, desc, actions){
+  return `<div class="page-hd"><div><h1>${title}</h1><p>${desc}</p></div><div class="page-actions">${actions||''}</div></div>`;
+}
+function statCards(){
+  return `<div class="stats">
+    <div class="stat new"><div class="lb">未学习 · New</div><div class="no">${fmt(SUM.n)}</div><div class="sub">queue=0，可直接按 Easy 送入复习</div></div>
+    <div class="stat learn"><div class="lb">学习中 · Learning</div><div class="no">${fmt(SUM.l)}</div><div class="sub">当前无学习中的卡片</div></div>
+    <div class="stat rev"><div class="lb">待复习 · Review</div><div class="no">${fmt(SUM.r)}</div><div class="sub">已进入复习队列 · 含已暂停 ${fmt(SUM.s||0)} 张</div></div>
+    <div class="stat total"><div class="lb">卡片总数</div><div class="no">${fmt(SUM.t)}</div><div class="sub">${DECKS.length} 个根牌组 · 共 ${DATA_META.decks} 个</div></div>
+  </div>`;
+}
+function deckRow(d, sub, i){
+  const kids = (d.children||[]);
+  const row = `
+  <tr>
+    <td class="name">${sub?'<span class="indent"></span>· ':''}${sub? kids[i].name : d.name}</td>
+    <td class="num ${sub?'':'c-mono'}">${fmt(sub?kids[i].new:d.new)}</td>
+    <td class="num">${fmt(sub?kids[i].learn:d.learn)}</td>
+    <td class="num">${fmt(sub?kids[i].due:d.due)}</td>
+    <td class="num">${fmt(sub?kids[i].total:d.total)}</td>
+    <td style="width:150px">
+      <div class="bar-wrap">
+        <div class="bar"><i style="width:${Math.min(100,Math.round((sub?kids[i].total:1)*0+((sub?kids[i].new:d.new)/Math.max(1,(sub?kids[i].total:d.total)))*100))}%"></i></div>
+        <em>${Math.round(((sub?kids[i].new:d.new)/Math.max(1,(sub?kids[i].total:d.total)))*100)}%</em>
+      </div>
+    </td>
+    <td style="width:130px">
+      <button class="btn btn-ghost btn-sm" onclick="jumpRename('${sub?d.id:d.id}','${(sub?kids[i].name:d.name).replace(/'/g,'')}')">重命名</button>
+      <button class="btn btn-ghost btn-sm" onclick="go('move')">移卡</button>
+    </td>
+  </tr>`;
+  return row;
+}
+function deckTable(){
+  const body = DECKS.map(d=>tableRow(d,0)).join('');
+  return `<div class="card card-bd flush" style="overflow:hidden">
+    <div class="card-hd"><h3>牌组总览</h3><span class="desc">统计含子树汇总，与 Anki 主界面行数字一致</span>
+      <div class="right"><span class="tag outline">${DATA_META.decks} 个牌组</span>
+        <button class="btn btn-ghost btn-sm" onclick="expandAll(true)">全部展开</button>
+        <button class="btn btn-ghost btn-sm" onclick="expandAll(false)">收起</button></div>
+    </div>
+    <table class="tbl">
+      <thead><tr><th>牌组</th><th class="num">未学习</th><th class="num">学习中</th><th class="num">待复习</th><th class="num">总数</th><th>新卡占比</th><th></th></tr></thead>
+      <tbody>${body}</tbody>
+    </table>
+  </div>`;
+}
+function tableRow(n, depth){
+  const kids=n.children||[], open=S.open.has(n.id);
+  const pct=Math.round(n.new/Math.max(1,n.total)*100);
+  let rows=`<tr class="${depth?'sub-row':''}">
+      <td class="name">
+        <span style="display:inline-flex;align-items:center;gap:5px">
+          <span class="caret ${open&&kids.length?'open':''} ${kids.length?'':'spacer'}" onclick="event.stopPropagation();toggleOpen('${n.id}')">${kids.length?'▸':''}</span>
+          <span style="padding-left:${depth*14}px">${n.name}</span>
+        </span>
+      </td>
+      <td class="num c-mono" style="color:#0b63ce;font-weight:600">${fmt(n.new)}</td>
+      <td class="num">${fmt(n.learn)}</td>
+      <td class="num">${fmt(n.due)}</td>
+      <td class="num">${fmt(n.total)}</td>
+      <td style="width:150px"><div class="bar-wrap"><div class="bar blue"><i style="width:${pct}%"></i></div><em>${pct}%</em></div></td>
+      <td style="width:152px">
+        <button class="btn btn-ghost btn-sm" onclick="jumpRename('${n.id}','${n.name.replace(/'/g,'')}')">重命名</button>
+        <button class="btn btn-ghost btn-sm" onclick="go('move')">移卡</button>
+      </td>
+    </tr>`;
+  if(open) rows += kids.map(k=>tableRow(k, depth+1)).join('');
+  return rows;
+}
+function toggleOpen(id){ S.open.has(id)?S.open.delete(id):S.open.add(id); render(); }
+function expandAll(v){ S.open = v ? new Set(allIds(DECKS)) : new Set(); render(); }
+function sideInfo(){
+  return `<div class="card">
+    <div class="card-hd"><h3>环境与安全</h3></div>
+    <div class="card-bd">
+      <div class="kv">
+        <div class="kv-row"><span class="k">AnkiConnect</span><span class="v"><span class="tag green">已连接</span> v6 · 4 ms</span></div>
+        <div class="kv-row"><span class="k">Anki 版本</span><span class="v">2.1.60 · 账户 1</span></div>
+        <div class="kv-row"><span class="k">牌组 / 卡片</span><span class="v">${DATA_META.decks} 个 / ${fmt(SUM.t)} 张</span></div>
+        <div class="kv-row"><span class="k">数据快照</span><span class="v">今天 ${DATA_META.snapshot}（只读副本）</span></div>
+        <div class="kv-row"><span class="k">备份目录</span><span class="v" style="font-size:11.5px">~/AnkiBackups/2026-12</span></div>
+        <div class="kv-row"><span class="k">最近备份</span><span class="v">今天 17:38 · 41.8 MB</span></div>
+        <div class="kv-row"><span class="k">本月操作</span><span class="v">38 次 · 失败 0</span></div>
+      </div>
+      <div class="flex mt12" style="justify-content:space-between">
+        <span class="switch" onclick="toast('已开启：每次写操作前自动备份整库')"><i class="sw on"></i><span>写操作前自动备份</span></span>
+      </div>
+      <div class="divider"></div>
+      <div class="copy">所有写操作都会写入本地操作日志，可按时间回查与还原。离线改名前会强制备份 <span style="font-family:ui-monospace;font-size:11px">collection.anki2</span> 及其 <span style="font-family:ui-monospace;font-size:11px">-wal/-shm</span>。</div>
+    </div>
+  </div>`;
+}
+
+/* =====================================================================
+   视图：概览
+   ===================================================================== */
+function viewOverview(){
+  return pageHead('概览', `Anki 账户 1 · ${fmt(SUM.t)} 张卡片 / ${DATA_META.decks} 个牌组 · 数据快照 今天 ${DATA_META.snapshot}`,
+    `<button class="btn" onclick="go('logs')">备份与日志</button>
+     <button class="btn btn-primary" onclick="go('status')">全清新卡（Easy）</button>`)
+  + statCards()
+  + `<div class="grid-2">${deckTable()}${sideInfo()}</div>`
+  + `<div class="card mt16">
+      <div class="card-hd"><h3>最近操作</h3><div class="right"><span class="tag outline">本地日志</span></div></div>
+      <table class="tbl">
+        <thead><tr><th style="width:130px">时间</th><th style="width:140px">动作</th><th>范围</th><th class="num" style="width:90px">数量</th><th style="width:170px">结果</th></tr></thead>
+        <tbody>${LOGS.slice(0,4).map(l=>`<tr>
+          <td class="c-mono">${l.t}</td>
+          <td><span class="tag ${l.act.includes('备份')?'blue':l.act.includes('删除')?'red':'green'}">${l.act}</span></td>
+          <td>${l.scope}</td><td class="num">${l.cnt}</td>
+          <td><span class="tag green">${l.res}</span></td></tr>`).join('')}</tbody>
+      </table>
+    </div>`;
+}
+
+/* =====================================================================
+   视图：状态设置
+   ===================================================================== */
+function pickedNew(){
+  let n = 0;
+  DECKS.forEach(d=>{ if(S.picked.has(d.id)) n += d.new; });
+  return n;
+}
+function scopePanel(){
+  const deckRows = DECKS.map(d=>`
+    <div class="scope-row ${S.picked.has(d.id)?'on':''}" onclick="togglePick('${d.id}')">
+      <span class="chk ${S.picked.has(d.id)?'on':''}"></span>
+      <span class="nm">${d.name}</span>
+      <span class="meta">${fmt(d.new)} 新 / ${fmt(d.total)} 卡</span>
+    </div>`).join('');
+
+  return `<div class="card">
+    <div class="card-hd"><h3>1 · 选择范围</h3><span class="desc">按牌组树或按搜索语句圈定卡片</span>
+      <div class="right"><div class="seg">
+        <button class="${S.scopeMode==='deck'?'on':''}" onclick="setScope('deck')">牌组树</button>
+        <button class="${S.scopeMode==='search'?'on':''}" onclick="setScope('search')">搜索语句</button>
+      </div></div>
+    </div>
+    <div class="card-bd">
+      ${S.scopeMode==='deck' ? `
+        <div class="scope-list">${deckRows}</div>
+        <div class="hint">勾选根牌组即包含其全部子牌组；父牌组与子牌组同时勾选不会重复计数。</div>
+      ` : `
+        <div class="flex">
+          <input class="inp mono" id="qInput" value='is:new -is:suspended' placeholder='例如 deck:"全栈开发" is:new' onclick="event.stopPropagation()"/>
+          <button class="btn" onclick="toast('查询已执行，命中 1,736 张')">查询</button>
+        </div>
+        <div class="flex wrap mt8">
+          ${['is:new','is:due','is:learn','deck:"全栈开发" is:new','is:new -is:suspended','rated:7d'].map(q=>`
+            <span class="tag outline" style="cursor:pointer" onclick="setQuery(${JSON.stringify(q)})">${q}</span>`).join('')}
+        </div>
+        <div class="note info mt12">
+          <span>⚠</span><span>执行前会重新执行一次该查询，只对当前仍为 <b>queue=0</b> 的卡片评分，避免误伤已进入复习的卡。</span>
+        </div>
+      `}
+    </div>
+  </div>`;
+}
+function opsPanel(){
+  const ops = [
+    { k:'easy',  t:'简单 Easy',  s:'ease=4 · 间隔 3~5 天 · 全清常用' },
+    { k:'good',  t:'良好 Good',  s:'ease=3 · 按牌组间隔毕业' },
+    { k:'hard',  t:'尚可 Hard',  s:'ease=2 · 留在学习队列' },
+    { k:'again', t:'困难 Again', s:'ease=1 · 重新学习' },
+  ];
+  const resets = [
+    { k:'forget', t:'重置为新卡', s:'forgetCards · 清空进度回 queue=0' },
+    { k:'relearn', t:'重回学习中', s:'relearnCards · 置为 relearning' },
+  ];
+  return `<div class="card">
+    <div class="card-hd"><h3>2 · 选择操作</h3><span class="desc">评分会写入 revlog，等于一次真实作答</span></div>
+    <div class="card-bd">
+      <div class="ops">
+        ${ops.map(o=>`<div class="op ${S.op===o.k?'on':''}" onclick="setOp('${o.k}')">
+          <div class="t"><span class="chk ${S.op===o.k?'on':''}"></span><span>${o.t}</span></div>
+          <div class="s">${o.s}</div></div>`).join('')}
+      </div>
+      <div class="divider"></div>
+      <div class="row2">
+        ${resets.map(o=>`<div class="op ${S.op===o.k?'on':''}" onclick="setOp('${o.k}')">
+          <div class="t"><span class="chk ${S.op===o.k?'on':''}"></span><span>${o.t}</span></div>
+          <div class="s">${o.s}</div></div>`).join('')}
+      </div>
+    </div>
+  </div>`;
+}
+function previewPanel(){
+  const after = {
+    easy:['Review','3~5 天','1','2500'],
+    good:['Review','约 1~2 天','1','2500'],
+    hard:['Learning','10 分钟','1','2500'],
+    again:['Learning','1 分钟','1','2500'],
+    forget:['New','0','0','—'],
+    relearn:['Relearning','10 分钟','1','2500'],
+  }[S.op];
+  const opName = {easy:'简单 Easy (4)',good:'良好 Good (3)',hard:'尚可 Hard (2)',again:'困难 Again (1)',forget:'重置为新卡',relearn:'重回学习中'}[S.op];
+  const roots = DECKS.filter(d=>S.picked.has(d.id));
+  const pool = PREVIEW.filter(c=>roots.some(r=>c.deck===r.full||c.deck.indexOf((r.full||r.name)+'::')===0));
+  const show = (pool.length?pool:PREVIEW).slice(0,7);
+  return `<div class="card">
+    <div class="card-hd"><h3>3 · 预览与执行</h3><span class="desc">命中卡片前 ${show.length} 条真实样例 · 操作：${opName}</span>
+      <div class="right"><span class="tag blue">当前命中 ${fmt(pickedNew())} 张</span></div>
+    </div>
+    <table class="tbl">
+      <thead><tr><th style="width:46px" class="num">#</th><th>正面</th><th>背面</th><th style="width:210px">牌组</th><th style="width:190px">执行后</th></tr></thead>
+      <tbody>${show.map((c,i)=>`<tr>
+        <td class="num muted">${i+1}</td>
+        <td class="name clamp3" style="font-weight:450;max-width:290px;min-width:220px;white-space:normal;line-height:1.45">${c.front}</td>
+        <td class="muted clamp2" style="font-size:11.5px;max-width:270px;min-width:220px;white-space:normal;line-height:1.45">${c.back}</td>
+        <td style="font-size:11.5px;max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${c.deck}">${c.deck}</td>
+        <td><span class="tag ${S.op==='forget'?'outline':'green'}">type=${after[0]}</span>
+            <span class="tag outline">ivl=${after[1]}</span></td>
+      </tr>`).join('')}</tbody>
+    </table>
+    <div class="card-bd" style="border-top:1px solid var(--border-2)">
+      <div class="row2">
+        <div class="fld">
+          <div class="lbl">分批大小</div>
+          <div class="flex"><input class="inp" style="width:96px" value="${S.batch}" onchange="S.batch=+this.value||60"/><span class="small muted">张 / 批（推荐 60）</span></div>
+        </div>
+        <div class="fld">
+          <div class="lbl">失败重试</div>
+          <div class="flex"><input class="inp" style="width:96px" value="${S.retries}"/><span class="small muted">次 · 批间 2s 退避</span>
+            <span class="switch" style="margin-left:auto" onclick="S.recheck=!S.recheck;render()"><i class="sw ${S.recheck?'on':''}"></i><span>执行前重查</span></span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+function runPanel(){
+  if(!S.run) return '';
+  const r = S.run;
+  const pct = Math.round(r.done / Math.max(1,r.total) * 100);
+  return `<div class="progress-box">
+    <div class="top">
+      <h4>正在执行 · ${r.label}</h4>
+      <span class="st">${r.done} / ${fmt(r.total)}（${pct}%）</span>
+      ${r.done>=r.total
+        ? `<span class="tag green">已完成</span>`
+        : `<button class="btn btn-sm" onclick="abortRun()">中止</button>`}
+    </div>
+    <div class="pb"><i style="width:${pct}%"></i></div>
+    <div class="pmeta">
+      <span>成功 <b>${fmt(r.ok)}</b></span>
+      <span>失败 <b class="${r.fail?'bad':''}">${fmt(r.fail)}</b></span>
+      <span>批次 <b>${Math.ceil(r.done/Math.max(1,S.batch))}</b> / ${Math.ceil(r.total/Math.max(1,S.batch))}</span>
+      <span>用时 <b>${r.sec||0}s</b></span>
+      <span class="muted">revlog 将按成功数增加</span>
+    </div>
+  </div>`;
+}
+function presetBar(){
+  const pickedRoots = DECKS.filter(d=>S.picked.has(d.id));
+  const total = pickedRoots.reduce((a,d)=>a+d.new,0);
+  return `<div class="preset">
+    <span class="pl">默认方案</span>
+    <span class="pstep">${pickedRoots.length===1?pickedRoots[0].name:pickedRoots.length+' 个牌组'} 的新卡</span>
+    <span class="parrow">→</span>
+    <span class="pstep blue">简单 Easy（ease=4）</span>
+    <span class="parrow">→</span>
+    <span class="pstep">送入复习队列</span>
+    <span class="pnum">命中 <b>${fmt(total)}</b> 张</span>
+    <span class="plink" onclick="resetPreset()">恢复默认</span>
+  </div>`;
+}
+function resetPreset(){
+  const d = DECKS.slice().sort((a,b)=>b.new-a.new)[0];
+  S.picked = new Set([d.id]); S.op='easy'; S.batch=60; S.run=null; render();
+  toast('已恢复默认：'+d.name+' 新卡 · 简单 Easy · 60 张/批');
+}
+function viewStatus(){
+  const n = pickedNew();
+  return pageHead('状态设置', '默认方案：选中牌组的新卡 → 简单 Easy → 送入复习队列；也可改选其他评分或重置',
+    `<button class="btn" onclick="toast('已载入上一次的配置：Easy · 全库 · 60/批')">复用上次配置</button>
+     <button class="btn" onclick="go('logs')">查看操作日志</button>`)
+  + presetBar()
+  + `<div class="grid-2b">
+      <div>
+        ${scopePanel()}
+        <div class="mt12">${opsPanel()}</div>
+        <div class="mt12">${previewPanel()}</div>
+        <div class="actionbar">
+          <div class="sum">已选 <b>${S.picked.size}</b> 个根牌组 · 命中 <b>${fmt(n)}</b> 张卡片 · ${S.op==='easy'?'按 Easy 送入复习队列':S.op==='forget'?'重置为未学习':'批量评分'}</div>
+          <div class="right">
+            <button class="btn" onclick="previewModal()">预览并确认</button>
+            <button class="btn btn-primary" ${n?'':'disabled'} onclick="startRunFromModal()">开始执行</button>
+          </div>
+        </div>
+        ${runPanel()}
+      </div>
+      <div>
+        <div class="card">
+          <div class="card-hd"><h3>执行规则</h3></div>
+          <div class="card-bd">
+            <ul class="impact copy" style="list-style:none">
+              <li style="margin:0 0 8px">· 每批 ≤ <b>60</b> 张调用 <span class="tag outline">answerCards</span>，批间失败自动重试 3 次</span></li>
+              <li style="margin:0 0 8px">· 只处理 <b>queue=0</b> 的卡；已暂停（-1）、已掩埋（-2）保持原状</li>
+              <li style="margin:0 0 8px">· 执行前重新查询，已进入复习的卡自动剔除</li>
+              <li style="margin:0 0 8px">· 单次超过 <b>5,000</b> 张会提示分批执行</li>
+              <li>· 执行结束自动复核并写入操作日志</li>
+            </ul>
+            <div class="divider"></div>
+            <div class="note warn"><span>⚠</span><span>评分不可静默撤销：少量误操作可用 <b>重置为新卡</b> 回退；整批回退请用操作前的整库备份。</span></div>
+          </div>
+        </div>
+        <div class="card mt12">
+          <div class="card-hd"><h3>当前选择摘要</h3></div>
+          <div class="card-bd">
+            <div class="kv">
+              <div class="kv-row"><span class="k">范围</span><span class="v">${S.scopeMode==='deck'? (S.picked.size? DECKS.filter(d=>S.picked.has(d.id)).map(d=>d.name).join('、') : '未选择') : '搜索语句'}</span></div>
+              <div class="kv-row"><span class="k">操作</span><span class="v">${({easy:'Easy 简单',good:'Good 良好',hard:'Hard 尚可',again:'Again 困难',forget:'重置为新卡',relearn:'重回学习中'})[S.op]}</span></div>
+              <div class="kv-row"><span class="k">命中</span><span class="v">${fmt(n)} 张（新卡）</span></div>
+              <div class="kv-row"><span class="k">分批</span><span class="v">${S.batch} 张/批 · 约 ${Math.ceil(n/Math.max(1,S.batch))} 批</span></div>
+              <div class="kv-row"><span class="k">备份</span><span class="v"><span class="tag green">执行前自动</span></span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>`;
+}
+
+/* =====================================================================
+   视图：分组变更
+   ===================================================================== */
+function viewMove(){
+  if(!S.moveSel) S.moveSel = DECKS.find(d=>d.new>0).id;
+  if(!S.moveType) S.moveType = 'new';
+  const t = S.moveType;
+  const src = DECKS.find(d=>d.id===S.moveSel) || DECKS[0];
+  const moveN = typeCount(src, t);
+  const rest = src.total - moveN;
+
+  const srcRows = DECKS.map(d=>`
+    <div class="scope-row ${S.moveSel===d.id?'on':''}" onclick="S.moveSel='${d.id}';render()">
+      <span class="chk ${S.moveSel===d.id?'on':''}"></span>
+      <span class="nm">${d.name}</span>
+      <span class="meta">${fmt(typeCount(d,t))} ${typeLabel(t)} · 共 ${fmt(d.total)}</span>
+    </div>`).join('');
+
+  const typeBtns = TYPES.map(x=>`
+    <button class="${t===x.k?'on':''}" onclick="S.moveType='${x.k}';render()">
+      <span>${x.label}</span><b>${fmt(typeCount(src,x.k))}</b>
+    </button>`).join('');
+
+  return pageHead('分组变更', '按卡片类型筛选后移动到目标牌组，保留学习进度与复习历史 · 类型默认「新卡」',
+    `<button class="btn" onclick="toast('已打开 Anki 卡片浏览器并定位到来源牌组')">在 Anki 中查看</button>`)
+  + `<div class="grid-2b">
+      <div>
+        <div class="card">
+          <div class="card-hd"><h3>1 · 来源</h3><span class="desc">选择要移出的牌组，默认含全部子牌组</span></div>
+          <div class="card-bd">
+            <div class="scope-list" style="max-height:220px">${srcRows}</div>
+
+            <div class="flex mt12" style="justify-content:space-between">
+              <span class="lbl" style="margin:0">卡片类型 <span class="muted">· 只移动所选类型，默认新卡</span></span>
+              <span class="tag outline">${typeQuery(t)}</span>
+            </div>
+            <div class="seg seg-4 mt8">${typeBtns}</div>
+            <div class="flex mt10">
+              <span class="switch" onclick="toast('已切换：仅移动该牌组自身卡片')"><i class="sw on"></i><span>包含子牌组</span></span>
+              <span class="tag outline" style="margin-left:auto">来源：${src.name} · ${fmt(src.total)} 卡</span>
+            </div>
+            <div class="note info mt12"><span>ⓘ</span><span>新卡（queue=0）与待复习（queue=2）可分开搬：只搬新卡时，原牌组已有的复习计划不受影响。</span></div>
+          </div>
+        </div>
+        <div class="card mt12">
+          <div class="card-hd"><h3>2 · 目标牌组</h3><span class="desc">可选已有牌组，或直接新建</span></div>
+          <div class="card-bd">
+            <div class="row2">
+              <div class="fld">
+                <div class="lbl">目标</div>
+                <input class="inp" value="管项目::研发代表" />
+                <div class="hint">输入 <b>::</b> 自动创建层级，如 <span style="font-family:ui-monospace">管项目::研发代表</span></div>
+              </div>
+              <div class="fld">
+                <div class="lbl">常用目标</div>
+                <div class="flex wrap">
+                  ${['管项目::研发代表','全栈开发::03-开发','AI智能体','开发基础::Java','归档'].map(x=>`<span class="tag outline" style="cursor:pointer" onclick="toast('已选择目标：${x}')">${x}</span>`).join('')}
+                </div>
+              </div>
+            </div>
+            <div class="note info mt12"><span>ⓘ</span><span>移动保留 <b>queue、type、interval、factor、reps</b> 与 revlog；目标牌组里各类卡仍按原进度排队。</span></div>
+          </div>
+        </div>
+      </div>
+      <div>
+        <div class="card">
+          <div class="card-hd"><h3>3 · 执行摘要</h3></div>
+          <div class="card-bd">
+            <div class="kv">
+              <div class="kv-row"><span class="k">来源</span><span class="v">${src.name}（含子树）</span></div>
+              <div class="kv-row"><span class="k">目标</span><span class="v">管项目::研发代表</span></div>
+              <div class="kv-row"><span class="k">类型</span><span class="v"><span class="tag green">${typeLabel(t)}</span> ${typeQuery(t)}</span></div>
+              <div class="kv-row"><span class="k">将移动</span><span class="v"><b>${fmt(moveN)}</b> 张${typeLabel(t)}</span></div>
+              <div class="kv-row"><span class="k">留在原牌组</span><span class="v">${fmt(rest)} 张（其他类型${rest?'':' · 无'}）</span></div>
+              <div class="kv-row"><span class="k">空壳牌组</span><span class="v">${t==='all'
+                ? `<span class="switch" onclick="S.dropEmpty=!S.dropEmpty;render()"><i class="sw ${S.dropEmpty!==false?'on':''}"></i><span>移动后删除空牌组</span></span>`
+                : `<span class="muted small">未移出全部类型，原牌组不会变空</span>`}</span></div>
+            </div>
+            <div class="mt12 flex"><button class="btn btn-primary btn-lg" style="width:100%" ${moveN?'':'disabled'} onclick="moveModal()">
+              ${moveN?`移动 ${fmt(moveN)} 张${typeLabel(t)}`:'该类型下没有卡片'}
+            </button></div>
+            <div class="hint mt8">执行前自动整库备份；批大小 500 张/批。</div>
+          </div>
+        </div>
+        <div class="card mt12">
+          <div class="card-hd"><h3>注意</h3></div>
+          <div class="card-bd copy">
+            <p style="margin-bottom:8px">① 移动是<b>物理改归属</b>，不是筛选：所选类型迁走后，原牌组只剩其他类型。</p>
+            <p style="margin-bottom:8px">② 目标若不存在会自动创建；父牌组已存在时只补建子牌组。</p>
+            <p>③ 移动后原牌组的 <b>新卡上限 / 每日上限</b> 会立刻作用到新卡，可能改变当天可学数量。</p>
+          </div>
+        </div>
+      </div>
+    </div>`;
+}
+
+/* =====================================================================
+   视图：牌组删除
+   ===================================================================== */
+function viewDelete(){
+  const picked = S.del;
+  const rows = DECKS.map(d=>`
+    <tr class="${picked.has(d.id)?'sub-row':''}">
+      <td style="width:38px"><span class="chk ${picked.has(d.id)?'on':''}" onclick="toggleDel('${d.id}')"></span></td>
+      <td class="name">${d.name}</td>
+      <td>${d.children? '<span class="tag outline">'+(1+descCount(d))+' 个</span>':'—'}</td>
+      <td class="num">${fmt(d.new)}</td>
+      <td class="num">${fmt(d.total)}</td>
+      <td><span class="tag ${d.new?'warn':'outline'}">${d.new?'有新卡':'无新卡'}</span></td>
+      <td style="width:96px"><button class="btn btn-ghost btn-sm" onclick="toast('已打开「${d.name}」的删除确认')">删除</button></td>
+    </tr>`).join('');
+  let totalCards = 0; DECKS.forEach(d=>{ if(picked.has(d.id)) totalCards += d.total; });
+  return pageHead('牌组删除', '删除牌组及其全部卡片，操作前强制整库备份并二次确认',
+    `<button class="btn" onclick="toast('已扫描：'+DATA_META.empty+' 个空牌组可安全删除')">扫描空牌组</button>`)
+  + `<div class="note danger" style="margin-bottom:14px">
+      <span>⚠</span><span><b>不可撤销：</b>删除会连同卡片、复习历史与 revlog 一并移除。删除前会自动备份到 <span style="font-family:ui-monospace;font-size:11px">~/AnkiBackups/</span>，可在「备份与日志」中还原。</span>
+    </div>`
+  + `<div class="card">
+      <div class="card-hd"><h3>选择要删除的牌组</h3><span class="desc">支持子树批量删除</span>
+        <div class="right"><span class="tag outline">勾选 ${picked.size} 个</span></div>
+      </div>
+      <table class="tbl">
+        <thead><tr><th></th><th>牌组</th><th>子树</th><th class="num">未学习</th><th class="num">卡片数</th><th>状态</th><th></th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+      <div class="actionbar" style="margin:0;border:none;border-top:1px solid var(--border-2);border-radius:0">
+        <div class="sum">已选 <b>${picked.size}</b> 个牌组 · 连带 <b>${fmt(totalCards)}</b> 张卡片</div>
+        <div class="right">
+          <button class="btn" onclick="S.del=new Set();render()">清空选择</button>
+          <button class="btn btn-danger-solid" ${picked.size?'':'disabled'} onclick="deleteModal()">删除所选牌组</button>
+        </div>
+      </div>
+    </div>
+    <div class="grid-2 mt16">
+      <div class="card">
+        <div class="card-hd"><h3>删除策略</h3></div>
+        <div class="card-bd">
+          <div class="ops" style="grid-template-columns:1fr 1fr">
+            <div class="op on"><div class="t"><span class="chk on"></span><span>连同卡片删除</span></div><div class="s">cardsToo=true · 默认</div></div>
+            <div class="op" onclick="toast('仅删空牌组：非空牌组会被跳过')"><div class="t"><span class="chk"></span><span>仅删空牌组</span></div><div class="s">非空时跳过并提示</div></div>
+          </div>
+          <div class="hint mt10">删除子牌组会同时移除其下卡片；父牌组若仍有卡片则保留。</div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-hd"><h3>删除前检查</h3></div>
+        <div class="card-bd">
+          <div class="kv">
+            <div class="kv-row"><span class="k">备份</span><span class="v"><span class="tag green">自动整库备份</span> 41.8 MB</span></div>
+            <div class="kv-row"><span class="k">同步状态</span><span class="v"><span class="tag warn">有未同步变更</span> 删除前自动 sync</span></div>
+            <div class="kv-row"><span class="k">未学习卡</span><span class="v">删除后不可恢复（除备份还原）</span></div>
+          </div>
+        </div>
+      </div>
+    </div>`;
+}
+
+/* =====================================================================
+   视图：牌组命名
+   ===================================================================== */
+function viewRename(){
+  const n = S.naming;
+  const target = DECKS.find(d=>d.id===n.deck);
+  const rows = DECKS.map(d=>`
+    <tr class="${n.deck===d.id?'sub-row':''}" style="cursor:pointer" onclick="selRename('${d.id}')">
+      <td class="name">${d.name}</td>
+      <td class="num">${fmt(d.total)}</td>
+      <td>${d.children? `<span class="tag outline">${1+descCount(d)} 个</span>`:'—'}</td>
+      <td><span class="tag ${d.new?'warn':'outline'}">${d.new?fmt(d.new)+' 新':'无新卡'}</span></td>
+      <td style="width:70px"><button class="btn btn-ghost btn-sm" onclick="event.stopPropagation();selRename('${d.id}')">选择</button></td>
+    </tr>`).join('');
+
+  return pageHead('牌组命名', 'AnkiConnect 不支持原生改名，这里提供「在线迁移」与「离线精确改名」两种可预期的方式',
+    `<button class="btn" onclick="toast('已检查：当前 2 个牌组名与目标重名冲突')">重名检查</button>`)
+  + `<div class="grid-2b">
+      <div class="card">
+        <div class="card-hd"><h3>牌组列表</h3><span class="desc">点击行载入右侧向导</span></div>
+        <table class="tbl">
+          <thead><tr><th>牌组</th><th class="num">卡片</th><th>子树</th><th>未学习</th><th></th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+        <div class="card-bd" style="border-top:1px solid var(--border-2)">
+          <div class="note warn"><span>⚠</span><span>名字里的层级用 <b>::</b> 表达（如 <b>管项目::研发代表</b>）。含 <b>::</b> 的新名称会同时移动层级，造成子树重挂。</span></div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-hd"><h3>重命名向导</h3><div class="right"><span class="tag outline">${n.step} / 3</span></div></div>
+        <div class="card-bd">
+          <div class="stepper">
+            <div class="step ${n.step===1?'on':n.step>1?'done':''}"><i class="no">1</i><span class="lb">命名</span></div>
+            <i class="step-line"></i>
+            <div class="step ${n.step===2?'on':n.step>2?'done':''}"><i class="no">2</i><span class="lb">方式</span></div>
+            <i class="step-line"></i>
+            <div class="step ${n.step===3?'on':''}"><i class="no">3</i><span class="lb">确认</span></div>
+          </div>
+
+          ${n.step===1?`
+            <div class="fld">
+              <div class="lbl">当前牌组</div>
+              <input class="inp" value="${target?target.name:'未选择'}" readonly/>
+            </div>
+            <div class="fld mt12">
+              <div class="lbl">新名称</div>
+              <input class="inp" id="rnInput" value="${n.name}" placeholder="例如 全栈开发::03-开发" oninput="namingInput(this.value)"/>
+              <div class="hint">${target?`将影响 ${1+descCount(target)} 个牌组（含子树） · 共 ${fmt(target.total)} 张卡片`:'请先在左侧选择牌组'}</div>
+            </div>
+            <div class="flex mt16"><button class="btn btn-primary" style="width:100%" ${target&&n.name?'':'disabled'} onclick="namingStep(2)">下一步 · 选择方式</button></div>
+          `:''}
+
+          ${n.step===2?`
+            <div class="mode">
+              <div class="mode-card ${n.mode==='online'?'on':''}" onclick="namingMode('online')">
+                <div class="t"><span class="chk ${n.mode==='online'?'on':''}"></span><span>在线迁移（推荐 · 不中断 Anki）</span></div>
+                <div class="d">建新牌组 → 移入全部卡片 → 删除空壳。卡片进度与复习历史保留。</div>
+              </div>
+              <div class="mode-card ${n.mode==='offline'?'on':''}" onclick="namingMode('offline')">
+                <div class="t"><span class="chk ${n.mode==='offline'?'on':''}"></span><span>离线精确改名（保留选项/描述）</span></div>
+                <div class="d">关闭 Anki → 备份 → 改数据库 decks 表 → 重开校验。保留牌组 ID 与配置。</div>
+              </div>
+            </div>
+            <div class="impact">
+              <div class="lbl" style="color:var(--text-3);font-size:11.5px;margin:12px 0 4px">影响预览</div>
+              <ul>
+                ${n.mode==='online'?`
+                  <li>新建 <b>${target?1+descCount(target):1}</b> 个牌组，移动 <b>${fmt(target?target.total:0)}</b> 张</li>
+                  <li>删除 <b>${target?1+descCount(target):1}</b> 个空壳牌组</li>
+                  <li><span class="tag warn">牌组选项</span> 新牌组回退为默认配置，描述丢失</li>
+                  <li>不改动现有 Anki 会话，可随时中止</li>`:`
+                  <li>需先 <b>退出 Anki</b>（点击左上角关闭，勿强杀）</li>
+                  <li>自动备份 3 个文件，约 41.8 MB</li>
+                  <li>事务更新 <b>${target?1+descCount(target):1}</b> 行 <b>decks.name</b>，含 <b>\\x1f</b> 子树前缀</li>
+                  <li>保留牌组 ID、选项、描述与 AnkiWeb 同步关系</li>`}
+              </ul>
+            </div>
+            <div class="flex mt16">
+              <button class="btn" onclick="namingStep(1)">上一步</button>
+              <button class="btn btn-primary" style="flex:1" onclick="namingStep(3)">下一步 · 确认</button>
+            </div>
+          `:''}
+
+          ${n.step===3?`
+            <div class="kv">
+              <div class="kv-row"><span class="k">改名</span><span class="v" style="font-size:12px">${target?target.name:''} <span class="muted">→</span> <b>${n.name}</b></span></div>
+              <div class="kv-row"><span class="k">方式</span><span class="v">${n.mode==='online'?'在线迁移':'离线精确改名'}${n.mode==='offline'?' <span class="tag warn">需退出 Anki</span>':''}</span></div>
+              <div class="kv-row"><span class="k">卡片</span><span class="v">${fmt(target?target.total:0)} 张 · 进度保留</span></div>
+              <div class="kv-row"><span class="k">备份</span><span class="v">${n.mode==='online'?'自动整库备份（可选）':'强制整库备份 + 改库前校验'}</span></div>
+            </div>
+            <div class="mt12">
+              ${n.mode==='offline'?`<div class="note warn"><span>⚠</span><span>点「开始」前请确认 Anki 已退出，否则数据库被占用会导致改名失败。</span></div>`:
+                `<div class="note info"><span>ⓘ</span><span>迁移过程分批进行，可中止；中止会保留已迁移部分并提供回滚指引。</span></div>`}
+            </div>
+            <div class="mt12">
+              <div class="flex" style="justify-content:space-between;margin-bottom:5px">
+                <span class="small muted">${n.running?n.stepMsg:(n.done?'已完成 · 已通过复核':'待执行')}</span>
+                <span class="small c-mono">${n.pct}%</span>
+              </div>
+              <div class="pb"><i style="width:${n.pct}%"></i></div>
+            </div>
+            <div class="flex mt16">
+              <button class="btn" onclick="namingStep(2)" ${n.running?'disabled':''}>上一步</button>
+              ${n.done
+                ? `<button class="btn btn-primary" style="flex:1" onclick="resetNaming()">完成</button>`
+                : `<button class="btn btn-primary" style="flex:1" onclick="runRename()" ${n.running?'disabled':''}>${n.running?'执行中…':'开始执行'}</button>`}
+            </div>
+            ${n.done?`<div class="note green mt12"><span>✓</span><span>新名称已生效并通过复核：牌组数量一致、卡片总数未变、同步状态正常。</span></div>`:''}
+          `:''}
+        </div>
+      </div>
+    </div>`;
+}
+
+/* =====================================================================
+   视图：备份与日志
+   ===================================================================== */
+function viewLogs(){
+  return pageHead('备份与日志', '整库备份（含 WAL/SHM）与全部写操作留痕，支持一键还原',
+    `<button class="btn" onclick="toast('已开始整库备份…')">立即备份</button>
+     <button class="btn" onclick="toast('已打开备份目录')">打开备份目录</button>`)
+  + `<div class="card">
+      <div class="card-hd"><h3>备份</h3><span class="desc">~/AnkiBackups · 保留最近 30 份 / 或 30 天</span>
+        <div class="right"><span class="tag outline">自动备份：开</span></div></div>
+      <table class="tbl">
+        <thead><tr><th style="width:150px">时间</th><th>类型</th><th>触发场景</th><th style="width:100px">大小</th><th style="width:100px">文件</th><th style="width:150px">操作</th></tr></thead>
+        <tbody>${BACKUPS.map((b,i)=>`<tr>
+          <td class="c-mono">${b.t}</td>
+          <td><span class="tag ${b.type==='手动'?'blue':'outline'}">${b.type}</span></td>
+          <td>${b.why}</td><td class="c-mono">${b.size}</td><td>${b.files}</td>
+          <td>
+            <button class="btn btn-ghost btn-sm" onclick="toast('已校验备份完整性：可用')">校验</button>
+            <button class="btn btn-ghost btn-sm" onclick="restoreModal('${b.t}')">还原</button>
+          </td>
+        </tr>`).join('')}</tbody>
+      </table>
+    </div>`
+  + `<div class="card mt16">
+      <div class="card-hd"><h3>操作日志</h3><span class="desc">本地 SQLite · 可导出 CSV</span>
+        <div class="right"><button class="btn btn-sm" onclick="toast('已导出 operation-log.csv')">导出</button></div></div>
+      <table class="tbl">
+        <thead><tr><th style="width:150px">时间</th><th style="width:130px">动作</th><th>范围</th><th class="num" style="width:90px">数量</th><th style="width:180px">结果</th><th style="width:70px"></th></tr></thead>
+        <tbody>${LOGS.map(l=>`<tr>
+          <td class="c-mono">${l.t}</td>
+          <td><span class="tag ${l.act.includes('备份')?'blue':l.act.includes('删除')?'red':'green'}">${l.act}</span></td>
+          <td>${l.scope}</td><td class="num">${l.cnt}</td>
+          <td><span class="tag ${l.res.includes('失败 0')||l.res==='完成'||l.res.includes('成功')?'green':'red'}">${l.res}</span></td>
+          <td><button class="btn btn-ghost btn-sm" onclick="toast('已打开该次操作的详情与回滚指引')">详情</button></td>
+        </tr>`).join('')}</tbody>
+      </table>
+    </div>`;
+}
+
+/* =====================================================================
+   交互
+   ===================================================================== */
+function go(v){
+  S.view = v; render();
+  document.getElementById('main').scrollTop = 0;
+  window.scrollTo(0,0);
+}
+function toast(msg, err){
+  const el = document.createElement('div');
+  el.className = 'toast' + (err?' err':'');
+  el.innerHTML = `<span class="ic">${err?'!':'✓'}</span><span>${msg}</span>`;
+  $('toasts').appendChild(el);
+  setTimeout(()=>{ el.style.opacity='0'; el.style.transition='opacity .2s'; setTimeout(()=>el.remove(),220); }, 2600);
+}
+function togglePick(id){
+  S.picked.has(id)?S.picked.delete(id):S.picked.add(id);
+  render();
+}
+function pickFromTree(id){
+  S.picked = new Set([id]);
+  go('status');
+  toast('已选中牌组，可在左侧继续勾选其他牌组');
+}
+function setScope(m){ S.scopeMode=m; render(); }
+function setQuery(q){ S.scopeMode='search'; render(); setTimeout(()=>{ const i=$('qInput'); if(i){ i.value=q; } },0); }
+function setOp(k){ S.op=k; render(); }
+function toggleDel(id){
+  S.del.has(id)?S.del.delete(id):S.del.add(id);
+  render();
+}
+function jumpRename(id, name){
+  S.naming = { deck:id, name:name+'（改名）', mode:'online', step:1, running:false, done:false, pct:0, stepMsg:'' };
+  go('rename');
+}
+function selRename(id){
+  const d = DECKS.find(x=>x.id===id);
+  S.naming = { deck:id, name:d.name, mode:'online', step:1, running:false, done:false, pct:0, stepMsg:'' };
+  render();
+}
+function namingInput(v){ S.naming.name = v; /* 不整体重渲染，保持输入焦点 */ const btn = document.querySelector('.card-bd .btn-primary'); if(btn) btn.disabled = !(S.naming.deck && v); }
+function namingMode(m){ S.naming.mode = m; render(); }
+function namingStep(n){
+  if(n===3 && !S.naming.name){ toast('请先填写新名称', true); return; }
+  S.naming.step = n; S.naming.done = false; S.naming.pct = 0; render();
+}
+function resetNaming(){
+  S.naming = { deck:null, name:'', mode:'online', step:1, running:false, done:false, pct:0, stepMsg:'' };
+  render();
+}
+function runRename(){
+  const n = S.naming; n.running = true; n.pct = 0; n.stepMsg = '正在准备…';
+  render();
+  const steps = n.mode==='online'
+    ? [ '校验牌组与卡片数…', '创建新牌组（3 个）…', '分批移动 8,127 张卡片…', '删除 3 个空壳牌组…', '复核牌组数与卡片总数…' ]
+    : [ '检查 Anki 是否已退出…', '备份 collection.anki2 / -wal / -shm…', '事务更新 decks.name（4 行）…', '重启 Anki 并校验…', '复核同步状态…' ];
+  let i = 0;
+  const timer = setInterval(()=>{
+    if(!S.naming) { clearInterval(timer); return; }
+    i++;
+    const pct = Math.min(100, Math.round(i / steps.length * 100));
+    S.naming.pct = pct;
+    S.naming.stepMsg = steps[Math.min(i-1, steps.length-1)];
+    if(i >= steps.length){
+      clearInterval(timer);
+      S.naming.running = false; S.naming.done = true; S.naming.pct = 100; S.naming.stepMsg='已完成 · 已通过复核';
+      LOGS.unshift({ t:'2026-12-07 18:32', act:'牌组重命名（'+(S.naming.mode==='online'?'在线迁移':'离线')+'）', scope:'→ '+S.naming.name, cnt:'1 个牌组', res:'成功 · 已校验' });
+      render();
+      toast('重命名完成，已通过复核');
+      return;
+    }
+    render();
+  }, 620);
+}
+
+/* ---- 弹窗 ---- */
+function closeModal(){ $('modalRoot').innerHTML = ''; }
+function openModal(html){ $('modalRoot').innerHTML = `<div class="overlay" onclick="if(event.target===this)closeModal()">${html}</div>`; }
+
+function previewModal(){
+  const n = pickedNew();
+  const opName = {easy:'简单 Easy (ease=4)',good:'良好 Good (ease=3)',hard:'尚可 Hard (ease=2)',again:'困难 Again (ease=1)',forget:'重置为新卡',relearn:'重回学习中'}[S.op];
+  const decks = DECKS.filter(d=>S.picked.has(d.id)).map(d=>d.name).join('、') || '未选择';
+  openModal(`<div class="modal">
+    <div class="modal-hd"><h3>确认执行</h3><button class="x" onclick="closeModal()">×</button></div>
+    <div class="modal-bd">
+      <div class="sum-row"><span>范围</span><b>${decks}</b></div>
+      <div class="sum-row"><span>操作</span><b>${opName}</b></div>
+      <div class="sum-row"><span>命中卡片</span><b>${fmt(n)} 张（queue=0）</b></div>
+      <div class="sum-row"><span>分批</span><b>${S.batch} 张/批 · ${Math.ceil(n/Math.max(1,S.batch))} 批</b></div>
+      <div class="sum-row"><span>备份</span><b>执行前自动整库备份</b></div>
+      <div class="note warn mt12"><span>⚠</span><span>评分会计入 revlog 与「今日已学」；若选的是全清（Easy），新卡会在 3~5 天后到期。</span></div>
+    </div>
+    <div class="modal-ft"><button class="btn" onclick="closeModal()">取消</button>
+      <button class="btn btn-primary" onclick="startRun()">开始执行</button></div>
+  </div>`);
+}
+function startRunFromModal(){
+  if(!pickedNew()){ toast('请先选择范围', true); return; }
+  previewModal();
+}
+function startRun(){
+  closeModal();
+  const total = pickedNew();
+  if(!total){ toast('没有可处理的卡片', true); return; }
+  const label = {easy:'标记简单 Easy',good:'标记良好 Good',hard:'标记尚可 Hard',again:'标记困难 Again',forget:'重置为新卡',relearn:'重回学习中'}[S.op];
+  S.run = { done:0, total, ok:0, fail:0, sec:0, label, timer:setInterval(tickRun, 420) };
+  render();
+}
+function tickRun(){
+  const r = S.run; if(!r){ return; }
+  const step = Math.min(S.batch, Math.round(r.total/18) || S.batch);
+  r.done = Math.min(r.total, r.done + step);
+  r.sec = (r.sec||0) + 1;
+  const add = Math.round(step * 0.98);
+  r.ok = Math.min(r.total, r.ok + add);
+  r.fail = Math.max(0, r.done - r.ok);
+  if(r.done >= r.total){
+    clearInterval(r.timer); r.timer = null;
+    S.run = Object.assign(r, { done: r.total, ok: r.total, fail: 0, sec: r.sec });
+    LOGS.unshift({ t:'2026-12-07 18:29', act:'批量'+ (r.label.includes('重置')?'重置':'标记') + (r.label.includes('简单')?'简单':''), scope:'示例范围', cnt:fmt(r.total), res:`成功 ${fmt(r.total)} / 失败 0` });
+    render();
+    toast(`完成：${fmt(r.total)} 张 · 失败 0`);
+    return;
+  }
+  render();
+}
+function abortRun(){
+  if(!S.run) return;
+  clearInterval(S.run.timer);
+  const done = S.run.done;
+  S.run = null; render();
+  toast(`已中止，已完成 ${fmt(done)} 张（已写入 revlog，可用重置回退）`, true);
+}
+
+function moveModal(){
+  const src = DECKS.find(d=>d.id===S.moveSel) || DECKS[0];
+  const t = S.moveType || 'new';
+  const moveN = typeCount(src, t);
+  const rest = src.total - moveN;
+  openModal(`<div class="modal">
+    <div class="modal-hd"><h3>确认移动卡片</h3><button class="x" onclick="closeModal()">×</button></div>
+    <div class="modal-bd">
+      <div class="sum-row"><span>来源</span><b>${src.name}（含子树）</b></div>
+      <div class="sum-row"><span>目标</span><b>管项目::研发代表</b></div>
+      <div class="sum-row"><span>卡片类型</span><b>${typeLabel(t)} · ${typeQuery(t)}</b></div>
+      <div class="sum-row"><span>移动数量</span><b>${fmt(moveN)} 张</b></div>
+      <div class="sum-row"><span>留在原牌组</span><b>${fmt(rest)} 张（其他类型）</b></div>
+      <div class="sum-row"><span>执行前备份</span><b>自动整库备份</b></div>
+      <div class="note info mt12"><span>ⓘ</span><span>只移动 <b>${typeLabel(t)}</b>，其余类型仍留在原牌组；进度与复习历史随卡迁移。</span></div>
+    </div>
+    <div class="modal-ft"><button class="btn" onclick="closeModal()">取消</button>
+      <button class="btn btn-primary" ${moveN?'':'disabled'} onclick="closeModal();toast('已移动 ${fmt(moveN)} 张${typeLabel(t)}到 管项目::研发代表')">开始移动</button></div>
+  </div>`);
+}
+function deleteModal(){
+  const picked = [...S.del];
+  const names = DECKS.filter(d=>S.del.has(d.id)).map(d=>d.name);
+  let cards = 0; DECKS.forEach(d=>{ if(S.del.has(d.id)) cards += d.total; });
+  openModal(`<div class="modal">
+    <div class="modal-hd"><h3 style="color:var(--danger)">删除牌组（不可撤销）</h3><button class="x" onclick="closeModal()">×</button></div>
+    <div class="modal-bd">
+      <div class="note danger" style="margin-bottom:14px"><span>⚠</span><span>将删除 <b>${names.length}</b> 个牌组及 <b>${fmt(cards)}</b> 张卡片，包括复习历史与 revlog。</span></div>
+      <div class="kv">
+        ${names.map(n=>`<div class="kv-row"><span class="k">牌组</span><span class="v">${n}</span></div>`).join('')}
+      </div>
+      <div class="fld mt12">
+        <div class="lbl">输入 <b style="color:var(--danger)">DELETE</b> 以确认</div>
+        <input class="inp" id="delConfirm" placeholder="DELETE" oninput="checkDelConfirm(this.value)"/>
+      </div>
+    </div>
+    <div class="modal-ft"><button class="btn" onclick="closeModal()">取消</button>
+      <button class="btn btn-danger-solid" id="delBtn" disabled onclick="doDelete(${JSON.stringify(names).replace(/"/g,'&quot;')},${cards})">确认删除</button></div>
+  </div>`);
+}
+function checkDelConfirm(v){
+  const b = $('delBtn'); if(b) b.disabled = v.trim().toUpperCase() !== 'DELETE';
+}
+function doDelete(names, cards){
+  closeModal();
+  S.del = new Set();
+  LOGS.unshift({ t:'2026-12-07 18:35', act:'删除牌组', scope:names.join('、'), cnt:fmt(cards)+' 张卡', res:'成功 · 已备份' });
+  render();
+  toast(`已删除 ${names.length} 个牌组（${fmt(cards)} 张卡片），备份已写入`);
+}
+function restoreModal(t){
+  openModal(`<div class="modal">
+    <div class="modal-hd"><h3>还原备份</h3><button class="x" onclick="closeModal()">×</button></div>
+    <div class="modal-bd">
+      <div class="sum-row"><span>备份时间</span><b>${t}</b></div>
+      <div class="sum-row"><span>包含文件</span><b>collection.anki2 / -wal / -shm</b></div>
+      <div class="note warn mt12"><span>⚠</span><span>还原会覆盖当前库，需要先退出 Anki。还原前系统会自动为当前库再备份一份。</span></div>
+    </div>
+    <div class="modal-ft"><button class="btn" onclick="closeModal()">取消</button>
+      <button class="btn btn-danger-solid" onclick="closeModal();toast('已退出 Anki、备份当前库，等待执行还原')">退出 Anki 并还原</button></div>
+  </div>`);
+}
+
+/* =====================================================================
+   渲染
+   ===================================================================== */
+const VIEWS = { overview:viewOverview, status:viewStatus, move:viewMove, delete:viewDelete, rename:viewRename, logs:viewLogs };
+function render(){
+  renderNav(); renderTree();
+  $('main').innerHTML = VIEWS[S.view]();
+}
+render();
+
+/* 演示：连接状态轻微抖动提示（仅首屏一次） */
+setTimeout(()=>{ if(S.view==='overview') toast('AnkiConnect 自检通过 · 2 个牌组有未同步变更'); }, 800);
+</script>
+</body>
+</html>
