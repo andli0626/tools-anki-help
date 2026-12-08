@@ -55,6 +55,8 @@ const renameBusy = ref(false)
 // —— 版本更新 ——
 const appVersion = ref('—')
 const autoUpdate = ref(localStorage.getItem('ankihub:auto-update') !== '0')
+const updateProxy = ref(localStorage.getItem('ankihub:update-proxy') || '')
+const proxyDraft = ref(updateProxy.value)
 const upd = ref({
   checking: false, downloading: false, available: false, installed: false,
   version: '', notes: '', date: '', total: 0, progress: 0, lastCheck: null, error: '',
@@ -594,10 +596,24 @@ function toggleAutoUpdate(v) {
   message.success(v ? '已开启：启动时自动检查并下载更新' : '已关闭：启动时不再自动检查更新')
 }
 
+function saveUpdateProxy() {
+  const v = proxyDraft.value.trim()
+  if (v && !/^(http|https)://i.test(v)) {
+    message.warning('代理地址需以 http:// 或 https:// 开头，例如 http://127.0.0.1:7890')
+    return
+  }
+  updateProxy.value = v
+  localStorage.setItem('ankihub:update-proxy', v)
+  message.success(v ? `已保存更新代理：${v}` : '已清空更新代理，将使用系统网络')
+}
+
 function updErrText(e) {
   const s = String(e || '')
   if (/valid release JSON|Could not fetch|404/i.test(s)) {
     return '未获取到可用的更新清单（latest.json）：GitHub 尚未发布该版本，或当前网络无法访问 GitHub。'
+  }
+  if (/timed out|timeout|超时/i.test(s)) {
+    return '连接超时：当前网络无法访问 GitHub 更新服务（国内网络常见），可在下方配置 HTTP 代理后重试。'
   }
   if (/signature|verif/i.test(s)) return '更新包签名校验失败，已拒绝安装。'
   return s
@@ -616,7 +632,9 @@ async function checkAppUpdate(opts = {}) {
   upd.value.checking = true
   upd.value.error = ''
   try {
-    const u = await checkForUpdate()
+    const opts = { timeout: 25000 }
+    if (updateProxy.value.trim()) opts.proxy = updateProxy.value.trim()
+    const u = await checkForUpdate(opts)
     upd.value.lastCheck = new Date()
     if (u) {
       updateHandle = u
@@ -653,7 +671,7 @@ async function downloadAppUpdate() {
       if (ev.event === 'Started') upd.value.total = d.contentLength || 0
       else if (ev.event === 'Progress') upd.value.progress += d.chunkLength || 0
       else if (ev.event === 'Finished') upd.value.progress = upd.value.total
-    })
+    }, { timeout: 300000 })
     upd.value.installed = true
     message.success(`v${upd.value.version} 已下载并安装，重启后生效`)
   } catch (e) {
@@ -1393,6 +1411,16 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
                 <div class="s">随时点击右上角「检查更新」，或前往 GitHub Releases 手动下载对应的 dmg / exe 安装包。</div>
               </div>
               <span class="tag outline">v{{ appVersion }}</span>
+            </div>
+
+            <div class="set-row" style="display:block">
+              <div class="t">更新代理（可选）</div>
+              <div class="s">国内网络直连 GitHub Release 资源常超时，可填本机 HTTP 代理；留空则使用系统网络。</div>
+              <div style="display:flex;gap:8px;margin-top:8px">
+                <input class="input" v-model="proxyDraft" placeholder="http://127.0.0.1:7890" @keyup.enter="saveUpdateProxy" />
+                <button class="btn" style="flex:none" @click="saveUpdateProxy">保存</button>
+              </div>
+              <div class="muted" style="font-size:10.5px;margin-top:6px">当前：{{ updateProxy || '未设置（直连）' }}</div>
             </div>
 
             <div class="kv" style="margin-top:14px">

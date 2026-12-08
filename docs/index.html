@@ -722,6 +722,11 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
         <h4>备份与日志</h4>
         <p>每次写操作前自动备份 collection 与 WAL；操作记录追加到 operations.jsonl，时间、动作、结果都可追溯。</p>
       </div>
+      <div class="fcard reveal">
+        <div class="ficon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3v11M8 10l4 4 4-4"/><path d="M4 17v2h16v-2"/></svg></div>
+        <h4>应用内更新</h4>
+        <p>启动 2.5 秒后自动检查 GitHub 最新版本并在后台下载，minisign 签名校验通过后重启生效；设置页可手动检查、填写更新代理并查看下载进度。</p>
+      </div>
     </div>
   </section>
 </div>

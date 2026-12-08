@@ -1,6 +1,6 @@
 # AnkiHub（Tauri 2 + Rust + Vue 3）
 
-当前版本：**1.1.0**（新增应用内自动更新与设置页手动更新）。
+当前版本：**1.1.1**（应用内自动更新 + 检查/下载超时 + 更新代理设置）。
 
 本地桌面工具，通过 AnkiConnect 批量处理 Anki 牌组，读取真实集合统计。
 
@@ -49,6 +49,7 @@ Windows 构建需 WebView2 运行时（Win10/11 一般已内置）。
 - 更新源：GitHub Release 资产 `latest.json`（`plugins.updater.endpoints`）。
 - 签名：`npm run tauri build` 需要 `TAURI_SIGNING_PRIVATE_KEY` 与 `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`；私钥保存在 `src-tauri/.keys/ankihub.key`（已 gitignore），公钥写在 `tauri.conf.json`。
 - 发布：推 `v*` 标签后，工作流构建各平台更新包（`.app.tar.gz` / `.exe` + `.sig`），并生成 `latest.json` 一并发布。
+- 网络：检查 25 秒超时、下载 5 分钟超时；国内直连 `release-assets.githubusercontent.com` 不通时，在设置页填写本机 HTTP 代理（如 `http://127.0.0.1:7890`）。
 - 详见 `docs/更新说明-1.1.0.md`。
 
 ## 回归测试
