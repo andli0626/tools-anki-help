@@ -594,6 +594,15 @@ function toggleAutoUpdate(v) {
   message.success(v ? '已开启：启动时自动检查并下载更新' : '已关闭：启动时不再自动检查更新')
 }
 
+function updErrText(e) {
+  const s = String(e || '')
+  if (/valid release JSON|Could not fetch|404/i.test(s)) {
+    return '未获取到可用的更新清单（latest.json）：GitHub 尚未发布该版本，或当前网络无法访问 GitHub。'
+  }
+  if (/signature|verif/i.test(s)) return '更新包签名校验失败，已拒绝安装。'
+  return s
+}
+
 function updAvailableLabel() {
   if (upd.value.checking) return '检查中…'
   if (upd.value.error) return '检查失败'
@@ -626,7 +635,7 @@ async function checkAppUpdate(opts = {}) {
     }
   } catch (e) {
     upd.value.error = String(e)
-    if (!auto) message.error('检查更新失败：' + String(e))
+    if (!auto) message.error(updErrText(e))
   } finally {
     upd.value.checking = false
   }
@@ -649,7 +658,7 @@ async function downloadAppUpdate() {
     message.success(`v${upd.value.version} 已下载并安装，重启后生效`)
   } catch (e) {
     upd.value.error = String(e)
-    message.error('更新下载失败：' + String(e))
+    message.error('更新下载失败：' + updErrText(e))
   } finally {
     upd.value.downloading = false
   }
@@ -1360,7 +1369,7 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
               <span>ⓘ</span><span>当前已是最新版本 v{{ appVersion }}，无需更新。</span>
             </div>
             <div v-if="upd.error" class="note danger" style="margin-top:12px;word-break:break-all">
-              <span>!</span><span>{{ upd.error }}</span>
+              <span>!</span><span>{{ updErrText(upd.error) }}</span>
             </div>
             <div class="note info" style="margin-top:12px">
               <span>ⓘ</span><span>下载完成后点击「立即重启」完成安装；macOS 会原地替换应用，Windows 会静默运行安装程序。</span>
