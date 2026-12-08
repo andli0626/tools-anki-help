@@ -16,6 +16,8 @@ fn main() {
             anki::rename_online,
             anki::rename_offline,
             anki::make_backup,
+            anki::backups,
+            anki::open_backup_dir,
             anki::logs,
         ])
         .run(tauri::generate_context!())

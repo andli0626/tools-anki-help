@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
@@ -63,13 +63,16 @@ fn write_log(action: &str, scope: &str, count: i64, result: &str) {
     }
 }
 
+fn backup_root() -> PathBuf {
+    dirs::home_dir()
+        .unwrap_or_default()
+        .join("AnkiBackups/AnkiDeckManager")
+}
+
 fn backup_dir() -> Result<PathBuf, String> {
     let src = collection::collection_path()?;
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-    let dir = dirs::home_dir()
-        .unwrap_or_default()
-        .join("AnkiBackups/AnkiDeckManager")
-        .join(stamp.to_string());
+    let dir = backup_root().join(stamp.to_string());
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     for suffix in ["", "-wal", "-shm"] {
         let from = PathBuf::from(format!("{}{}", src.display(), suffix));
@@ -652,9 +655,89 @@ pub async fn rename_offline(
     Ok("改名完成，请重新打开 Anki 校验".into())
 }
 
+#[derive(Serialize, Clone)]
+pub struct BackupInfo {
+    pub name: String,
+    pub path: String,
+    pub created: String,
+    pub size: u64,
+    pub files: u32,
+    pub has_wal: bool,
+}
+
+/// 列出本地整库备份；只读目录元数据，不会覆盖或修改任何备份。
+#[tauri::command]
+pub async fn backups() -> Result<Vec<BackupInfo>, String> {
+    let root = backup_root();
+    if !root.exists() {
+        return Ok(Vec::new());
+    }
+    let entries = fs::read_dir(&root).map_err(|e| format!("读取备份目录失败：{e}"))?;
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let mut size = 0u64;
+        let mut files = 0u32;
+        let mut has_wal = false;
+        if let Ok(children) = fs::read_dir(&path) {
+            for child in children.flatten() {
+                if let Ok(md) = child.metadata() {
+                    if md.is_file() {
+                        size += md.len();
+                        files += 1;
+                        if child.file_name().to_string_lossy().ends_with("-wal") {
+                            has_wal = true;
+                        }
+                    }
+                }
+            }
+        }
+        if files == 0 {
+            continue;
+        }
+        let created = fs::metadata(&path)
+            .and_then(|m| m.modified())
+            .map(|t| chrono::DateTime::<chrono::Local>::from(t).format("%Y-%m-%d %H:%M:%S").to_string())
+            .unwrap_or_default();
+        out.push(BackupInfo {
+            name: entry.file_name().to_string_lossy().to_string(),
+            path: path.display().to_string(),
+            created,
+            size,
+            files,
+            has_wal,
+        });
+    }
+    out.sort_by(|a, b| b.name.cmp(&a.name));
+    Ok(out)
+}
+
+/// 在系统文件管理器中打开某个备份目录；路径必须位于备份根目录内。
+#[tauri::command]
+pub fn open_backup_dir(path: String) -> Result<(), String> {
+    let root = backup_root();
+    let root = root.canonicalize().map_err(|e| format!("备份目录不可用：{e}"))?;
+    let target = Path::new(&path).canonicalize().map_err(|e| format!("备份目录不存在：{e}"))?;
+    if !target.starts_with(&root) || !target.is_dir() {
+        return Err("只能打开 AnkiHub 备份目录内的文件夹".into());
+    }
+    #[cfg(target_os = "macos")]
+    let mut cmd = std::process::Command::new("open");
+    #[cfg(target_os = "windows")]
+    let mut cmd = std::process::Command::new("explorer");
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = std::process::Command::new("xdg-open");
+    cmd.arg(target).spawn().map_err(|e| format!("打开备份目录失败：{e}"))?;
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn make_backup() -> Result<String, String> {
     let dir = backup_dir()?;
+    write_log("手动备份", "整库", 1, &format!("备份 {}", dir.display()));
     Ok(dir.display().to_string())
 }
 

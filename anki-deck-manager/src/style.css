@@ -175,6 +175,9 @@ body{
 .pbar i{display:block;height:100%;background:linear-gradient(90deg,#0a84ff,#5ac8fa);border-radius:99px;transition:width .3s var(--spring)}
 
 .log-table{font-size:11.5px}
+.backup-table{font-size:11.5px}
+.backup-table td{padding:9px 10px}
+.btn.mini{height:25px;padding:0 9px;font-size:10.5px;border-radius:7px}
 .empty{padding:30px;text-align:center;color:var(--text-3);font-size:12px}
 .toast-line{font-size:11.5px;color:var(--text-3)}
 

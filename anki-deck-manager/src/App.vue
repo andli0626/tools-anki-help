@@ -12,6 +12,7 @@ const health = ref({ connected: false, api: 0, collection: '', deckCount: 0 })
 const loading = ref(false)
 const run = ref(null)
 const logs = ref([])
+const backups = ref([])
 const syncing = ref(false)
 const lastSync = ref(null)
 
@@ -52,6 +53,13 @@ const NAV = [
   { k: 'logs', n: '备份与日志', i: '⤓' },
 ]
 const fmt = n => Number(n || 0).toLocaleString('en-US')
+const fmtBytes = n => {
+  const v = Number(n || 0)
+  if (v >= 1024 * 1024 * 1024) return (v / 1024 / 1024 / 1024).toFixed(2) + ' GB'
+  if (v >= 1024 * 1024) return (v / 1024 / 1024).toFixed(1) + ' MB'
+  if (v >= 1024) return (v / 1024).toFixed(0) + ' KB'
+  return v + ' B'
+}
 
 function flatten(nodes) {
   const out = []
@@ -318,6 +326,15 @@ async function loadLogs() {
   try { logs.value = await invoke('logs', { limit: 100 }) } catch (e) { logs.value = [] }
 }
 
+async function loadBackups() {
+  try { backups.value = await invoke('backups') } catch (e) { backups.value = [] }
+}
+
+async function openBackup(path) {
+  try { await invoke('open_backup_dir', { path }) }
+  catch (e) { message.error(String(e)) }
+}
+
 function toggleOpen(id) {
   const s = new Set(open.value)
   s.has(id) ? s.delete(id) : s.add(id)
@@ -338,7 +355,7 @@ function toggleDel(full) {
 }
 function go(k) {
   view.value = k
-  if (k === 'logs') loadLogs()
+  if (k === 'logs') { loadLogs(); loadBackups() }
 }
 
 function confirm(title, content, danger = false) {
@@ -474,6 +491,7 @@ async function doBackup() {
   try {
     const p = await invoke('make_backup')
     message.success('已备份到 ' + p)
+    await Promise.all([loadBackups(), loadLogs()])
   } catch (e) { message.error(String(e)) }
 }
 
@@ -488,7 +506,7 @@ onMounted(async () => {
   unlisten.push(await listen('op-progress', e => { if (run.value) Object.assign(run.value, e.payload) }))
   unlisten.push(await listen('deck-refresh', () => refreshDecks()))
   window.addEventListener('keydown', onKeydown)
-  await Promise.all([refreshDecks(), refreshHealth(), loadLogs()])
+  await Promise.all([refreshDecks(), refreshHealth(), loadLogs(), loadBackups()])
 })
 onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keydown', onKeydown) })
 </script>
@@ -499,7 +517,7 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
     <div class="t">AnkiHub</div>
     <div class="meta">
       <span class="pill"><span class="dot" :class="{ off: !health.connected }"></span>{{ health.connected ? `AnkiConnect v${health.api}` : '未连接' }}</span>
-      <span>v0.2.1</span>
+      <span>v0.2.2</span>
     </div>
   </div>
 
@@ -960,6 +978,29 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
         <div class="page-hd">
           <div><h1>备份与日志</h1><div class="desc">本地操作日志与整库备份，可回查每次批量动作</div></div>
           <div class="right"><button class="btn" @click="loadLogs">刷新</button><button class="btn primary" @click="doBackup">立即备份</button></div>
+        </div>
+
+        <div class="glass card" style="margin-bottom:14px">
+          <div class="card-head">
+            <h3>整库备份</h3>
+            <span class="desc">~/AnkiBackups/AnkiDeckManager · 共 {{ backups.length }} 个</span>
+            <div class="right"><span class="tag outline">只读查看</span></div>
+          </div>
+          <table class="table backup-table">
+            <thead><tr><th>备份时间</th><th>目录</th><th class="num">大小</th><th class="num">文件</th><th>内容</th><th></th></tr></thead>
+            <tbody>
+              <tr v-for="(b, i) in backups" :key="b.path">
+                <td class="muted">{{ b.created }}</td>
+                <td><span class="name">{{ b.name }}</span><span v-if="i === 0" class="tag blue" style="margin-left:8px">最新</span></td>
+                <td class="num">{{ fmtBytes(b.size) }}</td>
+                <td class="num">{{ b.files }}</td>
+                <td><span class="tag green">collection.anki2</span><span v-if="b.has_wal" class="tag outline" style="margin-left:6px">+ WAL</span></td>
+                <td><button class="btn mini" @click="openBackup(b.path)">打开目录</button></td>
+              </tr>
+              <tr v-if="!backups.length"><td colspan="6" class="empty">暂无备份，点右上角「立即备份」生成第一份</td></tr>
+            </tbody>
+          </table>
+          <div class="note info" style="margin-top:12px"><span>ⓘ</span><span>备份包含 collection.anki2 与 -wal / -shm；这里只查看与打开目录，不会覆盖当前集合。</span></div>
         </div>
 
         <div class="glass card">
