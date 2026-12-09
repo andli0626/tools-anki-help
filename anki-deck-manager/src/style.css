@@ -128,6 +128,8 @@ body{
 .filter-row{display:flex;align-items:center;gap:8px;margin:2px 0 8px}
 .filter-row .filter{height:28px;flex:1;font-size:12px;background:rgba(255,255,255,.62)}
 .filter-count{flex:none;font-size:10.5px;color:var(--text-3);font-variant-numeric:tabular-nums}
+.sel-bar{display:flex;align-items:center;gap:6px;margin:2px 0 8px}
+.sel-bar .sel-hint{margin-left:auto;font-size:10.5px;color:var(--text-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .scope-empty{padding:18px 12px;text-align:center;font-size:11.5px;color:var(--text-3)}
 .combo{position:relative}
 .combo .input{height:34px;padding-right:30px;background:rgba(255,255,255,.82)}

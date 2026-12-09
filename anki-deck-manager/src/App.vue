@@ -421,12 +421,51 @@ function toggleSelect(full) {
   s.has(full) ? s.delete(full) : s.add(full)
   selected.value = s
 }
+// 选择范围常见操作：全选 / 反选 / 全不选
+function setRootsSelection(mode) {
+  if (mode === 'all') {
+    selected.value = new Set(decks.value.map(d => d.full))
+  } else if (mode === 'none') {
+    selected.value = new Set()
+  } else {
+    selected.value = new Set(decks.value.filter(d => !selected.value.has(d.full)).map(d => d.full))
+  }
+}
+// 去掉被祖先覆盖的子项，避免同一张卡被重复计入
+function dedupeSelection(set) {
+  for (const f of [...set]) {
+    const parts = f.split('::')
+    let prefix = ''
+    for (let i = 0; i < parts.length - 1; i++) {
+      prefix = prefix ? `${prefix}::${parts[i]}` : parts[i]
+      if (set.has(prefix)) { set.delete(f); break }
+    }
+  }
+  return set
+}
+// 卡片移动的来源支持全选/反选/全不选，仅作用于当前筛选结果
+function setMoveSelection(mode) {
+  if (mode === 'all') {
+    moveSel.value = dedupeSelection(new Set(moveRows.value.map(d => d.full)))
+  } else if (mode === 'none') {
+    moveSel.value = new Set()
+  } else {
+    const s = new Set(moveSel.value)
+    for (const d of moveRows.value) s.has(d.full) ? s.delete(d.full) : s.add(d.full)
+    moveSel.value = dedupeSelection(s)
+  }
+}
 function rootOf(full) { return full.split('::')[0] }
 function pick(full) { selected.value = new Set([rootOf(full)]); view.value = 'status' }
 function toggleDel(full) {
   const s = new Set(delSel.value)
   s.has(full) ? s.delete(full) : s.add(full)
   delSel.value = s
+}
+function setDelSelection(mode) {
+  if (mode === 'all') delSel.value = new Set(decks.value.map(d => d.full))
+  else if (mode === 'none') delSel.value = new Set()
+  else delSel.value = new Set(decks.value.filter(d => !delSel.value.has(d.full)).map(d => d.full))
 }
 function go(k) {
   view.value = k
@@ -966,6 +1005,12 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
             <div class="glass card" style="margin-bottom:14px">
               <div class="card-head"><h3>1 · 选择范围</h3><span class="desc">勾选根牌组即包含其全部子牌组</span>
                 <div class="right"><span class="tag outline">已选 {{ selectedRoots.length }}</span></div></div>
+              <div class="sel-bar">
+                <button class="btn small" :disabled="!decks.length" @click="setRootsSelection('all')">全选 {{ decks.length }}</button>
+                <button class="btn small" :disabled="!selectedRoots.length" @click="setRootsSelection('invert')">反选</button>
+                <button class="btn small" :disabled="!selectedRoots.length" @click="setRootsSelection('none')">全不选</button>
+                <span class="sel-hint">共 {{ decks.length }} 个根牌组 · 勾选即含全部子牌组</span>
+              </div>
               <div class="scope-list">
                 <div v-for="d in decks" :key="d.id" class="scope-row" :class="{ on: selected.has(d.full) }" @click="toggleSelect(d.full)">
                   <span class="chk" :class="{ on: selected.has(d.full) }"></span>
@@ -1045,6 +1090,12 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
               <div class="filter-row">
                 <input class="input filter" v-model="moveQuery" placeholder="筛选牌组，支持完整路径，如 AI解读::04…" />
                 <span class="filter-count">{{ moveRows.length }} / {{ deckCount }}</span>
+              </div>
+              <div class="sel-bar">
+                <button class="btn small" :disabled="!moveRows.length" @click="setMoveSelection('all')">全选 {{ moveRows.length }}</button>
+                <button class="btn small" :disabled="!moveSelList.length" @click="setMoveSelection('invert')">反选</button>
+                <button class="btn small" :disabled="!moveSelList.length" @click="setMoveSelection('none')">全不选</button>
+                <span class="sel-hint">{{ moveQuery.trim() ? '仅作用于当前筛选结果' : `共 ${moveAllRows.length} 个来源 · 勾选即含全部子牌组` }}</span>
               </div>
               <div class="scope-list" style="max-height:300px">
                 <div v-for="d in moveRows" :key="d.id" class="scope-row" :class="{ on: moveSel.has(d.full) }"
@@ -1234,9 +1285,11 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
               </tr>
             </tbody>
           </table>
-          <div style="display:flex;align-items:center;gap:10px;margin-top:12px">
+          <div style="display:flex;align-items:center;gap:8px;margin-top:12px">
             <span class="muted" style="font-size:11.5px">已选 <b>{{ delSel.size }}</b> 个牌组 · 连带 <b>{{ fmt(delCards) }}</b> 张卡片</span>
-            <button class="btn small" style="margin-left:auto" @click="delSel = new Set()">清空选择</button>
+            <button class="btn small" style="margin-left:auto" :disabled="!decks.length" @click="setDelSelection('all')">全选 {{ decks.length }}</button>
+            <button class="btn small" :disabled="!delSel.size" @click="setDelSelection('invert')">反选</button>
+            <button class="btn small" :disabled="!delSel.size" @click="setDelSelection('none')">全不选</button>
             <button class="btn danger" :disabled="!delSel.size" @click="doDelete">删除所选牌组</button>
           </div>
         </div>
