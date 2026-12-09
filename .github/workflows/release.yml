@@ -121,7 +121,7 @@ jobs:
           targz = glob.glob('dist/**/*.app.tar.gz', recursive=True)[0]
           exe = glob.glob('dist/**/*-setup.exe', recursive=True)[0]
 
-          notes_file = pathlib.Path(f'anki-deck-manager/docs/更新说明-{version}.md')
+          notes_file = pathlib.Path(f'anki-deck-manager/docs/06-发布/更新说明-{version}.md')
           notes = notes_file.read_text().strip() if notes_file.exists() else f'AnkiHub v{version}'
           notes = notes[:4000]
 

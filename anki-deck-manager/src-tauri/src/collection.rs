@@ -24,6 +24,7 @@ pub enum Filter {
     Learn,
     Due,
     DueToday,
+    NewAndDueToday,
     All,
 }
 
@@ -69,24 +70,77 @@ impl Drop for Snapshot {
 
 pub fn snapshot() -> Result<Snapshot, String> {
     let src = collection_path()?;
+    let mut last_err = String::new();
+    // Anki 在运行时会不断写库并周期性做 WAL checkpoint（把 -wal 合并进主库后把主库截断重写、
+    // 再删掉 -wal/-shm）。这一瞬间复制出来的文件可能是 0 字节主库或缺文件，
+    // 直接打开就会报「no such table: decks」「No such file or directory」。
+    // 复制是不可重入的，只能保证「这一次复制的文件彼此自洽」：失败就短暂退避后重来。
+    for attempt in 0..6 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(120 * attempt));
+        }
+        match try_snapshot(&src) {
+            Ok(snap) => return Ok(snap),
+            Err(e) => last_err = e,
+        }
+    }
+    Err(format!("复制集合失败（已重试 6 次）：{last_err}"))
+}
+
+fn try_snapshot(src: &std::path::Path) -> Result<Snapshot, String> {
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis();
     let tmp = std::env::temp_dir().join(format!("anki-snap-{}", stamp));
     fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
-    for suffix in ["", "-wal", "-shm"] {
-        let from = PathBuf::from(format!("{}{}", src.display(), suffix));
-        if from.exists() {
-            let to = tmp.join(format!("collection.anki2{}", suffix));
-            fs::copy(&from, &to).map_err(|e| format!("复制集合失败：{e}"))?;
+    let fail = |tmp: &std::path::Path, msg: String| {
+        let _ = fs::remove_dir_all(tmp);
+        msg
+    };
+
+    let main_from = src.to_path_buf();
+    let main_to = tmp.join("collection.anki2");
+    let before = fs::metadata(&main_from).map(|m| m.len()).unwrap_or(0);
+    // 0 字节主库是 checkpoint 截断窗口的特征，SQLite 会把它当成合法空库，必须重试而不是读它。
+    if before < 512 {
+        return Err(fail(&tmp, "主库正在被重写（0 字节）".into()));
+    }
+    fs::copy(&main_from, &main_to).map_err(|e| fail(&tmp, format!("复制主库失败：{e}")))?;
+    // 复制期间主库仍在变长说明拷到的不是同一时刻的快照，这张副本不可用。
+    let after = fs::metadata(&main_from).map(|m| m.len()).unwrap_or(before);
+    if after != before {
+        return Err(fail(&tmp, "复制期间主库被改写".into()));
+    }
+
+    // 只复制 -wal，不复制 -shm：-shm 是 WAL 的内存索引，和 -wal 不是同一时刻会互相矛盾
+    // （表现为读不到最新数据或直接报错）。副本目录可写，让 SQLite 自己按 -wal 重建索引。
+    let wal_from = std::path::PathBuf::from(format!("{}-wal", src.display()));
+    if wal_from.exists() {
+        if let Err(e) = fs::copy(&wal_from, tmp.join("collection.anki2-wal")) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                return Err(fail(&tmp, format!("复制 WAL 失败：{e}")));
+            }
         }
     }
-    let conn = Connection::open_with_flags(
-        tmp.join("collection.anki2"),
-        OpenFlags::SQLITE_OPEN_READ_ONLY,
-    )
-    .map_err(|e| format!("打开集合副本失败：{e}"))?;
+
+    // 副本是临时的，用读写方式打开：SQLite 才能在临时目录里重建 -shm 并把 WAL 落到副本上。
+    // 只读打开会因缺 -shm 而失败或退化成只读主库（旧数据）。
+    let conn = match Connection::open_with_flags(&main_to, OpenFlags::SQLITE_OPEN_READ_WRITE) {
+        Ok(c) => c,
+        Err(e) => return Err(fail(&tmp, format!("打开集合副本失败：{e}"))),
+    };
+    // 结构校验：副本缺核心表（读到实际是空库）就当这次复制无效。
+    let tables: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('col','decks','cards')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| fail(&tmp, format!("副本不可读：{e}")))?;
+    if tables < 3 {
+        return Err(fail(&tmp, "副本缺少核心表（读到的是空库）".into()));
+    }
     Ok(Snapshot { tmp, conn })
 }
 
@@ -106,16 +160,38 @@ pub fn deck_map(snap: &Snapshot) -> Result<HashMap<i64, String>, String> {
     Ok(map)
 }
 
+/// Anki 默认「新一天从凌晨 4 点开始」（col.conf 的 rollover，统计口径默认值）。
+pub const DEFAULT_ROLLOVER_HOUR: i64 = 4;
+
+/// 与 Anki 的 scheduler 对齐的「今天」编号：以 crt 当天的本地日期为第 0 天，
+/// 把 now 往前拨 rollover 小时，再取本地日历日差。
+///
+/// 旧实现是 `(now - crt) / 86400`，只有当 crt 恰好落在本地 rollover 整点时才等价；
+/// 一旦集合建库时间不在 4:00、改过「新一天开始时间」、跨时区或夏令时，
+/// 就会与 Anki 差一天，导致「今日到期」多算或漏算。
 fn today_number(snap: &Snapshot) -> Result<i64, String> {
     let crt: i64 = snap
         .conn
         .query_row("SELECT crt FROM col", [], |r| r.get(0))
         .map_err(|e| e.to_string())?;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|e| e.to_string())?
-        .as_secs() as i64;
-    Ok((now - crt) / 86400)
+    let now = chrono::Local::now().timestamp();
+    Ok(today_number_at(crt, now, DEFAULT_ROLLOVER_HOUR))
+}
+
+/// 纯函数版本，便于单测覆盖 rollover 边界。
+fn today_number_at(crt: i64, now: i64, rollover_hours: i64) -> i64 {
+    use chrono::TimeZone;
+    let tz = chrono::Local;
+    let crt_day = tz.timestamp_opt(crt, 0).single().map(|d| d.date_naive());
+    let now_day = tz
+        .timestamp_opt(now - rollover_hours * 3600, 0)
+        .single()
+        .map(|d| d.date_naive());
+    match (crt_day, now_day) {
+        (Some(a), Some(b)) => (b - a).num_days(),
+        // 极端时间戳（超出本地时区可表示范围）时退回旧的估算方式。
+        _ => (now - crt) / 86400,
+    }
 }
 
 fn direct_counts(
@@ -359,6 +435,7 @@ pub fn card_ids_in(
             Filter::Learn => q == 1 || q == 3,
             Filter::Due => q == 2,
             Filter::DueToday => q == 2 && due <= today,
+            Filter::NewAndDueToday => q == 0 || (q == 2 && due <= today),
             Filter::All => true,
         };
         if keep {
@@ -580,6 +657,52 @@ mod tests {
         // 真实叶子仍保留 deck id，便于删除/改名等写操作定位。
         assert_eq!(leaves[0].2, "d10");
         assert_eq!(leaves[1].2, "d11");
+    }
+
+    /// 今日到期 = 复习队列（queue=2）且到期日不晚于「今天」。
+    /// 新卡、学习中、重学中、暂停卡都必须排除，未来到期的复习卡也不能被选中。
+    #[test]
+    fn due_today_filter_matches_anki_semantics() {
+        let snap = temp_snapshot();
+        let today = today_number(&snap).unwrap();
+        let rows = [
+            (101i64, 1i64, 2i64, today - 3), // 逾期复习卡 → 应选中
+            (102, 1, 2, today),              // 今天到期 → 应选中
+            (103, 1, 2, today + 1),          // 未来到期 → 不选
+            (104, 1, 0, today),              // 新卡 → 不选
+            (105, 1, 1, today),              // 学习中 → 不选
+            (106, 1, 3, today),              // 重学中 → 不选
+            (107, 1, -1, today),             // 暂停 → 不选
+        ];
+        for (id, did, queue, due) in rows {
+            snap.conn
+                .execute(
+                    "INSERT INTO cards (id, did, queue, due) VALUES (?1, ?2, ?3, ?4)",
+                    rusqlite::params![id, did, queue, due],
+                )
+                .unwrap();
+        }
+        let ids = card_ids_in(&snap, &["A".to_string()], Filter::DueToday, None).unwrap();
+        assert_eq!(sorted(ids), vec![101, 102]);
+    }
+
+    /// 今日编号必须按 rollover 小时切日，而不是按 (now - crt) / 86400。
+    #[test]
+    fn today_number_respects_rollover_hour() {
+        use chrono::TimeZone;
+        let tz = chrono::Local;
+        let at = |d, h| tz.with_ymd_and_hms(2026, 1, d, h, 0, 0).unwrap().timestamp();
+        let crt = at(1, 4);
+        assert_eq!(today_number_at(crt, at(1, 9), 4), 0);
+        // 次日凌晨 3 点仍属于前一天
+        assert_eq!(today_number_at(crt, at(2, 3), 4), 0);
+        // 过了 4 点才算新的一天
+        assert_eq!(today_number_at(crt, at(2, 5), 4), 1);
+        // crt 不在 4:00 时旧算法会差一天，新算法不受影响
+        let crt_evening = at(1, 20);
+        assert_eq!(today_number_at(crt_evening, at(2, 9), 4), 1);
+        // 改 rollover 到 0 点后，凌晨 3 点应算新的一天
+        assert_eq!(today_number_at(crt, at(2, 3), 0), 1);
     }
 
     #[test]

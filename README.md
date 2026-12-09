@@ -11,7 +11,7 @@ Anki 牌组批量管理桌面工具（Tauri 2 + Rust + Vue 3），面向 macOS �
 - **牌组删除**：按根牌组连带子树删除，执行前自动备份。
 - **牌组命名**：在线迁移改名与离线精确改名（保留牌组 ID 与配置）。
 - **同步最新牌组**：一键重读 Anki 本地集合，提示新增/移除/统计更新；`⌘R` / `Ctrl+R` 快捷键。
-- **备份与日志**：操作前整库备份到 `~/AnkiBackups/AnkiDeckManager`，JSONL 操作日志可回查。
+- **备份与日志**：操作前整库备份到 `/Volumes/SanDis1TB/anki笔记/AnkiDeckManager`（可用 `ANKIHUB_BACKUP_DIR` 覆盖），JSONL 操作日志可回查。
 - **应用内更新**：启动时自动检查 GitHub Releases 并在后台下载更新；「设置」页支持手动检查更新、查看进度与重启安装，更新包经 minisign 签名校验。
 
 ## 下载安装
@@ -51,10 +51,10 @@ git tag v0.2.1
 git push origin v0.2.1
 ```
 
-详细架构与已知限制见 [`anki-deck-manager/docs/开发说明.md`](anki-deck-manager/docs/开发说明.md)。
+详细架构与已知限制见 [`anki-deck-manager/docs/04-开发/开发说明.md`](anki-deck-manager/docs/04-开发/开发说明.md)。
 
 ## 目录
 
 - `anki-deck-manager/`：桌面端源码
-- `anki-deck-manager/docs/`：开发说明、回归报告、版本更新说明
-- `Anki牌组批量管理-高保真原型.html`：早期高保真原型
+- `anki-deck-manager/docs/`：文档中心，按 `01-产品 / 04-开发 / 05-测试 / 06-发布 / 08-归档` 分类，截图集中于 `assets/`（索引见 [docs/README.md](anki-deck-manager/docs/README.md)）
+- `anki-deck-manager/docs/08-归档/Anki牌组批量管理-高保真原型.html`：早期高保真原型

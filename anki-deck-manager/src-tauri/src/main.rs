@@ -19,6 +19,7 @@ fn main() {
             anki::rename_offline,
             anki::make_backup,
             anki::backups,
+            anki::backup_root_path,
             anki::open_backup_dir,
             anki::logs,
         ])

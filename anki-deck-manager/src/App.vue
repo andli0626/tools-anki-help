@@ -15,11 +15,14 @@ const view = ref(new URLSearchParams(location.search).get('v') || 'overview')
 const decks = ref([])
 const open = ref(new Set())
 const selected = ref(new Set())
+// 状态设置的选择范围默认折叠，只展开用户点开的子树
+const statusOpen = ref(new Set())
 const health = ref({ connected: false, api: 0, collection: '', deckCount: 0 })
 const loading = ref(false)
 const run = ref(null)
 const logs = ref([])
 const backups = ref([])
+const backupRoot = ref('')
 const backupTotal = computed(() => backups.value.reduce((n, b) => n + Number(b.size || 0), 0))
 const syncing = ref(false)
 const lastSync = ref(null)
@@ -117,6 +120,18 @@ const flatAll = computed(() => {
   return out
 })
 const deckCount = computed(() => flatAll.value.length)
+// 状态设置的选择范围：整棵树平铺（默认折叠），可勾选任意层级
+const statusRows = computed(() => {
+  const out = []
+  const go = (ns, depth) => {
+    for (const n of ns) {
+      out.push({ ...n, depth })
+      if (statusOpen.value.has(n.id)) go(n.children || [], depth + 1)
+    }
+  }
+  go(decks.value, 0)
+  return out
+})
 const subtreeCount = full => 1 + flatAll.value.filter(r => r.full.startsWith(full + '::')).length
 
 const stats = computed(() => {
@@ -127,17 +142,54 @@ const stats = computed(() => {
   return s
 })
 
-const selectedRoots = computed(() => decks.value.filter(d => selected.value.has(d.full)))
+const selectedRoots = computed(() => {
+  const all = flatAll.value.filter(d => selected.value.has(d.full))
+  // 同时勾选父级与子级时只按父级计一次，避免同一张卡重复累加
+  return all.filter(d => {
+    const parts = d.full.split('::')
+    let prefix = ''
+    for (let i = 0; i < parts.length - 1; i++) {
+      prefix = prefix ? `${prefix}::${parts[i]}` : parts[i]
+      if (selected.value.has(prefix)) return false
+    }
+    return true
+  })
+})
 const pickedNew = computed(() => selectedRoots.value.reduce((a, d) => a + d.new, 0))
 const pickedDueToday = computed(() => selectedRoots.value.reduce((a, d) => a + d.due_today, 0))
-const pickedCount = computed(() => cardKind.value === 'new' ? pickedNew.value : pickedDueToday.value)
-const kindLabel = computed(() => cardKind.value === 'new' ? '新卡' : '今日到期复习卡')
-const kindShort = computed(() => cardKind.value === 'new' ? '新卡' : '复习卡')
+const pickedCount = computed(() => cardKind.value === 'new' ? pickedNew.value : cardKind.value === 'review' ? pickedDueToday.value : pickedNew.value + pickedDueToday.value)
+const kindLabel = computed(() => cardKind.value === 'new' ? '新卡' : cardKind.value === 'review' ? '今日到期复习卡' : '新卡 + 复习卡')
+const kindShort = computed(() => cardKind.value === 'new' ? '新卡' : cardKind.value === 'review' ? '复习卡' : '张')
 const selectedLabel = computed(() => {
   if (selectedRoots.value.length === 0) return '未选择'
-  if (selectedRoots.value.length === 1) return selectedRoots.value[0].name
+  if (selectedRoots.value.length === 1) return selectedRoots.value[0].full
   return `${selectedRoots.value.length} 个牌组`
 })
+
+// 处理动作：Easy 适合「确实太简单」的卡；清到期复习卡积压用「重置为新卡」——
+// 只把卡退回未学习队列，不写 revlog、不打 ease=4，不会把间隔放大 4 倍、也不污染记忆曲线。
+const opLabel = computed(() => op.value === 'forget' ? '重置为新卡' : op.value === 'mix' ? '混合处理' : op.value === 'random' ? '随机评分' : '标记简单')
+const opStep = computed(() => op.value === 'forget' ? '重置为新卡（forgetCards）' : op.value === 'mix' ? '新卡 Easy · 复习卡随机' : op.value === 'random' ? '随机评分（困难 / 良好 / 简单）' : '简单 Easy（ease=4）')
+const opDoneStep = computed(() => op.value === 'forget' ? '回到未学习队列' : op.value === 'mix' ? '写入 revlog（混合评分）' : op.value === 'random' ? '写入 revlog（随机评分）' : '排入复习队列')
+const opReason = computed(() => op.value === 'forget'
+  ? '只把卡片退回未学习队列，不写 revlog、不打分；它们会按新卡上限重新排队，到期积压立即清零。'
+  : op.value === 'mix'
+    ? '新卡统一按 Easy 送入复习队列；复习卡随机取困难 / 良好 / 简单，不含「重来」，避免刚处理完又落回今日队列。全部评分写入 revlog。'
+    : op.value === 'random'
+      ? '按随机评分作答：困难(2) / 良好(3) / 简单(4)，不含「重来」，避免刚处理完又落回今日队列。评分写入 revlog，等同一次真实作答。'
+      : '按时写入 revlog、等同一次真实作答；复习卡间隔按 Easy 系数放大，且不可静默撤销。')
+const opTitle = computed(() => `${opLabel.value} · ${kindLabel.value}`)
+const isOpRun = r => !!r && (r.title.startsWith('标记简单') || r.title.startsWith('重置为新卡') || r.title.startsWith('混合处理') || r.title.startsWith('随机评分'))
+// 切换处理对象 / 勾选牌组时清掉上一轮结果，避免「已完成 77 / 77」和新命中数同屏被误读
+function clearRun () {
+  if (run.value && !run.value.active) run.value = null
+}
+function setKind (k) {
+  if (cardKind.value === k) return
+  cardKind.value = k
+  op.value = k === 'mixed' ? 'mix' : k === 'review' ? 'random' : 'easy'
+  clearRun()
+}
 
 function findNode(full, nodes = decks.value) {
   for (const n of nodes) {
@@ -294,7 +346,16 @@ const runLabel = computed(() => (run.value && ['分组变更', '牌组挂载', '
 const allDeckNames = computed(() => flatAll.value.map(r => r.full))
 const delCards = computed(() => decks.value.filter(d => delSel.value.has(d.full)).reduce((a, d) => a + d.total, 0))
 
-async function refreshDecks() {
+// 刷新牌组要复制整库，重复触发毫无意义，还会把「读取失败」弹两次；
+// 单飞：同一时刻只跑一次，后来的调用直接复用这次结果。
+let refreshInFlight = null
+function refreshDecks () {
+  if (!refreshInFlight) {
+    refreshInFlight = doRefreshDecks().finally(() => { refreshInFlight = null })
+  }
+  return refreshInFlight
+}
+async function doRefreshDecks() {
   loading.value = true
   try {
     const data = await invoke('deck_tree')
@@ -312,7 +373,9 @@ async function refreshDecks() {
       const top = [...data].sort((a, b) => b.total - a.total)[0]
       open.value = new Set([top.id])
     }
-    selected.value = new Set([...prevSelected].filter(f => fullSet.has(f)))
+    // 状态设置的选择树保持用户手动展开的状态，默认不展开任何子树
+    statusOpen.value = new Set([...statusOpen.value].filter(id => idSet.has(id)))
+    selected.value = dedupeSelection(new Set([...prevSelected].filter(f => fullSet.has(f))))
     if (!selected.value.size && best) selected.value = new Set([best.full])
     delSel.value = new Set([...prevDel].filter(f => fullSet.has(f)))
 
@@ -403,6 +466,7 @@ async function loadLogs() {
 
 async function loadBackups() {
   try { backups.value = await invoke('backups') } catch (e) { backups.value = [] }
+  try { backupRoot.value = await invoke('backup_root_path') } catch (e) { backupRoot.value = '' }
 }
 
 async function openBackup(path) {
@@ -416,20 +480,41 @@ function toggleOpen(id) {
   open.value = s
 }
 function expandAll(v) { open.value = v ? new Set(allRows.value.map(r => r.id)) : new Set() }
+function toggleStatusOpen(id) {
+  const s = new Set(statusOpen.value)
+  s.has(id) ? s.delete(id) : s.add(id)
+  statusOpen.value = s
+}
+function expandStatusAll(v) {
+  statusOpen.value = v ? new Set(flatAll.value.map(r => r.id)) : new Set()
+}
 function toggleSelect(full) {
   const s = new Set(selected.value)
-  s.has(full) ? s.delete(full) : s.add(full)
+  if (s.has(full)) { s.delete(full); selected.value = s; clearRun(); return }
+  // 父级与子级互斥：选中父级时清掉子孙，选中子级时清掉祖先，避免重复计数
+  for (const f of [...s]) if (f.startsWith(full + '::')) s.delete(f)
+  const parts = full.split('::')
+  let prefix = ''
+  for (let i = 0; i < parts.length - 1; i++) {
+    prefix = prefix ? `${prefix}::${parts[i]}` : parts[i]
+    s.delete(prefix)
+  }
+  s.add(full)
   selected.value = s
+  clearRun()
 }
-// 选择范围常见操作：全选 / 反选 / 全不选
+// 选择范围常见操作：全选 / 反选 / 全不选（作用于当前展开的列表）
 function setRootsSelection(mode) {
   if (mode === 'all') {
-    selected.value = new Set(decks.value.map(d => d.full))
+    selected.value = dedupeSelection(new Set(statusRows.value.map(d => d.full)))
   } else if (mode === 'none') {
     selected.value = new Set()
   } else {
-    selected.value = new Set(decks.value.filter(d => !selected.value.has(d.full)).map(d => d.full))
+    const s = new Set(selected.value)
+    for (const d of statusRows.value) s.has(d.full) ? s.delete(d.full) : s.add(d.full)
+    selected.value = dedupeSelection(s)
   }
+  clearRun()
 }
 // 去掉被祖先覆盖的子项，避免同一张卡被重复计入
 function dedupeSelection(set) {
@@ -484,13 +569,21 @@ function confirm(title, content, danger = false) {
   })
 }
 
-async function doRunEasy() {
+async function doRunAction() {
   if (pickedCount.value === 0) return message.warning(`所选牌组没有${kindLabel.value}`)
-  const ok = await confirm('批量标记为「简单」', `将 ${fmt(pickedCount.value)} 张${kindLabel.value}按 Easy 送入复习队列，分 ${Math.ceil(pickedCount.value / batch.value)} 批执行。`, false)
+  const act = cardKind.value === 'mixed' ? 'mix' : op.value
+  const tail = act === 'forget'
+    ? '重置为新卡（不写 revlog、不打分）'
+    : act === 'mix'
+      ? '（新卡按 Easy、复习卡随机困难/良好/简单）'
+      : act === 'random'
+        ? '（随机困难 / 良好 / 简单）'
+        : '按 Easy 送入复习队列'
+  const ok = await confirm(`批量${opLabel.value}`, `将 ${fmt(pickedCount.value)} 张${kindLabel.value}${tail}，分 ${Math.ceil(pickedCount.value / batch.value)} 批执行。`, false)
   if (!ok) return
-  run.value = { active: true, done: 0, total: pickedCount.value, failed: 0, title: `标记简单 · ${kindLabel.value}` }
+  run.value = { active: true, done: 0, total: pickedCount.value, failed: 0, title: opTitle.value }
   try {
-    const r = await invoke('run_easy', { decks: [...selected.value], batch: batch.value, cardType: cardKind.value })
+    const r = await invoke('run_easy', { decks: [...selected.value], batch: batch.value, cardType: cardKind.value, op: act })
     run.value.active = false
     message.success(`完成：成功 ${fmt(r.done)} 张${r.failed ? `，失败 ${fmt(r.failed)} 张` : ''}`)
     await refreshDecks()
@@ -964,7 +1057,7 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
               <div class="kv-row"><span class="k">牌组 / 卡片</span><span class="v">{{ deckCount }} 个 / {{ fmt(stats.t) }} 张</span></div>
               <div class="kv-row"><span class="k">写操作前备份</span><span class="v"><span class="tag green">已开启</span></span></div>
             </div>
-            <div class="note info" style="margin-top:12px"><span>ⓘ</span><span>删除与离线改名会先复制 collection.anki2 及 -wal/-shm 到 ~/AnkiBackups/AnkiDeckManager。</span></div>
+            <div class="note info" style="margin-top:12px"><span>ⓘ</span><span>删除与离线改名会先复制 collection.anki2 及 -wal/-shm 到 {{ backupRoot || '外置备份目录' }}。</span></div>
           </div>
         </div>
       </template>
@@ -972,30 +1065,31 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
       <!-- 状态设置 -->
       <template v-else-if="view === 'status'">
         <div class="page-hd">
-          <div><h1>状态设置</h1><div class="desc">选中牌组的新卡或今日到期复习卡 → 简单 Easy → 重新排入复习队列</div></div>
+          <div><h1>状态设置</h1><div class="desc">选中牌组的新卡 / 今日到期复习卡 / 两者一起 → 标记简单、随机评分、重置为新卡或混合处理，写操作前自动整库备份</div></div>
           <div class="right"><button class="btn" @click="go('logs')">操作日志</button></div>
         </div>
 
         <div class="glass kindbar">
           <span class="kl">处理对象</span>
           <div class="seg">
-            <button :class="{ on: cardKind === 'new' }" @click="cardKind = 'new'">新卡 <b>{{ fmt(pickedNew) }}</b></button>
-            <button :class="{ on: cardKind === 'review' }" @click="cardKind = 'review'">今日到期复习卡 <b>{{ fmt(pickedDueToday) }}</b></button>
+            <button :class="{ on: cardKind === 'new' }" @click="setKind('new')">新卡 <b>{{ fmt(pickedNew) }}</b></button>
+            <button :class="{ on: cardKind === 'review' }" @click="setKind('review')">今日到期复习卡 <b>{{ fmt(pickedDueToday) }}</b></button>
+            <button :class="{ on: cardKind === 'mixed' }" @click="setKind('mixed')">新卡 + 复习卡 <b>{{ fmt(pickedNew + pickedDueToday) }}</b></button>
           </div>
-          <span class="hint">{{ cardKind === 'new' ? '未学习卡（queue=0）' : '只处理今天到期/逾期复习卡（is:due），未来复习卡不受影响' }}</span>
+          <span class="hint">{{ cardKind === 'new' ? '未学习卡（queue=0，is:new）' : cardKind === 'review' ? 'queue=2 且到期日 ≤ 今天（Anki is:due，不含学习中卡），未来到期卡不受影响' : '新卡与今日到期复习卡一起处理：新卡按 Easy，复习卡随机困难/良好/简单' }}</span>
         </div>
 
         <div class="glass preset">
           <span class="pl">默认方案</span>
-          <span class="pstep">{{ selectedLabel }} 的{{ kindLabel }}</span>
+          <span class="pstep">{{ selectedLabel }} · {{ kindLabel }}</span>
           <span class="muted">→</span>
-          <span class="pstep blue">简单 Easy（ease=4）</span>
+          <span class="pstep blue">{{ opStep }}</span>
           <span class="muted">→</span>
-          <span class="pstep">送入复习队列</span>
+          <span class="pstep">{{ opDoneStep }}</span>
           <span class="pnum">命中 <b>{{ fmt(pickedCount) }}</b> 张</span>
         </div>
 
-        <div v-if="run && run.title.startsWith('标记简单')" class="glass progress">
+        <div v-if="isOpRun(run)" class="glass progress">
           <div class="top"><span>{{ run.title }} · 已完成 {{ fmt(run.done) }} / {{ fmt(run.total) }}</span><span v-if="run.failed" style="color:#c0271e">失败 {{ fmt(run.failed) }}</span></div>
           <div class="pbar"><i :style="{ width: Math.round(run.done / Math.max(1, run.total) * 100) + '%' }"></i></div>
         </div>
@@ -1003,16 +1097,19 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
         <div class="grid-2b">
           <div>
             <div class="glass card" style="margin-bottom:14px">
-              <div class="card-head"><h3>1 · 选择范围</h3><span class="desc">勾选根牌组即包含其全部子牌组</span>
+              <div class="card-head"><h3>1 · 选择范围</h3><span class="desc">支持子分组 · 勾选父级即包含其全部子牌组</span>
                 <div class="right"><span class="tag outline">已选 {{ selectedRoots.length }}</span></div></div>
               <div class="sel-bar">
-                <button class="btn small" :disabled="!decks.length" @click="setRootsSelection('all')">全选 {{ decks.length }}</button>
+                <button class="btn small" :disabled="!statusRows.length" @click="setRootsSelection('all')">全选 {{ deckCount }}</button>
                 <button class="btn small" :disabled="!selectedRoots.length" @click="setRootsSelection('invert')">反选</button>
                 <button class="btn small" :disabled="!selectedRoots.length" @click="setRootsSelection('none')">全不选</button>
-                <span class="sel-hint">共 {{ decks.length }} 个根牌组 · 勾选即含全部子牌组</span>
+                <button class="btn small" @click="expandStatusAll(!statusOpen.size)">{{ statusOpen.size ? '收起' : '展开全部' }}</button>
+                <span class="sel-hint">共 {{ deckCount }} 个牌组 · 默认折叠 · 父级与子级不重复计数</span>
               </div>
               <div class="scope-list">
-                <div v-for="d in decks" :key="d.id" class="scope-row" :class="{ on: selected.has(d.full) }" @click="toggleSelect(d.full)">
+                <div v-for="d in statusRows" :key="d.id" class="scope-row" :class="{ on: selected.has(d.full), sub: d.depth > 0 }"
+                  :style="{ paddingLeft: (12 + d.depth * 14) + 'px' }" :title="d.full" @click="toggleSelect(d.full)">
+                  <span class="caret" :class="{ open: statusOpen.has(d.id), blank: !d.children.length }" @click.stop="toggleStatusOpen(d.id)">{{ d.children.length ? '›' : '' }}</span>
                   <span class="chk" :class="{ on: selected.has(d.full) }"></span>
                   <span class="nm">{{ d.name }}</span>
                   <span class="meta">{{ fmt(d.new) }} 新 · {{ fmt(d.due_today) }} 到期 / {{ fmt(d.total) }}</span>
@@ -1023,12 +1120,17 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
             <div class="glass card">
               <div class="card-head"><h3>2 · 选择操作</h3><span class="desc">评分会写入 revlog，等同一次真实作答</span></div>
               <div class="ops">
-                <div class="op on"><div class="t"><span class="chk on"></span><span>简单 Easy</span></div><div class="s">ease=4 · 间隔 3~5 天 · 默认</div></div>
-                <div class="op" style="opacity:.5;cursor:not-allowed"><div class="t"><span class="chk"></span><span>良好 / 尚可 / 困难</span></div><div class="s">后续版本启用</div></div>
-                <div class="op" style="opacity:.5;cursor:not-allowed"><div class="t"><span class="chk"></span><span>重置为新卡</span></div><div class="s">后续版本启用</div></div>
-                <div class="op" style="opacity:.5;cursor:not-allowed"><div class="t"><span class="chk"></span><span>重回学习中</span></div><div class="s">后续版本启用</div></div>
+                <template v-if="cardKind === 'mixed'">
+                  <div class="op on"><div class="t"><span class="chk on"></span><span>混合随机</span></div><div class="s">新卡 Easy（ease=4）· 复习卡随机困难 / 良好 / 简单</div></div>
+                </template>
+                <template v-else>
+                  <div class="op" :class="{ on: op === 'easy' }" @click="op = 'easy'"><div class="t"><span class="chk" :class="{ on: op === 'easy' }"></span><span>简单 Easy</span></div><div class="s">ease=4 · 间隔放大 · 适合确实太简单的卡</div></div>
+                  <div class="op" :class="{ on: op === 'forget' }" @click="op = 'forget'"><div class="t"><span class="chk" :class="{ on: op === 'forget' }"></span><span>重置为新卡</span></div><div class="s">不写 revlog · 到期积压立即清零</div></div>
+                  <div v-if="cardKind === 'review'" class="op" :class="{ on: op === 'random' }" @click="op = 'random'"><div class="t"><span class="chk" :class="{ on: op === 'random' }"></span><span>随机评分</span></div><div class="s">困难 / 良好 / 简单随机 · 不含重来 · 复习卡默认</div></div>
+                  <div class="op" style="opacity:.5;cursor:not-allowed"><div class="t"><span class="chk"></span><span>重回学习中</span></div><div class="s">后续版本启用</div></div>
+                </template>
               </div>
-              <div class="note warn" style="margin-top:12px"><span>⚠</span><span>{{ cardKind === 'review' ? '只处理今天到期/逾期的复习卡，未来复习卡不受影响；Easy 会按原间隔 × Easy 系数顺延。' : '评分不可静默撤销；整批回退请使用操作前的整库备份。' }}</span></div>
+              <div class="note warn" style="margin-top:12px"><span>⚠</span><span>{{ opReason }}</span></div>
             </div>
           </div>
 
@@ -1037,8 +1139,8 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
               <div class="card-head"><h3>3 · 执行</h3></div>
               <div class="kv">
                 <div class="kv-row"><span class="k">范围</span><span class="v">{{ selectedLabel }}</span></div>
-                <div class="kv-row"><span class="k">操作</span><span class="v">Easy 简单</span></div>
-                <div class="kv-row"><span class="k">命中</span><span class="v">{{ fmt(pickedCount) }} 张（{{ kindLabel }}）</span></div>
+                <div class="kv-row"><span class="k">操作</span><span class="v">{{ opStep }}</span></div>
+                <div class="kv-row"><span class="k">命中</span><span class="v">{{ fmt(pickedCount) }} 张<template v-if="cardKind === 'mixed'">（新卡 {{ fmt(pickedNew) }} + 复习卡 {{ fmt(pickedDueToday) }}）</template><template v-else>（{{ kindLabel }}）</template></span></div>
                 <div class="kv-row"><span class="k">分批</span><span class="v">{{ batch }} 张/批 · 约 {{ Math.ceil(pickedCount / batch) }} 批</span></div>
                 <div class="kv-row"><span class="k">备份</span><span class="v"><span class="tag green">执行前自动</span></span></div>
               </div>
@@ -1047,8 +1149,8 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
                 <input class="input" style="width:72px" v-model.number="batch" type="number" min="1" max="500" />
                 <span class="muted" style="font-size:11px">张</span>
               </div>
-              <button class="btn primary" style="width:100%;margin-top:14px;height:34px" :disabled="!!(run && run.active) || pickedCount === 0" @click="doRunEasy">
-                一键标记 {{ fmt(pickedCount) }} 张{{ kindShort }}为简单
+              <button class="btn primary" style="width:100%;margin-top:14px;height:34px" :disabled="!!(run && run.active) || pickedCount === 0" @click="doRunAction">
+                {{ opLabel }} {{ fmt(pickedCount) }} 张{{ kindShort === '张' ? '' : kindShort }}
               </button>
             </div>
           </div>
@@ -1267,7 +1369,7 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
         <div class="page-hd">
           <div><h1>牌组删除</h1><div class="desc">删除牌组及其全部卡片，操作前自动备份并二次确认</div></div>
         </div>
-        <div class="note danger" style="margin-bottom:14px"><span>⚠</span><span><b>不可撤销：</b>删除会连同卡片、复习历史与 revlog 一并移除，执行前自动备份到 ~/AnkiBackups/AnkiDeckManager。</span></div>
+        <div class="note danger" style="margin-bottom:14px"><span>⚠</span><span><b>不可撤销：</b>删除会连同卡片、复习历史与 revlog 一并移除，执行前自动备份到 {{ backupRoot || '外置备份目录' }}。</span></div>
 
         <div class="glass card">
           <div class="card-head"><h3>选择要删除的牌组</h3><span class="desc">勾选根牌组将连带其子牌组</span>
@@ -1356,7 +1458,7 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
         <div class="glass card" style="margin-bottom:14px">
           <div class="card-head">
             <h3>整库备份</h3>
-            <span class="desc">~/AnkiBackups/AnkiDeckManager · 共 {{ backups.length }} 个 · 合计 {{ fmtBytes(backupTotal) }}</span>
+            <span class="desc">{{ backupRoot || '外置备份目录' }} · 共 {{ backups.length }} 个 · 合计 {{ fmtBytes(backupTotal) }}</span>
             <div class="right"><span class="tag outline">只读查看</span></div>
           </div>
           <table class="table backup-table">

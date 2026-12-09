@@ -29,10 +29,22 @@ async fn ac(action: &str, params: Value) -> Result<Value, String> {
     Ok(v["result"].clone())
 }
 
+/// 备份根目录默认放在外置盘上，与 Anki 笔记库同盘，避免占用系统盘。
+/// 需要临时换盘时可用环境变量 `ANKIHUB_BACKUP_DIR` 覆盖，不必重新打包。
+const DEFAULT_BACKUP_ROOT: &str = "/Volumes/SanDis1TB/anki笔记/AnkiDeckManager";
+
+fn backup_root() -> PathBuf {
+    if let Ok(custom) = std::env::var("ANKIHUB_BACKUP_DIR") {
+        let custom = custom.trim();
+        if !custom.is_empty() {
+            return PathBuf::from(custom);
+        }
+    }
+    PathBuf::from(DEFAULT_BACKUP_ROOT)
+}
+
 fn log_path() -> PathBuf {
-    dirs::home_dir()
-        .unwrap_or_default()
-        .join("AnkiBackups/AnkiDeckManager/operations.jsonl")
+    backup_root().join("operations.jsonl")
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -63,25 +75,70 @@ fn write_log(action: &str, scope: &str, count: i64, result: &str) {
     }
 }
 
-fn backup_root() -> PathBuf {
-    dirs::home_dir()
-        .unwrap_or_default()
-        .join("AnkiBackups/AnkiDeckManager")
-}
-
 fn backup_dir() -> Result<PathBuf, String> {
     let src = collection::collection_path()?;
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-    let dir = backup_root().join(stamp.to_string());
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    for suffix in ["", "-wal", "-shm"] {
-        let from = PathBuf::from(format!("{}{}", src.display(), suffix));
-        if from.exists() {
-            fs::copy(&from, dir.join(format!("collection.anki2{suffix}")))
-                .map_err(|e| format!("备份失败：{e}"))?;
+    let root = backup_root();
+    if !root.exists() {
+        fs::create_dir_all(&root).map_err(|e| {
+            format!(
+                "备份目录不可用：{}（外置盘是否已挂载？）· {e}",
+                root.display()
+            )
+        })?;
+    }
+    let dir = root.join(stamp.to_string());
+    fs::create_dir_all(&dir).map_err(|e| {
+        format!(
+            "备份目录不可写：{}（外置盘是否只读或已断开？）· {e}",
+            dir.display()
+        )
+    })?;
+    // 主库在 WAL checkpoint 期间会被截断重写：复制到 0 字节或复制中大小变化，
+    // 得到的都是一份不能用于回滚的备份。这里同样按「大小稳定 + 非空」判定并退避重试。
+    let mut last_err = String::new();
+    for attempt in 0..6 {
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(120 * attempt as u64));
+        }
+        match copy_collection_files(&src, &dir) {
+            Ok(()) => {
+                return Ok(dir);
+            }
+            Err(e) => {
+                last_err = e;
+                let _ = fs::remove_dir_all(&dir);
+                fs::create_dir_all(&dir).map_err(|e| format!("备份目录不可写：{e}"))?;
+            }
         }
     }
-    Ok(dir)
+    Err(format!("备份失败（已重试 6 次）：{last_err}"))
+}
+
+fn copy_collection_files(src: &Path, dir: &Path) -> Result<(), String> {
+    let before = fs::metadata(src).map(|m| m.len()).unwrap_or(0);
+    if before < 512 {
+        return Err("主库正在被重写（0 字节）".into());
+    }
+    fs::copy(src, dir.join("collection.anki2")).map_err(|e| format!("备份主库失败：{e}"))?;
+    let after = fs::metadata(src).map(|m| m.len()).unwrap_or(before);
+    if after != before {
+        return Err("复制期间主库被改写，备份不完整".into());
+    }
+    // -wal/-shm 是瞬时文件，checkpoint 时会被删掉；缺失不算失败，主库本身已包含已落盘的数据。
+    for suffix in ["-wal", "-shm"] {
+        let from = PathBuf::from(format!("{}{}", src.display(), suffix));
+        if let Ok(meta) = fs::metadata(&from) {
+            if meta.len() > 0 {
+                if let Err(e) = fs::copy(&from, dir.join(format!("collection.anki2{suffix}"))) {
+                    if e.kind() != std::io::ErrorKind::NotFound {
+                        return Err(format!("备份 {suffix} 失败：{e}"));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn anki_running() -> bool {
@@ -152,16 +209,48 @@ pub async fn run_easy(
     decks: Vec<String>,
     batch: Option<usize>,
     card_type: Option<String>,
+    op: Option<String>,
 ) -> Result<RunResult, String> {
+    if decks.is_empty() {
+        return Err("请先选择牌组".into());
+    }
     let deck_total = decks.len();
-    let review = card_type.as_deref() == Some("review");
-    let filter = if review { Filter::DueToday } else { Filter::New };
-    let scope = if review { "今日到期复习卡" } else { "新卡" };
+    let card_type = card_type.as_deref().unwrap_or("new");
+    let review = card_type == "review";
+    let mixed = card_type == "mixed";
+    // Easy 适合「这批卡确实太简单」，清到期积压应该用「重置为新卡」：
+    // 前者把间隔乘 4 倍、并把 ease=4 写进 revlog；后者只把卡回到未学习队列，不污染评分与记忆曲线。
+    // 复习卡默认随机评分：困难 / 良好 / 简单，避免整批都用同一个评分拉偏间隔。
+    let random = !mixed && op.as_deref() == Some("random");
+    let forget = !mixed && !random && op.as_deref() == Some("forget");
+    let filter = if mixed {
+        Filter::NewAndDueToday
+    } else if review {
+        Filter::DueToday
+    } else {
+        Filter::New
+    };
+    let scope = if mixed {
+        "新卡 + 今日到期复习卡"
+    } else if review {
+        "今日到期复习卡"
+    } else {
+        "新卡"
+    };
+    let action = if mixed {
+        "混合处理（新卡 Easy + 复习卡随机）"
+    } else if random {
+        "批量随机评分（困难/良好/简单）"
+    } else if forget {
+        "重置为新卡"
+    } else {
+        "批量标记简单"
+    };
     let backup = make_backup().await?;
     let mut progress = |done: usize, total: usize, failed: usize| {
         emit_progress(&app, done, total, failed);
     };
-    let result = run_easy_core(decks, batch, filter, &mut progress).await?;
+    let result = run_action_core(decks, batch, filter, forget, mixed, random, &mut progress).await?;
     let _ = app.emit("deck-refresh", json!({}));
     let mut detail = format!("成功 {} / 失败 {}", result.done, result.failed);
     if let Some(e) = &result.error {
@@ -172,7 +261,7 @@ pub async fn run_easy(
         detail.push_str(&format!(" · 备份 {}", backup));
     }
     write_log(
-        "批量标记简单",
+        action,
         &format!("{} 个牌组 · {}", deck_total, scope),
         result.done as i64,
         &detail,
@@ -180,20 +269,70 @@ pub async fn run_easy(
     Ok(result)
 }
 
-/// 可独立测试的核心实现：新卡按 Easy 分批送入复习队列。
-pub async fn run_easy_core<F>(
+fn deck_terms(decks: &[String]) -> String {
+    let ors: Vec<String> = decks.iter().map(|d| deck_query(d)).collect();
+    format!("({})", ors.join(" or "))
+}
+
+/// 取卡查询统一交给 Anki 自己的搜索语法：`is:due` 用的就是 Anki 的「今天」，
+/// 不再由本地快照按 (now - crt)/86400 推算，避免跨时区/rollover 差一天。
+fn filter_query(decks: &[String], filter: Filter) -> String {
+    let base = deck_terms(decks);
+    match filter {
+        Filter::New => format!("{base} is:new"),
+        Filter::DueToday => format!("{base} is:due -is:learn"),
+        Filter::NewAndDueToday => {
+            format!("({base} is:new) or ({base} is:due -is:learn)")
+        }
+        Filter::Learn => format!("{base} is:learn"),
+        Filter::Due => format!("{base} is:due"),
+        Filter::All => base,
+    }
+}
+
+async fn find_ids(query: &str) -> Result<Vec<i64>, String> {
+    let v = ac("findCards", json!({ "query": query })).await?;
+    Ok(v.as_array()
+        .map(|a| a.iter().filter_map(|x| x.as_i64()).collect())
+        .unwrap_or_default())
+}
+
+/// 作答前二次校验：只返回「此刻仍满足队列条件」的卡。
+/// 若上一批作答后卡片状态已变化（或被手动复习过），这里会把它排除，避免重复计分。
+/// 两侧都加括号：查询里可能含 `or`，裸拼会让 `or` 把 cid 限制也绕过。
+async fn still_matching(base_query: &str, chunk: &[i64]) -> Result<Vec<i64>, String> {
+    let cid = chunk
+        .iter()
+        .map(|x| x.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    find_ids(&format!("(cid:{cid}) ({base_query})")).await
+}
+
+/// 复习卡随机评分：困难(2) / 良好(3) / 简单(4)，不含「重来」(1)——重来会把卡打回今日队列，等于没清积压。
+fn random_ease(seed: &mut u64) -> u8 {
+    *seed = seed
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
+    2 + ((*seed >> 33) % 3) as u8
+}
+
+/// 取卡改由 Anki 搜索完成（本地快照仍用于牌组树统计与分组移动等离线操作）。
+pub async fn run_action_core<F>(
     decks: Vec<String>,
     batch: Option<usize>,
     filter: Filter,
+    forget: bool,
+    mixed: bool,
+    random: bool,
     progress: &mut F,
 ) -> Result<RunResult, String>
 where
     F: FnMut(usize, usize, usize) + Send,
 {
     let batch = batch.unwrap_or(60).clamp(1, 500);
-    let ids = tauri::async_runtime::spawn_blocking(move || collection::card_ids(&decks, filter, None))
-        .await
-        .map_err(|e| e.to_string())??;
+    let query = filter_query(&decks, filter);
+    let ids = find_ids(&query).await?;
     let total = ids.len();
     if total == 0 {
         return Ok(RunResult { matched: 0, done: 0, failed: 0, error: None });
@@ -201,31 +340,92 @@ where
     let mut done = 0usize;
     let mut failed = 0usize;
     let mut first_err: Option<String> = None;
+    // 混合模式给复习卡随机评分，种子取启动时刻，避免每次运行分布完全相同。
+    let mut seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0x9E37_79B9_7F4A_7C15);
     progress(0, total, 0);
     for chunk in ids.chunks(batch) {
-        let answers: Vec<Value> = chunk
-            .iter()
-            .map(|id| json!({ "cardId": id, "ease": 4 }))
-            .collect();
-        match ac("answerCards", json!({ "answers": answers })).await {
-            Ok(v) => {
-                let ok = v
-                    .as_array()
-                    .map(|arr| arr.iter().filter(|x| x.as_bool() == Some(true)).count())
-                    .unwrap_or(0);
-                done += ok;
-                failed += chunk.len() - ok;
-                if ok < chunk.len() && first_err.is_none() {
-                    first_err = Some("部分卡片未能作答（可能已不在目标队列）".to_string());
-                }
+        let live = match still_matching(&query, chunk).await {
+            Ok(v) => v,
+            // 校验调用本身失败时不阻塞主流程，仍按计划作答，失败会体现在返回值里。
+            Err(_) => chunk.to_vec(),
+        };
+        if live.is_empty() {
+            failed += chunk.len();
+            if first_err.is_none() {
+                first_err = Some("部分卡片已不在目标队列（可能已被手动复习）".to_string());
             }
-            Err(e) => {
-                failed += chunk.len();
-                if first_err.is_none() {
-                    first_err = Some(e);
-                }
-            }
+            progress(done, total, failed);
+            continue;
         }
+        let ok = if forget {
+            match ac("forgetCards", json!({ "cards": live })).await {
+                Ok(_) => live.len(),
+                Err(e) => {
+                    failed += live.len();
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                    0
+                }
+            }
+        } else {
+            // 混合模式：新卡按 Easy，复习卡随机（困难/良好/简单）。先在这批卡里区分出新卡。
+            let answers: Vec<Value> = if mixed {
+                let cid = live
+                    .iter()
+                    .map(|x| x.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                let new_ids = match find_ids(&format!("cid:{cid} is:new")).await {
+                    Ok(v) => v,
+                    Err(e) => {
+                        failed += live.len();
+                        if first_err.is_none() {
+                            first_err = Some(format!("无法区分新卡与复习卡：{e}"));
+                        }
+                        progress(done, total, failed);
+                        continue;
+                    }
+                };
+                live.iter()
+                    .map(|id| {
+                        let ease = if new_ids.contains(id) { 4 } else { random_ease(&mut seed) };
+                        json!({ "cardId": id, "ease": ease })
+                    })
+                    .collect()
+            } else if random {
+                live.iter()
+                    .map(|id| json!({ "cardId": id, "ease": random_ease(&mut seed) }))
+                    .collect()
+            } else {
+                live.iter()
+                    .map(|id| json!({ "cardId": id, "ease": 4 }))
+                    .collect()
+            };
+            match ac("answerCards", json!({ "answers": answers })).await {
+                Ok(v) => {
+                    let ok = v
+                        .as_array()
+                        .map(|arr| arr.iter().filter(|x| x.as_bool() == Some(true)).count())
+                        .unwrap_or(0);
+                    if ok < live.len() && first_err.is_none() {
+                        first_err = Some("部分卡片未能作答（可能已不在目标队列）".to_string());
+                    }
+                    ok
+                }
+                Err(e) => {
+                    if first_err.is_none() {
+                        first_err = Some(e);
+                    }
+                    0
+                }
+            }
+        };
+        done += ok;
+        failed += chunk.len() - ok;
         progress(done, total, failed);
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
@@ -740,6 +940,12 @@ pub struct BackupInfo {
     pub size: u64,
     pub files: u32,
     pub has_wal: bool,
+}
+
+/// 当前备份根目录，供界面展示，避免把路径写死在 UI 文案里。
+#[tauri::command]
+pub fn backup_root_path() -> String {
+    backup_root().display().to_string()
 }
 
 /// 列出本地整库备份；只读目录元数据，不会覆盖或修改任何备份。

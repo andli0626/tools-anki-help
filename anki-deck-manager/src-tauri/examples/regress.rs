@@ -52,7 +52,7 @@ fn main() {
             let mut cb = |d: usize, t: usize, f: usize| {
                 println!("[{deck}] progress {d}/{t} failed={f}");
             };
-            match anki::run_easy_core(vec![deck.clone()], Some(60), filter, &mut cb).await {
+            match anki::run_action_core(vec![deck.clone()], Some(60), filter, false, false, false, &mut cb).await {
                 Ok(r) => println!(
                     "[{deck}] RESULT matched={} done={} failed={} err={:?}",
                     r.matched, r.done, r.failed, r.error
