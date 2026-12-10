@@ -3,11 +3,11 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>AnkiHub 1.1.2 — 把 Anki 牌组，放到一张更清楚的桌面上</title>
+<title>AnkiHub 1.1.5 — 把 Anki 牌组，放到一张更清楚的桌面上</title>
 <meta name="description" content="AnkiHub 是 macOS 与 Windows 上的 Anki 桌面管理器：批量处理新卡与今日到期复习卡、移动分组、重命名、删除牌组，写前自动备份。">
 <meta name="theme-color" content="#f5f5f7">
 <link rel="icon" href="assets/icon.png">
-<meta property="og:title" content="AnkiHub 1.1.2 — Anki 牌组桌面管理器">
+<meta property="og:title" content="AnkiHub 1.1.5 — Anki 牌组桌面管理器">
 <meta property="og:description" content="批量新卡 / 复习卡、同步最新牌组、分组管理（移动 / 挂载 / 合并）、重命名与删除。macOS 与 Windows 免费下载。">
 <meta property="og:type" content="website">
 <meta property="og:image" content="https://andli0626.github.io/tools-anki-help/assets/icon-og.png">
@@ -241,7 +241,7 @@ body::before{
 .mini-table .r.sel b{color:#0b5cbf}
 
 /* status panel */
-.seg{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:4px;border-radius:12px;background:rgba(0,0,0,.05);margin-bottom:14px}
+.seg{display:grid;grid-template-columns:repeat(auto-fit,minmax(0,1fr));gap:4px;padding:4px;border-radius:12px;background:rgba(0,0,0,.05);margin-bottom:14px}
 .seg div{padding:9px 10px;border-radius:9px;font-size:11.5px;text-align:center;color:var(--muted);display:flex;align-items:center;justify-content:center;gap:7px}
 .seg div b{font-family:var(--mono);font-size:9.5px;background:rgba(0,0,0,.06);padding:1px 5px;border-radius:99px;color:var(--faint);font-weight:500}
 .seg div.on{background:#fff;color:var(--ink);box-shadow:0 2px 8px rgba(0,0,0,.09);font-weight:550}
@@ -469,7 +469,7 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
     <div class="nav-cta">
       <a class="ghost-link" href="https://github.com/andli0626/tools-anki-help" target="_blank" rel="noopener">GitHub</a>
       <a class="mini-cta" href="#download">
-        下载 1.1.2
+        下载 1.1.5
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2v8m0 0 3-3m-3 3-3-3M3 12h10"/></svg>
       </a>
     </div>
@@ -480,11 +480,11 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
   <div class="wrap">
     <div class="kicker"><span class="dot"></span>Anki 桌面管理器 · macOS + Windows · 完全本地</div>
     <h1>牌组里的卡片，<br><em>一键</em>回到复习队列。</h1>
-    <p class="hero-sub">AnkiHub 把 Anki 的牌组、新卡和今日到期复习卡，搬进一张更清楚的桌面面板。批量标 Easy、移动分组、重命名与删除，写前自动备份，每一步都有日志。</p>
+    <p class="hero-sub">AnkiHub 把 Anki 的牌组、新卡和今日到期复习卡，搬进一张更清楚的桌面面板。新卡标 Easy、复习卡随机评分、两类一起跑，另有分组移动、重命名与删除，写前自动备份，每一步都有日志。</p>
     <div class="hero-actions">
       <a class="btn btn-primary" href="#download">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2v8m0 0 3-3m-3 3-3-3M3 12h10"/></svg>
-        下载 AnkiHub 1.1.2
+        下载 AnkiHub 1.1.5
       </a>
       <a class="btn btn-glass" href="#batch">先看怎么用</a>
     </div>
@@ -504,7 +504,7 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
         <div class="mock-title">AnkiHub</div>
         <div class="mock-status">
           <span class="conn-pill"><b></b>AnkiConnect v6</span>
-          <span>v1.1.2</span>
+          <span>v1.1.5</span>
         </div>
       </div>
       <div class="mock-body">
@@ -609,41 +609,43 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
   <section class="section" id="batch">
     <div class="reveal">
       <div class="eyebrow">02 / 批量处理</div>
-      <h2>新卡和复习卡，<em>两套默认方案</em>。</h2>
-      <p class="lead">「处理对象」放在最上面。默认处理新卡：选中牌组 → 标 Easy → 进入复习队列。切到今日到期复习卡，同一套流程原地复用，只碰今天该复习的卡片。</p>
+      <h2>新卡和复习卡，<em>三档处理对象</em>。</h2>
+      <p class="lead">「处理对象」放在最上面：新卡、今日到期复习卡、或两者一起。新卡默认标 Easy 进复习队列；复习卡默认随机评分（困难 / 良好 / 简单）；第三档一次把两类都跑完。</p>
     </div>
     <div class="split rev">
       <div class="panel reveal">
-        <div class="panel-label"><span>STATUS · BATCH</span><b>默认：新卡</b></div>
+        <div class="panel-label"><span>STATUS · BATCH</span><b>复习卡：默认随机评分</b></div>
         <div class="seg">
           <div>新卡 <b>184</b></div>
           <div class="on">今日到期复习卡 <b>250</b></div>
+          <div>新卡 + 复习卡 <b>434</b></div>
         </div>
         <div class="flow">
           <span class="chip">2 个牌组</span><span class="arrow">→</span>
-          <span class="chip easy">Easy · ease=4</span><span class="arrow">→</span>
-          <span class="chip">进入复习队列</span>
+          <span class="chip easy">随机 · 困难/良好/简单</span><span class="arrow">→</span>
+          <span class="chip">写入 revlog</span>
           <span class="hit">命中 250 张</span>
         </div>
         <div class="exec">
           <div class="line"><span>范围</span><b>2 个牌组</b></div>
-          <div class="line"><span>操作</span><b>Easy 简单</b></div>
+          <div class="line"><span>操作</span><b>随机评分</b></div>
           <div class="line"><span>命中</span><b>250 张（今日到期）</b></div>
           <div class="line"><span>备份</span><span class="green">执行前自动</span></div>
           <div class="cta">
             <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2v8m0 0 3-3m-3 3-3-3M3 12h10"/></svg>
-            一键标记 250 张复习卡为简单
+            随机评分 250 张复习卡
           </div>
         </div>
-        <div class="tip">⚠ 只处理今天到期 / 逾期的复习卡，未来复习卡不受影响；Easy 会按原间隔 × Easy 系数顺延。</div>
+        <div class="tip">⚠ 只处理今天到期 / 逾期的复习卡，未来复习卡不受影响；随机评分在困难 / 良好 / 简单中取，不含「重来」。</div>
       </div>
       <div class="copy reveal">
-        <h3>默认不是「全部」，是「新卡 → Easy」</h3>
-        <p>打开就能按默认方案执行：不碰学习中的卡，不碰未来复习卡，只把当前牌组里的新卡送进复习队列。想改口径，再切到复习卡。</p>
+        <h3>默认不是「全部」：新卡 Easy，复习卡随机</h3>
+        <p>新卡不碰学习中的卡、不碰未来复习卡，直接按 Easy 送进复习队列；复习卡按随机评分作答，避免整批同一个评分把间隔拉偏。要一次清完两类，切到「新卡 + 复习卡」。</p>
         <ul>
           <li><span class="tick">✓</span>复习卡口径 <b>is:due</b>，只算今天到期与逾期</li>
           <li><span class="tick">✓</span>按 60 张一批分开执行，失败逐卡计数，不中断整批</li>
-          <li><span class="tick">✓</span>结果写 revlog，等同于一次真实作答</li>
+          <li><span class="tick">✓</span>结果写 revlog，等同于一次真实作答；不想打分可切「重置为新卡」</li>
+          <li><span class="tick">✓</span>「新卡 + 复习卡」一次备份、一次执行，命中数按两类拆开展示</li>
           <li><span class="tick">✓</span>执行前自动备份，日志保留错误文本</li>
         </ul>
         <div class="note">一次 614 张新卡批量的实测中全部成功；复习卡批次实测 2,116 张，0 失败。</div>
@@ -788,7 +790,7 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
     <div class="download-head reveal">
       <div class="v">
         <img src="assets/icon.png" alt="AnkiHub 图标">
-        <div><b>AnkiHub</b><span>v1.1.2 · 2026-12-08</span></div>
+        <div><b>AnkiHub</b><span>v1.1.5 · 2026-12-10</span></div>
       </div>
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
         <span class="badge-ver">LATEST</span>
@@ -803,20 +805,20 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
           <span>macOS</span>
         </div>
         <h3>macOS · Universal</h3>
-        <p class="meta">AnkiHub_1.1.2_universal.dmg · 13.7 MB</p>
+        <p class="meta">AnkiHub_1.1.5_universal.dmg · 13.7 MB</p>
         <div class="spec">
           <div>系统<b>macOS 11+</b></div>
           <div>架构<b>arm64 + x64</b></div>
           <div>签名<b>未公证</b></div>
         </div>
-        <a class="btn btn-primary" href="https://github.com/andli0626/tools-anki-help/releases/download/v1.1.2/AnkiHub_1.1.2_universal.dmg">
+        <a class="btn btn-primary" href="https://github.com/andli0626/tools-anki-help/releases/download/v1.1.5/AnkiHub_1.1.5_universal.dmg">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2v8m0 0 3-3m-3 3-3-3M3 12h10"/></svg>
           下载 dmg
         </a>
         <div class="checks">
           <details>
             <summary>SHA-256</summary>
-            <div class="sha"><span>d21d1ba7361e30b375c5a2c8f67f3208a085e48c0b752009b790a00bd45871e8</span><button class="copy" data-copy="d21d1ba7361e30b375c5a2c8f67f3208a085e48c0b752009b790a00bd45871e8">复制</button></div>
+            <div class="sha"><span>bb84e28e0b705d5d934c2d71f6f1c8406d77fde9aaf3bf6eb110437e8d5b9bc8</span><button class="copy" data-copy="bb84e28e0b705d5d934c2d71f6f1c8406d77fde9aaf3bf6eb110437e8d5b9bc8">复制</button></div>
           </details>
         </div>
       </div>
@@ -827,21 +829,21 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
           <span>Windows</span>
         </div>
         <h3>Windows · x64</h3>
-        <p class="meta">AnkiHub_1.1.2_x64-setup.exe · 4.1 MB</p>
+        <p class="meta">AnkiHub_1.1.5_x64-setup.exe · 4.1 MB</p>
         <div class="spec">
           <div>系统<b>Windows 10/11</b></div>
           <div>架构<b>x64</b></div>
           <div>安装<b>NSIS / MSI</b></div>
         </div>
-        <a class="btn btn-primary" href="https://github.com/andli0626/tools-anki-help/releases/download/v1.1.2/AnkiHub_1.1.2_x64-setup.exe">
+        <a class="btn btn-primary" href="https://github.com/andli0626/tools-anki-help/releases/download/v1.1.5/AnkiHub_1.1.5_x64-setup.exe">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2v8m0 0 3-3m-3 3-3-3M3 12h10"/></svg>
           下载 exe
         </a>
-        <a class="sub-link" href="https://github.com/andli0626/tools-anki-help/releases/download/v1.1.2/AnkiHub_1.1.2_x64_en-US.msi">也可下载 MSI · 5.9 MB ↗</a>
+        <a class="sub-link" href="https://github.com/andli0626/tools-anki-help/releases/download/v1.1.5/AnkiHub_1.1.5_x64_en-US.msi">也可下载 MSI · 5.9 MB ↗</a>
         <div class="checks">
           <details>
             <summary>SHA-256</summary>
-            <div class="sha"><span>59e579cc1214f45a32232c6b162b2fe9ef390e08521ee742bef7164149d13891</span><button class="copy" data-copy="59e579cc1214f45a32232c6b162b2fe9ef390e08521ee742bef7164149d13891">复制</button></div>
+            <div class="sha"><span>c23872998b4f6b00d72cdb8f6aedeba939684f98c99269ed5171f5c8f1be73a3</span><button class="copy" data-copy="c23872998b4f6b00d72cdb8f6aedeba939684f98c99269ed5171f5c8f1be73a3">复制</button></div>
           </details>
         </div>
       </div>
@@ -863,7 +865,7 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
       <div class="inst reveal">
         <h3>macOS <span class="os">UNIVERSAL DMG</span></h3>
         <ol>
-          <li>双击 <b>AnkiHub_1.1.2_universal.dmg</b> 挂载，把 <b>AnkiHub.app</b> 拖进「应用程序」。</li>
+          <li>双击 <b>AnkiHub_1.1.5_universal.dmg</b> 挂载，把 <b>AnkiHub.app</b> 拖进「应用程序」。</li>
           <li>首次打开用 <b>右键 → 打开 → 再点一次「打开」</b>。应用未做开发者签名与公证，Gatekeeper 会拦一次。</li>
           <li>确认 Anki 正在运行、AnkiConnect 已安装，打开 AnkiHub，顶部出现「已连接」即成功。</li>
           <li>先点「立即备份」跑一次，再执行第一条批量操作。</li>
@@ -872,7 +874,7 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
       <div class="inst reveal">
         <h3>Windows <span class="os">X64 SETUP</span></h3>
         <ol>
-          <li>运行 <b>AnkiHub_1.1.2_x64-setup.exe</b>，按向导完成安装；也可以改用 msi。</li>
+          <li>运行 <b>AnkiHub_1.1.5_x64-setup.exe</b>，按向导完成安装；也可以改用 msi。</li>
           <li>若 SmartScreen 提示「Windows 已保护你的电脑」，点 <b>更多信息 → 仍要运行</b>。</li>
           <li>确认 Anki 正在运行、AnkiConnect 已安装，打开 AnkiHub，顶部出现「已连接」即成功。</li>
           <li>先点「立即备份」跑一次，再执行第一条批量操作。</li>
@@ -884,12 +886,39 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
   <section class="section" id="updates">
     <div class="reveal">
       <div class="eyebrow">07 / 版本更新</div>
-      <h2>1.1.2：发布页，<em>跟着版本走</em>。</h2>
-      <p class="lead">1.1.2 把产品发布页整个对齐到当前版本：下载直链、安装包体积与 SHA-256 全部指向 1.1.2，更新日志补齐 1.0.3 到 1.1.2 的每次变化；安装包重新构建并重发，功能与 1.1.1 一致。</p>
+      <h2>1.1.5：复习卡默认<em>随机评分</em>。</h2>
+      <p class="lead">这一版把复习卡的默认动作从「重置为新卡」改成随机评分，并新增「新卡 + 复习卡」一次处理；备份目录也迁到外置盘。三批改动合并发布，安装包与更新包全量重建。</p>
     </div>
     <div class="log">
       <div class="log-item now reveal">
-        <div class="log-top"><b>1.1.2</b><em>当前版本</em><time>2026-12-08</time></div>
+        <div class="log-top"><b>1.1.5</b><em>当前版本</em><time>2026-12-10</time></div>
+        <h4>复习卡默认随机评分</h4>
+        <ul>
+          <li>「今日到期复习卡」默认操作改为随机评分：困难 / 良好 / 简单随机，不含「重来」</li>
+          <li>Easy 与「重置为新卡」保留可手动切换；新卡模式不显示随机评分</li>
+          <li>默认方案、执行面板、按钮与确认弹窗同步显示随机评分口径</li>
+        </ul>
+      </div>
+      <div class="log-item reveal">
+        <div class="log-top"><b>1.1.4</b><time>2026-12-09</time></div>
+        <h4>新增「新卡 + 复习卡」混合处理</h4>
+        <ul>
+          <li>处理对象增加第三档，一次备份、一次执行同时处理新卡与今日到期复习卡</li>
+          <li>混合模式：新卡按 Easy，复习卡随机困难 / 良好 / 简单；命中数按两类拆开展示</li>
+          <li>修掉二次校验里 <code>or</code> 绕过 cid 限制的隐患，已被手动复习的卡不再重复计分</li>
+        </ul>
+      </div>
+      <div class="log-item reveal">
+        <div class="log-top"><b>1.1.3</b><time>2026-12-09</time></div>
+        <h4>到期口径修正与备份目录迁移</h4>
+        <ul>
+          <li>「今天」改由 Anki 搜索语法判定（<code>is:due -is:learn</code>），跨时区、改过 rollover 也不差一天</li>
+          <li>新增「重置为新卡」（forgetCards）：不计分、不写 revlog，到期积压立即清零</li>
+          <li>默认备份目录迁到外置盘 <code>/Volumes/SanDis1TB/anki笔记/AnkiDeckManager</code>，可用 <code>ANKIHUB_BACKUP_DIR</code> 覆盖；盘不在时写操作直接中止</li>
+        </ul>
+      </div>
+      <div class="log-item reveal">
+        <div class="log-top"><b>1.1.2</b><time>2026-12-08</time></div>
         <h4>发布页重做与安装包重发</h4>
         <ul>
           <li>发布页版本、下载直链、体积与 SHA-256 全部同步到 1.1.2</li>
@@ -1083,10 +1112,10 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
     <h2>把整理牌组的时间，<br><em>还给复习</em>。</h2>
     <p>免费、本地、不登录。装好之后，它就在桌面里安静地等你。</p>
     <div class="hero-actions">
-      <a class="btn btn-primary" href="#download">下载 AnkiHub 1.1.2</a>
+      <a class="btn btn-primary" href="#download">下载 AnkiHub 1.1.5</a>
       <a class="btn btn-glass" href="https://github.com/andli0626/tools-anki-help" target="_blank" rel="noopener">查看源码</a>
     </div>
-    <div class="final-meta">macOS 11+ · Windows 10/11 x64 · v1.1.2 · 2026-12-08</div>
+    <div class="final-meta">macOS 11+ · Windows 10/11 x64 · v1.1.5 · 2026-12-10</div>
   </div>
 </section>
 
