@@ -22,6 +22,9 @@ fn main() {
             anki::backup_root_path,
             anki::open_backup_dir,
             anki::logs,
+            anki::retention_settings,
+            anki::set_retention_days,
+            anki::clear_all_backups_and_logs,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -4,6 +4,7 @@ use serde_json::{json, Value};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
@@ -45,6 +46,245 @@ fn backup_root() -> PathBuf {
 
 fn log_path() -> PathBuf {
     backup_root().join("operations.jsonl")
+}
+
+// —— 备份 / 日志保留策略 ——
+const DEFAULT_RETENTION_DAYS: u32 = 7;
+const MIN_RETENTION_DAYS: u32 = 1;
+const MAX_RETENTION_DAYS: u32 = 365;
+
+#[derive(Serialize, Deserialize, Clone)]
+struct AppSettings {
+    #[serde(default = "default_retention_days")]
+    retention_days: u32,
+}
+
+fn default_retention_days() -> u32 {
+    DEFAULT_RETENTION_DAYS
+}
+
+fn settings_path() -> PathBuf {
+    dirs::config_dir()
+        .map(|d| d.join("AnkiHub").join("settings.json"))
+        .unwrap_or_else(|| backup_root().join("settings.json"))
+}
+
+fn load_settings() -> AppSettings {
+    let days = fs::read_to_string(settings_path())
+        .ok()
+        .and_then(|s| serde_json::from_str::<AppSettings>(&s).ok())
+        .map(|s| s.retention_days)
+        .unwrap_or(DEFAULT_RETENTION_DAYS);
+    AppSettings {
+        retention_days: days.clamp(MIN_RETENTION_DAYS, MAX_RETENTION_DAYS),
+    }
+}
+
+fn save_settings(settings: &AppSettings) -> Result<(), String> {
+    let path = settings_path();
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("保存设置失败（{}）：{e}", parent.display()))?;
+    }
+    let text = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
+    fs::write(&path, text).map_err(|e| format!("保存设置失败：{e}"))
+}
+
+fn parse_local_ts(text: &str, fmt: &str) -> Option<i64> {
+    chrono::NaiveDateTime::parse_from_str(text, fmt)
+        .ok()
+        .and_then(|n| n.and_local_timezone(chrono::Local).single())
+        .map(|d| d.timestamp())
+}
+
+fn backup_name_ts(name: &str) -> Option<i64> {
+    parse_local_ts(name, "%Y%m%d-%H%M%S")
+}
+
+fn dir_size(path: &Path) -> u64 {
+    fs::read_dir(path)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter_map(|e| e.metadata().ok())
+                .filter(|m| m.is_file())
+                .map(|m| m.len())
+                .sum()
+        })
+        .unwrap_or(0)
+}
+
+/// 删除备份根目录下超过保留天数的备份文件夹（仅处理时间戳命名的 AnkiHub 备份目录）
+fn prune_backups_in(root: &Path, days: u32, now_ts: i64) -> (usize, u64) {
+    let cutoff = now_ts - (days as i64) * 86_400;
+    let mut removed = 0usize;
+    let mut freed = 0u64;
+    let Ok(entries) = fs::read_dir(root) else {
+        return (0, 0);
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let Some(ts) = backup_name_ts(name) else {
+            continue;
+        };
+        if ts < cutoff {
+            let size = dir_size(&path);
+            if fs::remove_dir_all(&path).is_ok() {
+                removed += 1;
+                freed += size;
+            }
+        }
+    }
+    (removed, freed)
+}
+
+/// 删除操作日志中超过保留天数的记录，保留无法解析时间的行
+fn prune_logs_in(path: &Path, days: u32, now_ts: i64) -> usize {
+    let Ok(content) = fs::read_to_string(path) else {
+        return 0;
+    };
+    let cutoff = now_ts - (days as i64) * 86_400;
+    let mut kept: Vec<&str> = Vec::new();
+    let mut removed = 0usize;
+    for line in content.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let keep = serde_json::from_str::<LogEntry>(line)
+            .ok()
+            .and_then(|e| parse_local_ts(&e.time, "%Y-%m-%d %H:%M:%S"))
+            .map(|ts| ts >= cutoff)
+            .unwrap_or(true);
+        if keep {
+            kept.push(line);
+        } else {
+            removed += 1;
+        }
+    }
+    if removed > 0 {
+        let mut out = kept.join("\n");
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        let _ = fs::write(path, out);
+    }
+    removed
+}
+
+fn prune_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
+/// 按当前保留策略清理过期备份与日志，返回（清理备份数，清理日志条数，释放字节数）
+fn prune_all() -> (usize, usize, u64) {
+    // 多个命令可能同时触发清理（例如启动时并行读取备份与日志），串行执行避免互相覆盖
+    let _guard = prune_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let days = load_settings().retention_days;
+    let now_ts = chrono::Local::now().timestamp();
+    let (backups, freed) = prune_backups_in(&backup_root(), days, now_ts);
+    let logs = prune_logs_in(&log_path(), days, now_ts);
+    (backups, logs, freed)
+}
+
+#[derive(Serialize, Clone)]
+pub struct RetentionInfo {
+    pub days: u32,
+    pub default_days: u32,
+    pub min_days: u32,
+    pub max_days: u32,
+}
+
+#[derive(Serialize, Clone)]
+pub struct RetentionSaveResult {
+    pub days: u32,
+    pub removed_backups: usize,
+    pub removed_logs: usize,
+    pub freed: u64,
+}
+
+#[derive(Serialize, Clone)]
+pub struct ClearResult {
+    pub backups: usize,
+    pub logs: usize,
+    pub freed: u64,
+}
+
+/// 读取当前保留天数设置（默认 7 天）
+#[tauri::command]
+pub fn retention_settings() -> RetentionInfo {
+    RetentionInfo {
+        days: load_settings().retention_days,
+        default_days: DEFAULT_RETENTION_DAYS,
+        min_days: MIN_RETENTION_DAYS,
+        max_days: MAX_RETENTION_DAYS,
+    }
+}
+
+/// 保存保留天数并立即清理一次过期备份与日志
+#[tauri::command]
+pub fn set_retention_days(days: u32) -> Result<RetentionSaveResult, String> {
+    if !(MIN_RETENTION_DAYS..=MAX_RETENTION_DAYS).contains(&days) {
+        return Err(format!(
+            "保留天数需在 {MIN_RETENTION_DAYS}–{MAX_RETENTION_DAYS} 天之间"
+        ));
+    }
+    save_settings(&AppSettings { retention_days: days })?;
+    let (removed_backups, removed_logs, freed) = prune_all();
+    Ok(RetentionSaveResult {
+        days,
+        removed_backups,
+        removed_logs,
+        freed,
+    })
+}
+
+fn clear_all_in(root: &Path) -> Result<ClearResult, String> {
+    let mut backups = 0usize;
+    let mut logs = 0usize;
+    let mut freed = 0u64;
+    if root.exists() {
+        let entries = fs::read_dir(root).map_err(|e| format!("读取备份目录失败：{e}"))?;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                let is_backup = path.join("collection.anki2").exists()
+                    || path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .and_then(backup_name_ts)
+                        .is_some();
+                if !is_backup {
+                    continue;
+                }
+                let size = dir_size(&path);
+                fs::remove_dir_all(&path)
+                    .map_err(|e| format!("删除备份失败（{}）：{e}", path.display()))?;
+                backups += 1;
+                freed += size;
+            } else if path.file_name().and_then(|n| n.to_str()) == Some("operations.jsonl") {
+                let size = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                let count = fs::read_to_string(&path)
+                    .map(|c| c.lines().filter(|l| !l.trim().is_empty()).count())
+                    .unwrap_or(0);
+                fs::remove_file(&path).map_err(|e| format!("删除操作日志失败：{e}"))?;
+                logs = count;
+                freed += size;
+            }
+        }
+    }
+    Ok(ClearResult { backups, logs, freed })
+}
+
+/// 一键清空所有备份与操作日志（保留备份根目录与保留策略设置）
+#[tauri::command]
+pub async fn clear_all_backups_and_logs() -> Result<ClearResult, String> {
+    clear_all_in(&backup_root())
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -103,6 +343,8 @@ fn backup_dir() -> Result<PathBuf, String> {
         }
         match copy_collection_files(&src, &dir) {
             Ok(()) => {
+                // 备份成功后按保留策略循环清理旧备份与过期日志，避免备份目录无限膨胀
+                let _ = prune_all();
                 return Ok(dir);
             }
             Err(e) => {
@@ -951,6 +1193,8 @@ pub fn backup_root_path() -> String {
 /// 列出本地整库备份；只读目录元数据，不会覆盖或修改任何备份。
 #[tauri::command]
 pub async fn backups() -> Result<Vec<BackupInfo>, String> {
+    // 打开备份页 / 启动应用时顺带执行一次过期清理
+    let _ = prune_all();
     let root = backup_root();
     if !root.exists() {
         return Ok(Vec::new());
@@ -1026,6 +1270,8 @@ pub async fn make_backup() -> Result<String, String> {
 
 #[tauri::command]
 pub async fn logs(limit: Option<usize>) -> Result<Vec<LogEntry>, String> {
+    // 日志读取时同样按保留策略清理过期记录
+    let _ = prune_all();
     let limit = limit.unwrap_or(100);
     let path = log_path();
     if !path.exists() {
@@ -1041,4 +1287,106 @@ pub async fn logs(limit: Option<usize>) -> Result<Vec<LogEntry>, String> {
     }
     out.reverse();
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "ankihub-test-{tag}-{}-{}",
+            std::process::id(),
+            chrono::Local::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn prune_backups_removes_only_expired_timestamp_dirs() {
+        let root = temp_dir("prune-backups");
+        let now = chrono::Local::now();
+        let old = now - chrono::TimeDelta::try_days(10).unwrap();
+        let recent = now - chrono::TimeDelta::try_days(2).unwrap();
+        let old_dir = root.join(old.format("%Y%m%d-%H%M%S").to_string());
+        let recent_dir = root.join(recent.format("%Y%m%d-%H%M%S").to_string());
+        let other_dir = root.join("manual-folder");
+        fs::create_dir_all(&old_dir).unwrap();
+        fs::create_dir_all(&recent_dir).unwrap();
+        fs::create_dir_all(&other_dir).unwrap();
+        fs::write(old_dir.join("collection.anki2"), vec![0u8; 128]).unwrap();
+        fs::write(recent_dir.join("collection.anki2"), vec![0u8; 64]).unwrap();
+
+        let (removed, freed) = prune_backups_in(&root, 7, now.timestamp());
+        assert_eq!(removed, 1);
+        assert_eq!(freed, 128);
+        assert!(!old_dir.exists());
+        assert!(recent_dir.exists());
+        assert!(other_dir.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn clear_all_removes_backups_and_logs_only() {
+        let root = temp_dir("clear-all");
+        let backup_a = root.join("20261218-100000");
+        let backup_b = root.join("20261219-100000");
+        let other = root.join("keep-me");
+        fs::create_dir_all(&backup_a).unwrap();
+        fs::create_dir_all(&backup_b).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        fs::write(backup_a.join("collection.anki2"), vec![0u8; 32]).unwrap();
+        fs::write(backup_b.join("collection.anki2"), vec![0u8; 64]).unwrap();
+        fs::write(other.join("note.txt"), b"keep").unwrap();
+        let log = root.join("operations.jsonl");
+        fs::write(&log, "{\"a\":1}\n{\"a\":2}\n").unwrap();
+
+        let r = clear_all_in(&root).unwrap();
+        assert_eq!(r.backups, 2);
+        assert_eq!(r.logs, 2);
+        assert_eq!(r.freed, 32 + 64 + 16);
+        assert!(!backup_a.exists());
+        assert!(!backup_b.exists());
+        assert!(!log.exists());
+        assert!(other.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prune_logs_keeps_recent_and_unparsable_lines() {
+        let root = temp_dir("prune-logs");
+        let path = root.join("operations.jsonl");
+        let now = chrono::Local::now();
+        let old = now - chrono::TimeDelta::try_days(10).unwrap();
+        let recent = now - chrono::TimeDelta::try_days(1).unwrap();
+        let lines = [
+            serde_json::to_string(&LogEntry {
+                time: old.format("%Y-%m-%d %H:%M:%S").to_string(),
+                action: "旧操作".into(),
+                scope: "整库".into(),
+                count: 1,
+                result: "成功".into(),
+            })
+            .unwrap(),
+            serde_json::to_string(&LogEntry {
+                time: recent.format("%Y-%m-%d %H:%M:%S").to_string(),
+                action: "新操作".into(),
+                scope: "整库".into(),
+                count: 2,
+                result: "成功".into(),
+            })
+            .unwrap(),
+            "not-json".to_string(),
+        ];
+        fs::write(&path, lines.join("\n") + "\n").unwrap();
+
+        let removed = prune_logs_in(&path, 7, now.timestamp());
+        assert_eq!(removed, 1);
+        let left = fs::read_to_string(&path).unwrap();
+        assert!(!left.contains("旧操作"));
+        assert!(left.contains("新操作"));
+        assert!(left.contains("not-json"));
+        let _ = fs::remove_dir_all(&root);
+    }
 }
