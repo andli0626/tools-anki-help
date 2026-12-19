@@ -30,18 +30,47 @@ async fn ac(action: &str, params: Value) -> Result<Value, String> {
     Ok(v["result"].clone())
 }
 
-/// 备份根目录默认放在外置盘上，与 Anki 笔记库同盘，避免占用系统盘。
-/// 需要临时换盘时可用环境变量 `ANKIHUB_BACKUP_DIR` 覆盖，不必重新打包。
-const DEFAULT_BACKUP_ROOT: &str = "/Volumes/SanDis1TB/anki笔记/AnkiDeckManager";
+/// 备份根目录默认放在用户目录下，避免外置盘未挂载导致首次安装即写入失败。
+/// 用户可在「备份与日志 / 设置」页手动改路径（保存到 settings.json），
+/// 例如指到外置盘与 Anki 笔记库同盘；环境变量 `ANKIHUB_BACKUP_DIR` 优先级最高。
+const HOME_BACKUP_ROOT: &str = "~/AnkiBackups/AnkiDeckManager";
+/// 可选的旧外置盘路径，仍作为一个快捷切换项提供给用户（非默认）。
+const EXTERNAL_BACKUP_ROOT: &str = "/Volumes/SanDis1TB/anki笔记/AnkiDeckManager";
+
+/// 默认备份根目录：优先用户目录，保证首次安装即可写；用户可手动改回外置盘。
+fn default_backup_root() -> PathBuf {
+    expand_user_path(HOME_BACKUP_ROOT)
+}
+
+/// 把用户输入的 `~/...` 展开为绝对路径；其余路径原样返回。
+fn expand_user_path(input: &str) -> PathBuf {
+    let text = input.trim();
+    if text == "~" || text.starts_with("~/") || text.starts_with("~\\") {
+        if let Some(home) = dirs::home_dir() {
+            let rest = text
+                .strip_prefix('~')
+                .unwrap_or(text)
+                .trim_start_matches(|c| c == '/' || c == '\\');
+            return home.join(rest);
+        }
+    }
+    PathBuf::from(text)
+}
 
 fn backup_root() -> PathBuf {
     if let Ok(custom) = std::env::var("ANKIHUB_BACKUP_DIR") {
         let custom = custom.trim();
         if !custom.is_empty() {
-            return PathBuf::from(custom);
+            return expand_user_path(custom);
         }
     }
-    PathBuf::from(DEFAULT_BACKUP_ROOT)
+    if let Some(custom) = load_settings().backup_root {
+        let custom = custom.trim();
+        if !custom.is_empty() {
+            return expand_user_path(custom);
+        }
+    }
+    default_backup_root()
 }
 
 fn log_path() -> PathBuf {
@@ -57,6 +86,9 @@ const MAX_RETENTION_DAYS: u32 = 365;
 struct AppSettings {
     #[serde(default = "default_retention_days")]
     retention_days: u32,
+    /// 用户手动设置的备份目录；None 表示使用默认（外置盘）路径。
+    #[serde(default)]
+    backup_root: Option<String>,
 }
 
 fn default_retention_days() -> u32 {
@@ -66,18 +98,24 @@ fn default_retention_days() -> u32 {
 fn settings_path() -> PathBuf {
     dirs::config_dir()
         .map(|d| d.join("AnkiHub").join("settings.json"))
-        .unwrap_or_else(|| backup_root().join("settings.json"))
+        .or_else(|| dirs::home_dir().map(|h| h.join("AnkiHub").join("settings.json")))
+        .unwrap_or_else(|| PathBuf::from("settings.json"))
 }
 
 fn load_settings() -> AppSettings {
-    let days = fs::read_to_string(settings_path())
+    let mut settings = fs::read_to_string(settings_path())
         .ok()
         .and_then(|s| serde_json::from_str::<AppSettings>(&s).ok())
-        .map(|s| s.retention_days)
-        .unwrap_or(DEFAULT_RETENTION_DAYS);
-    AppSettings {
-        retention_days: days.clamp(MIN_RETENTION_DAYS, MAX_RETENTION_DAYS),
-    }
+        .unwrap_or(AppSettings {
+            retention_days: DEFAULT_RETENTION_DAYS,
+            backup_root: None,
+        });
+    settings.retention_days = settings.retention_days.clamp(MIN_RETENTION_DAYS, MAX_RETENTION_DAYS);
+    settings.backup_root = settings
+        .backup_root
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty());
+    settings
 }
 
 fn save_settings(settings: &AppSettings) -> Result<(), String> {
@@ -208,6 +246,135 @@ pub struct RetentionSaveResult {
     pub freed: u64,
 }
 
+// —— 备份目录手动设置 ——
+#[derive(Serialize, Clone)]
+pub struct BackupSettingsInfo {
+    pub path: String,
+    pub default_path: String,
+    pub home_path: String,
+    pub app_data_path: String,
+    /// 可选的外置盘路径（旧默认），供用户快捷切换；非默认。
+    pub external_path: String,
+    /// env / custom / default
+    pub source: String,
+    pub exists: bool,
+    pub writable: bool,
+    pub error: Option<String>,
+    pub env_override: bool,
+}
+
+#[derive(Serialize, Clone)]
+pub struct BackupSettingsSaveResult {
+    pub path: String,
+    pub source: String,
+    pub exists: bool,
+    pub writable: bool,
+}
+
+fn env_backup_override() -> bool {
+    std::env::var("ANKIHUB_BACKUP_DIR")
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false)
+}
+
+/// 只读检查目录是否存在、可写；不会创建目录。
+fn backup_root_status(path: &Path) -> (bool, bool, Option<String>) {
+    if !path.exists() {
+        return (
+            false,
+            false,
+            Some(format!("目录不存在：{}（外置盘可能未挂载）", path.display())),
+        );
+    }
+    if !path.is_dir() {
+        return (true, false, Some(format!("路径不是文件夹：{}", path.display())));
+    }
+    let probe = path.join(format!(".ankihub-write-test-{}", std::process::id()));
+    match OpenOptions::new().write(true).create(true).truncate(true).open(&probe) {
+        Ok(_) => {
+            let _ = fs::remove_file(&probe);
+            (true, true, None)
+        }
+        Err(e) => (true, false, Some(format!("目录不可写：{e}"))),
+    }
+}
+
+/// 读取当前备份目录及其可用性；目录不可用时也能返回，供界面提供修改入口。
+#[tauri::command]
+pub fn backup_settings() -> BackupSettingsInfo {
+    let path = backup_root();
+    let (exists, writable, error) = backup_root_status(&path);
+    let env_override = env_backup_override();
+    let source = if env_override {
+        "env"
+    } else if load_settings().backup_root.is_some() {
+        "custom"
+    } else {
+        "default"
+    };
+    let home = expand_user_path(HOME_BACKUP_ROOT);
+    let app_data = dirs::data_dir()
+        .map(|d| d.join("AnkiHub").join("backups"))
+        .unwrap_or_else(|| home.join("backups"));
+    BackupSettingsInfo {
+        path: path.display().to_string(),
+        default_path: default_backup_root().display().to_string(),
+        home_path: home.display().to_string(),
+        app_data_path: app_data.display().to_string(),
+        external_path: PathBuf::from(EXTERNAL_BACKUP_ROOT).display().to_string(),
+        source: source.to_string(),
+        exists,
+        writable,
+        error,
+        env_override,
+    }
+}
+
+/// 手动设置备份目录：会检查/创建目录并验证可写，然后持久化到 settings.json。
+#[tauri::command]
+pub fn set_backup_dir(path: String) -> Result<BackupSettingsSaveResult, String> {
+    let raw = path.trim();
+    if raw.is_empty() {
+        return Err("备份目录不能为空".into());
+    }
+    let target = expand_user_path(raw);
+    if !target.is_absolute() {
+        return Err("请输入绝对路径（例如 /Users/你/AnkiBackups/AnkiDeckManager）".into());
+    }
+    fs::create_dir_all(&target)
+        .map_err(|e| format!("无法创建备份目录 {}：{e}", target.display()))?;
+    let (exists, writable, error) = backup_root_status(&target);
+    if !writable {
+        return Err(error.unwrap_or_else(|| "目录不可写".into()));
+    }
+    let stored = target.canonicalize().unwrap_or_else(|_| target.clone());
+    let mut settings = load_settings();
+    settings.backup_root = Some(stored.display().to_string());
+    save_settings(&settings)?;
+    Ok(BackupSettingsSaveResult {
+        path: stored.display().to_string(),
+        source: "custom".into(),
+        exists,
+        writable,
+    })
+}
+
+/// 清除手动设置，恢复默认外置盘路径（若设置了环境变量仍以环境变量为准）。
+#[tauri::command]
+pub fn reset_backup_dir() -> Result<BackupSettingsSaveResult, String> {
+    let mut settings = load_settings();
+    settings.backup_root = None;
+    save_settings(&settings)?;
+    let path = backup_root();
+    let (exists, writable, _) = backup_root_status(&path);
+    Ok(BackupSettingsSaveResult {
+        path: path.display().to_string(),
+        source: (if env_backup_override() { "env" } else { "default" }).into(),
+        exists,
+        writable,
+    })
+}
+
 #[derive(Serialize, Clone)]
 pub struct ClearResult {
     pub backups: usize,
@@ -234,7 +401,9 @@ pub fn set_retention_days(days: u32) -> Result<RetentionSaveResult, String> {
             "保留天数需在 {MIN_RETENTION_DAYS}–{MAX_RETENTION_DAYS} 天之间"
         ));
     }
-    save_settings(&AppSettings { retention_days: days })?;
+    let mut settings = load_settings();
+    settings.retention_days = days;
+    save_settings(&settings)?;
     let (removed_backups, removed_logs, freed) = prune_all();
     Ok(RetentionSaveResult {
         days,
@@ -319,19 +488,40 @@ fn backup_dir() -> Result<PathBuf, String> {
     let src = collection::collection_path()?;
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
     let root = backup_root();
+
+    // 目录不存在时尝试创建；创建失败按错误类型给出准确提示，避免把权限问题说成“未挂载”。
     if !root.exists() {
-        fs::create_dir_all(&root).map_err(|e| {
-            format!(
-                "备份目录不可用：{}（外置盘是否已挂载？）· {e}",
-                root.display()
-            )
-        })?;
+        if let Err(e) = fs::create_dir_all(&root) {
+            let reason = match e.kind() {
+                std::io::ErrorKind::PermissionDenied => {
+                    "当前用户对该路径没有写入权限"
+                }
+                std::io::ErrorKind::NotFound => "父目录不存在",
+                _ => "无法创建备份目录",
+            };
+            return Err(format!(
+                "备份目录不可用：{}（{}；可在「备份与日志 → 备份目录」手动改路径，或设置 ANKIHUB_BACKUP_DIR）· {e}",
+                root.display(),
+                reason
+            ));
+        }
     }
+
+    // 目录已存在或刚创建，再校验一次是否真正可写。
+    let (_, writable, error) = backup_root_status(&root);
+    if !writable {
+        return Err(error.unwrap_or_else(|| format!("备份目录不可写：{}", root.display())));
+    }
+
     let dir = root.join(stamp.to_string());
     fs::create_dir_all(&dir).map_err(|e| {
         format!(
-            "备份目录不可写：{}（外置盘是否只读或已断开？）· {e}",
-            dir.display()
+            "备份目录不可写：{}（{}；可在「备份与日志 → 备份目录」手动改路径）· {e}",
+            dir.display(),
+            match e.kind() {
+                std::io::ErrorKind::PermissionDenied => "当前用户对该路径没有写入权限",
+                _ => "外置盘是否只读或已断开？",
+            }
         )
     })?;
     // 主库在 WAL checkpoint 期间会被截断重写：复制到 0 字节或复制中大小变化，
@@ -1246,7 +1436,13 @@ pub async fn backups() -> Result<Vec<BackupInfo>, String> {
 #[tauri::command]
 pub fn open_backup_dir(path: String) -> Result<(), String> {
     let root = backup_root();
-    let root = root.canonicalize().map_err(|e| format!("备份目录不可用：{e}"))?;
+    let root = root.canonicalize().map_err(|e| {
+        let reason = match e.kind() {
+            std::io::ErrorKind::PermissionDenied => "当前用户对该路径没有读取权限",
+            _ => "备份目录不存在或无法访问",
+        };
+        format!("备份目录不可用：{}（{}）· {e}", root.display(), reason)
+    })?;
     let target = Path::new(&path).canonicalize().map_err(|e| format!("备份目录不存在：{e}"))?;
     if !target.starts_with(&root) || !target.is_dir() {
         return Err("只能打开 AnkiHub 备份目录内的文件夹".into());
@@ -1387,6 +1583,35 @@ mod tests {
         assert!(!left.contains("旧操作"));
         assert!(left.contains("新操作"));
         assert!(left.contains("not-json"));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn expand_user_path_expands_tilde() {
+        let home = dirs::home_dir().expect("home dir should exist in tests");
+        assert_eq!(
+            expand_user_path("~/AnkiBackups/AnkiDeckManager"),
+            home.join("AnkiBackups/AnkiDeckManager")
+        );
+        assert_eq!(
+            expand_user_path("  /tmp/ankihub  "),
+            PathBuf::from("/tmp/ankihub")
+        );
+    }
+
+    #[test]
+    fn backup_root_status_detects_missing_and_writable() {
+        let root = temp_dir("backup-status");
+        let missing = root.join("missing");
+        let (exists, writable, err) = backup_root_status(&missing);
+        assert!(!exists);
+        assert!(!writable);
+        assert!(err.is_some());
+
+        let (exists, writable, err) = backup_root_status(&root);
+        assert!(exists);
+        assert!(writable);
+        assert!(err.is_none());
         let _ = fs::remove_dir_all(&root);
     }
 }
