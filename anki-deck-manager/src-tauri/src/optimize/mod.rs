@@ -1,0 +1,1137 @@
+//! 笔记体检 + 一键压缩（对应 anki-card-generator 技能的 `anki_optimize.py`）。
+//!
+//! 设计原则与脚本一致：
+//! 1) 体检只读：把 collection.anki2 与 -wal 复制到临时目录再读（复用 collection::snapshot）。
+//! 2) 写操作必须先正常退出 Anki、先备份、校验完整性，成功后抬 `col.scm` 强制同步走全量上传。
+//! 3) 只做减法：折叠 WAL / 删旧复习记录 / 合并重复笔记类型 / 样式去重 / 附件引用去重 / VACUUM，
+//!    不碰笔记正文、不删附件文件。
+
+pub mod cleanup;
+pub mod content;
+pub mod inline_media;
+pub mod media;
+pub mod media_compress;
+pub mod merge;
+pub mod pb;
+pub mod report;
+
+use crate::{anki, collection};
+use rusqlite::{params, Connection, OpenFlags};
+use serde::Serialize;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter};
+
+const LOG_ACTION: &str = "笔记体检压缩";
+
+static OPT_LOCK: Mutex<()> = Mutex::new(());
+static OPT_CANCEL: AtomicBool = AtomicBool::new(false);
+
+fn lock() -> MutexGuard<'static, ()> {
+    OPT_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+// ---------------------------------------------------------------- 基础
+
+/// 打开真实集合连接。必须注册 `unicase` collation：Anki schema 的索引依赖它，
+/// 不注册时 DELETE / VACUUM 会报 `no such collation sequence: unicase`。
+/// 注册 Anki schema 依赖的排序规则。不注册时，带 `COLLATE unicase` 唯一索引的
+/// `notetypes` 表在 INSERT / DELETE / VACUUM 时会报 `no such collation sequence: unicase`。
+pub(crate) fn register_collations(conn: &Connection) -> Result<(), String> {
+    conn.create_collation("unicase", |a: &str, b: &str| {
+        a.to_lowercase().cmp(&b.to_lowercase())
+    })
+    .map_err(|e| format!("注册排序规则失败：{e}"))
+}
+
+pub fn open_live(db: &Path) -> Result<Connection, String> {
+    let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_WRITE)
+        .map_err(|e| format!("无法打开集合（是否被 Anki 占用？）：{e}"))?;
+    register_collations(&conn)?;
+    Ok(conn)
+}
+
+fn integrity_ok(conn: &Connection) -> Result<bool, String> {
+    let msg: String = conn
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .map_err(|e| format!("完整性检查失败：{e}"))?;
+    Ok(msg == "ok")
+}
+
+fn human_bytes(n: u64) -> String {
+    let mut v = n as f64;
+    for unit in ["B", "KiB", "MiB", "GiB", "TiB"] {
+        if v < 1024.0 || unit == "TiB" {
+            return if unit == "B" {
+                format!("{n} B")
+            } else {
+                format!("{v:.1} {unit}")
+            };
+        }
+        v /= 1024.0;
+    }
+    format!("{n} B")
+}
+
+// ---------------------------------------------------------------- Anki 进程
+
+#[cfg(unix)]
+fn unix_anki_pids() -> Vec<u32> {
+    let Ok(out) = std::process::Command::new("ps").args(["-Ao", "pid=,args="]).output() else {
+        return Vec::new();
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    let mut pids = Vec::new();
+    for line in text.lines() {
+        if line.contains("grep") {
+            continue;
+        }
+        // 与脚本一致：aqt.run 即 Anki 主进程；macOS 应用包入口也一并匹配
+        if line.contains("aqt.run") || line.contains("Anki.app/Contents/MacOS") {
+            if let Some(first) = line.split_whitespace().next() {
+                if let Ok(pid) = first.parse::<u32>() {
+                    pids.push(pid);
+                }
+            }
+        }
+    }
+    pids
+}
+
+#[cfg(target_os = "windows")]
+fn windows_anki_pids() -> Vec<u32> {
+    let mut pids = Vec::new();
+    for image in ["anki.exe", "anki-console.exe"] {
+        let filter = format!("IMAGENAME eq {image}");
+        let Ok(out) = std::process::Command::new("tasklist")
+            .args(["/FI", &filter, "/NH", "/FO", "CSV"])
+            .output()
+        else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&out.stdout);
+        for line in text.lines() {
+            let cols: Vec<&str> = line.split("\",\"").collect();
+            if cols.len() >= 2 && cols[0].trim_matches('"').eq_ignore_ascii_case(image) {
+                if let Ok(pid) = cols[1].trim_matches('"').parse::<u32>() {
+                    pids.push(pid);
+                }
+            }
+        }
+    }
+    pids
+}
+
+#[cfg(unix)]
+pub fn anki_pids() -> Vec<u32> {
+    unix_anki_pids()
+}
+
+#[cfg(target_os = "windows")]
+pub fn anki_pids() -> Vec<u32> {
+    windows_anki_pids()
+}
+
+#[cfg(not(any(unix, target_os = "windows")))]
+pub fn anki_pids() -> Vec<u32> {
+    Vec::new()
+}
+
+fn port_open() -> bool {
+    use std::net::TcpStream;
+    "127.0.0.1:8765"
+        .parse()
+        .ok()
+        .and_then(|addr| TcpStream::connect_timeout(&addr, Duration::from_millis(400)).ok())
+        .is_some()
+}
+
+pub fn is_anki_running() -> bool {
+    !anki_pids().is_empty() || port_open()
+}
+
+#[cfg(target_os = "macos")]
+fn close_anki() -> Result<bool, String> {
+    let pids = anki_pids();
+    if pids.is_empty() {
+        return Ok(false);
+    }
+    // 先让 Anki 正常退出（触发它自己的落盘与清理）
+    let _ = std::process::Command::new("osascript")
+        .args(["-e", r#"tell application "Anki" to quit"#])
+        .output();
+    for _ in 0..30 {
+        if anki_pids().is_empty() {
+            return Ok(true);
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    for pid in anki_pids() {
+        let _ = std::process::Command::new("kill")
+            .args(["-15", &pid.to_string()])
+            .status();
+    }
+    for _ in 0..20 {
+        if anki_pids().is_empty() {
+            return Ok(true);
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    for pid in anki_pids() {
+        let _ = std::process::Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .status();
+    }
+    for _ in 0..10 {
+        if anki_pids().is_empty() {
+            return Ok(true);
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    Err("Anki 没有在预期时间内退出，请手动退出后重试".into())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn close_anki() -> Result<bool, String> {
+    if anki_pids().is_empty() {
+        return Ok(false);
+    }
+    Err("请先完全退出 Anki 再重试（当前平台不支持自动关闭）".into())
+}
+
+#[cfg(target_os = "macos")]
+fn reopen_anki() -> bool {
+    std::process::Command::new("open")
+        .args(["-a", "Anki"])
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn reopen_anki() -> bool {
+    false
+}
+
+/// 写操作前确保 Anki 已退出：返回 true 表示「本来在运行，已由我们关闭（结束后要重开）」。
+fn ensure_closed_for_write() -> Result<bool, String> {
+    if !is_anki_running() {
+        return Ok(false);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        close_anki()?;
+        if is_anki_running() {
+            return Err("Anki 仍在运行，请手动完全退出后重试".into());
+        }
+        Ok(true)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        Err("Anki 正在运行，请完全退出 Anki 后重试".into())
+    }
+}
+
+fn available_bytes(dir: &Path) -> Option<u64> {
+    #[cfg(unix)]
+    {
+        let out = std::process::Command::new("df")
+            .args(["-kP", &dir.display().to_string()])
+            .output()
+            .ok()?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        let line = text.lines().last()?;
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() >= 4 {
+            cols[3].parse::<u64>().ok().map(|kb| kb * 1024)
+        } else {
+            None
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let script = format!(
+            "(Get-Item -LiteralPath '{}').PSDrive.Free",
+            dir.display().to_string().replace('\'', "''")
+        );
+        let out = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", &script])
+            .output()
+            .ok()?;
+        String::from_utf8_lossy(&out.stdout).trim().parse::<u64>().ok()
+    }
+    #[cfg(not(any(unix, target_os = "windows")))]
+    {
+        let _ = dir;
+        None
+    }
+}
+
+// ---------------------------------------------------------------- 备份
+
+/// 压缩/合并前的整库备份：落到 `<backup_root>/optimize/<时间戳>/`，复制失败或大小不一致直接中止。
+pub fn optimize_backup(db: &Path, backup_root: &Path) -> Result<(PathBuf, u64), String> {
+    let root = backup_root.join("optimize");
+    fs::create_dir_all(&root)
+        .map_err(|e| format!("备份目录不可用：{}（目录不存在或无法创建？）· {e}", root.display()))?;
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    let mut dir = root.join(&stamp);
+    let mut n = 2;
+    while dir.exists() {
+        dir = root.join(format!("{stamp}-{n}"));
+        n += 1;
+    }
+    let src_len = fs::metadata(db).map(|m| m.len()).unwrap_or(0);
+    let mut last_err = String::new();
+    for attempt in 0..6 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_millis(120 * attempt as u64));
+        }
+        fs::create_dir_all(&dir).map_err(|e| format!("备份目录不可写：{} · {e}", dir.display()))?;
+        match anki::copy_collection_files(db, &dir) {
+            Ok(()) => {
+                let copied = fs::metadata(dir.join("collection.anki2"))
+                    .map(|m| m.len())
+                    .unwrap_or(0);
+                if copied != src_len || copied == 0 {
+                    last_err = "备份大小与源文件不一致".into();
+                } else {
+                    let _ = anki::prune_all();
+                    return Ok((dir, copied));
+                }
+            }
+            Err(e) => last_err = e,
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+    Err(format!("备份失败，已中止（{last_err}）"))
+}
+
+// ---------------------------------------------------------------- 折叠 WAL
+
+#[derive(Serialize, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FoldResult {
+    pub wal_before: u64,
+    pub wal_after: u64,
+    pub db_bytes: u64,
+    pub removed: Vec<String>,
+    pub reopened: bool,
+}
+
+pub fn fold_wal_impl(db: &Path) -> Result<FoldResult, String> {
+    let wal_before = fs::metadata(format!("{}-wal", db.display()))
+        .map(|m| m.len())
+        .unwrap_or(0);
+    {
+        let conn = open_live(db)?;
+        let _: (i64, i64, i64) = conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })
+            .map_err(|e| format!("折叠 WAL 失败：{e}"))?;
+    } // 关闭连接后再删文件（Windows 上句柄未释放无法删除）
+    let mut removed = Vec::new();
+    for suffix in ["-wal", "-shm"] {
+        let p = PathBuf::from(format!("{}{}", db.display(), suffix));
+        if let Ok(meta) = fs::metadata(&p) {
+            if meta.len() == 0 && fs::remove_file(&p).is_ok() {
+                removed.push(suffix.to_string());
+            }
+        }
+    }
+    let wal_after = fs::metadata(format!("{}-wal", db.display()))
+        .map(|m| m.len())
+        .unwrap_or(0);
+    let db_bytes = fs::metadata(db).map(|m| m.len()).unwrap_or(0);
+    Ok(FoldResult {
+        wal_before,
+        wal_after,
+        db_bytes,
+        removed,
+        reopened: false,
+    })
+}
+
+// ---------------------------------------------------------------- 压缩
+
+#[derive(Debug, Serialize, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CompressResult {
+    pub before: u64,
+    pub after: u64,
+    pub freed: u64,
+    pub purged: i64,
+    pub merged_notes: i64,
+    pub removed_types: i64,
+    pub merge_groups: usize,
+    pub backup: String,
+    pub reopened: bool,
+    pub notes_changed: u64,
+    pub notes_raw_before: u64,
+    pub notes_raw_after: u64,
+    pub notes_saved: u64,
+    pub media: media_compress::MediaCompressStats,
+    pub cleanup: cleanup::CleanupResult,
+    pub inline_media: inline_media::InlineResult,
+}
+
+#[derive(Clone, Debug)]
+pub struct CompressOptions {
+    pub purge_days: Option<u32>,
+    pub merge_models: bool,
+    pub compress_notes: bool,
+    pub compress_media: bool,
+    pub media: media_compress::MediaCompressOptions,
+    pub cleanup: cleanup::CleanupOptions,
+    pub extract_inline_media: bool,
+}
+
+impl Default for CompressOptions {
+    fn default() -> Self {
+        Self {
+            purge_days: None,
+            merge_models: false,
+            compress_notes: false,
+            compress_media: false,
+            media: media_compress::MediaCompressOptions::default(),
+            cleanup: cleanup::CleanupOptions {
+                empty_notes: false,
+                empty_include_studied: false,
+                orphan: false,
+                duplicate_notes: false,
+                malformed_notes: false,
+                unused_media: false,
+                delete_media_permanent: false,
+                png_to_webp: false,
+            },
+            extract_inline_media: false,
+        }
+    }
+}
+
+/// 进度回调：(phase, done, total, savedBytes, current)
+pub type ProgressFn<'a> = &'a (dyn Fn(&str, u64, u64, u64, &str) + Sync);
+
+/// 先折叠 WAL → 备份 → 删旧 revlog / 合并重复类型 / 压缩笔记内容 → 抬 scm → VACUUM → 压缩附件图片。
+/// 任一步失败都会保留备份并返回错误；附件阶段失败/取消不回滚已提交的数据库压缩。
+pub fn compress_full_impl(
+    db: &Path,
+    backup_root: &Path,
+    opts: &CompressOptions,
+    cancel: &AtomicBool,
+    on_progress: ProgressFn<'_>,
+) -> Result<CompressResult, String> {
+    let before = fs::metadata(db).map(|m| m.len()).map_err(|e| format!("找不到集合：{e}"))?;
+    let parent = db.parent().unwrap_or_else(|| Path::new("."));
+    let media_dir = parent.join("collection.media");
+    if let Some(free) = available_bytes(parent) {
+        let need = before.saturating_mul(2).saturating_add(512 * 1024 * 1024);
+        if free < need {
+            return Err(format!(
+                "磁盘可用空间不足（需要约 {}，当前可用 {}），已中止",
+                human_bytes(need),
+                human_bytes(free)
+            ));
+        }
+    }
+    // 开「备份原图」时，动任何文件前先确认能放下候选原图总量
+    if opts.compress_media && opts.media.backup {
+        let candidates_bytes = media_compress::candidates_total_bytes(&media_compress::scan_media_candidates(&media_dir));
+        let need = candidates_bytes.saturating_add(512 * 1024 * 1024);
+        if let Some(free) = available_bytes(parent).or_else(|| available_bytes(&media_dir)) {
+            if free < need {
+                return Err(format!(
+                    "磁盘可用空间不足以备份原图（需要约 {}，当前可用 {}），已中止；可关闭「备份原图」或清理磁盘后重试",
+                    human_bytes(need),
+                    human_bytes(free)
+                ));
+            }
+        }
+    }
+
+    on_progress("db", 0, 1, 0, "");
+    fold_wal_impl(db)?;
+    let (dest, _bsize) = optimize_backup(db, backup_root)?;
+    let mut result = CompressResult {
+        before,
+        backup: dest.display().to_string(),
+        ..Default::default()
+    };
+    let backup_note = dest.display().to_string();
+
+    let conn = open_live(db)?;
+    if !integrity_ok(&conn)? {
+        return Err(format!("压缩前完整性检查未通过，已中止（备份在 {backup_note}）"));
+    }
+    // 内联外置前先检查磁盘：新增附件需要额外空间
+    if opts.extract_inline_media {
+        let pre = inline_media::preview_inline_media(&conn, &media_dir)?;
+        if let Some(free) = available_bytes(parent).or_else(|| available_bytes(&media_dir)) {
+            let need = pre.new_media_bytes.saturating_add(512 * 1024 * 1024);
+            if free < need {
+                return Err(format!(
+                    "磁盘可用空间不足以写入内联附件（需要约 {}，当前可用 {}），已中止（备份在 {backup_note}）",
+                    human_bytes(need),
+                    human_bytes(free)
+                ));
+            }
+        }
+    }
+    if let Some(days) = opts.purge_days {
+        if days > 0 {
+            let cutoff = (chrono::Local::now().timestamp() - days as i64 * 86400) * 1000;
+            result.purged = conn
+                .execute("DELETE FROM revlog WHERE id < ?1", params![cutoff])
+                .map_err(|e| format!("删除旧复习记录失败：{e}"))? as i64;
+        }
+    }
+    if opts.merge_models && merge::has_notetype_tables(&conn) {
+        let (plan, _info) = merge::plan_model_merge(&conn, "strict")?;
+        if !plan.is_empty() {
+            let applied = merge::apply_model_merge(&conn, &plan, chrono::Local::now().timestamp())?;
+            result.merged_notes = applied.merged_notes;
+            result.removed_types = applied.removed;
+            result.merge_groups = applied.groups;
+        }
+    }
+    if opts.cleanup.any_db() || opts.extract_inline_media {
+        on_progress("cleanup", 0, 1, 0, "");
+        if opts.cleanup.any_db() {
+            let cr = cleanup::run_db_cleanup(&conn, &opts.cleanup, chrono::Local::now().timestamp())?;
+            result.cleanup = cr;
+        }
+        if opts.extract_inline_media {
+            let ir = inline_media::extract_inline_media(&conn, &media_dir, chrono::Local::now().timestamp(), cancel)?;
+            result.inline_media = ir;
+        }
+        let saved = result.cleanup.db_bytes_estimate.saturating_add(result.inline_media.db_shrink_bytes);
+        on_progress("cleanup", 1, 1, saved, "");
+    }
+    if opts.compress_notes {
+        on_progress("content", 0, 1, 0, "");
+        let cst = content::compress_notes_in(&conn, chrono::Local::now().timestamp())?;
+        result.notes_changed = cst.changed_notes;
+        result.notes_raw_before = cst.raw_before;
+        result.notes_raw_after = cst.raw_after;
+        result.notes_saved = cst.saved;
+        on_progress("content", 1, 1, cst.saved, "");
+    }
+    let now_ms = chrono::Local::now().timestamp_millis();
+    conn.execute(
+        "UPDATE col SET scm = ?1, mod = ?2",
+        params![now_ms, now_ms / 1000],
+    )
+    .map_err(|e| format!("抬升 scm 失败：{e}"))?;
+    drop(conn);
+
+    {
+        let conn = open_live(db)?;
+        conn.execute_batch("PRAGMA journal_mode=DELETE; VACUUM;")
+            .map_err(|e| format!("VACUUM 失败：{e}"))?;
+        if !integrity_ok(&conn)? {
+            return Err(format!("压缩后完整性检查未通过（备份在 {backup_note}）"));
+        }
+        conn.execute_batch("PRAGMA journal_mode=WAL;")
+            .map_err(|e| format!("恢复 WAL 模式失败：{e}"))?;
+    }
+    result.after = fs::metadata(db).map(|m| m.len()).unwrap_or(result.before);
+    result.freed = result.before.saturating_sub(result.after);
+    on_progress("db", 1, 1, result.notes_saved, "");
+
+    if opts.compress_media {
+        let mstats = media_compress::compress_media_dir(
+            &media_dir,
+            Some(&dest),
+            &opts.media,
+            cancel,
+            &|done, total, saved, current| on_progress("media", done, total, saved, current),
+        )
+        .map_err(|e| format!("数据库已压缩（备份在 {backup_note}），但附件压缩启动失败：{e}"))?;
+        result.media = mstats;
+    }
+    if opts.cleanup.unused_media || opts.cleanup.png_to_webp {
+        let conn2 = open_live(db)?;
+        let prev = std::mem::take(&mut result.cleanup);
+        let cr = cleanup::run_media_cleanup(
+            &conn2,
+            &media_dir,
+            Some(&dest),
+            &opts.cleanup,
+            opts.media.quality,
+            cancel,
+            prev,
+        )?;
+        result.cleanup = cr;
+        drop(conn2);
+    }
+    Ok(result)
+}
+
+/// 兼容旧签名：仅数据库压缩（不压缩笔记内容/附件）。
+pub fn compress_impl(
+    db: &Path,
+    backup_root: &Path,
+    purge_days: Option<u32>,
+    merge_models: bool,
+) -> Result<CompressResult, String> {
+    let opts = CompressOptions { purge_days, merge_models, ..Default::default() };
+    let cancel = AtomicBool::new(false);
+    compress_full_impl(db, backup_root, &opts, &cancel, &|_, _, _, _, _| {})
+}
+
+// ---------------------------------------------------------------- 样式去重
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct StylePreview {
+    pub supported: bool,
+    pub before: usize,
+    pub after: usize,
+    pub groups: usize,
+    pub types: usize,
+    pub items: Vec<merge::MergePlanItem>,
+}
+
+#[derive(Serialize, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct StyleMergeResult {
+    pub before: u64,
+    pub after: u64,
+    pub freed: u64,
+    pub groups: usize,
+    pub merged_notes: i64,
+    pub removed_types: i64,
+    pub before_types: usize,
+    pub after_types: usize,
+    pub backup: String,
+    pub reopened: bool,
+}
+
+pub fn preview_styles_impl(conn: &Connection) -> Result<StylePreview, String> {
+    if !merge::has_notetype_tables(conn) {
+        return Err("当前集合结构不支持笔记类型合并（缺少 notetypes / fields / templates 表）".into());
+    }
+    let (mut plan, info) = merge::plan_model_merge(conn, "style")?;
+    plan.sort_by_key(|p| std::cmp::Reverse(p.notes));
+    Ok(StylePreview {
+        supported: true,
+        before: info.before,
+        after: info.after,
+        groups: info.groups,
+        types: info.types,
+        items: plan,
+    })
+}
+
+pub fn style_merge_impl(db: &Path, backup_root: &Path) -> Result<StyleMergeResult, String> {
+    let before = fs::metadata(db).map(|m| m.len()).map_err(|e| format!("找不到集合：{e}"))?;
+    fold_wal_impl(db)?;
+    let (dest, _bsize) = optimize_backup(db, backup_root)?;
+    let backup_note = dest.display().to_string();
+    let conn = open_live(db)?;
+    if !integrity_ok(&conn)? {
+        return Err(format!("合并前完整性检查未通过（备份在 {backup_note}）"));
+    }
+    let (plan, info) = merge::plan_model_merge(&conn, "style")?;
+    if plan.is_empty() {
+        return Ok(StyleMergeResult {
+            before,
+            after: before,
+            freed: 0,
+            groups: 0,
+            merged_notes: 0,
+            removed_types: 0,
+            before_types: info.before,
+            after_types: info.before,
+            backup: backup_note,
+            reopened: false,
+        });
+    }
+    let applied = merge::apply_model_merge(&conn, &plan, chrono::Local::now().timestamp())?;
+    let now_ms = chrono::Local::now().timestamp_millis();
+    conn.execute(
+        "UPDATE col SET scm = ?1, mod = ?2",
+        params![now_ms, now_ms / 1000],
+    )
+    .map_err(|e| format!("抬升 scm 失败：{e}"))?;
+    drop(conn);
+
+    {
+        let conn = open_live(db)?;
+        conn.execute_batch("PRAGMA journal_mode=DELETE; VACUUM;")
+            .map_err(|e| format!("VACUUM 失败：{e}"))?;
+        if !integrity_ok(&conn)? {
+            return Err(format!("合并后完整性检查未通过（备份在 {backup_note}）"));
+        }
+        conn.execute_batch("PRAGMA journal_mode=WAL;")
+            .map_err(|e| format!("恢复 WAL 模式失败：{e}"))?;
+    }
+    let after = fs::metadata(db).map(|m| m.len()).unwrap_or(before);
+    Ok(StyleMergeResult {
+        before,
+        after,
+        freed: before.saturating_sub(after),
+        groups: applied.groups,
+        merged_notes: applied.merged_notes,
+        removed_types: applied.removed,
+        before_types: info.before,
+        after_types: info.after,
+        backup: backup_note,
+        reopened: false,
+    })
+}
+
+// ---------------------------------------------------------------- 附件去重
+
+#[derive(Serialize, Clone, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MediaDedupeOutcome {
+    pub before: u64,
+    pub after: u64,
+    pub backup: String,
+    pub files: usize,
+    pub notes: usize,
+    pub dup_files: usize,
+    pub dup_bytes: u64,
+    pub reopened: bool,
+}
+
+pub fn media_dedupe_impl(
+    db: &Path,
+    media_dir: &Path,
+    backup_root: &Path,
+) -> Result<MediaDedupeOutcome, String> {
+    let before = fs::metadata(db).map(|m| m.len()).map_err(|e| format!("找不到集合：{e}"))?;
+    fold_wal_impl(db)?;
+    let (dest, _bsize) = optimize_backup(db, backup_root)?;
+    let backup_note = dest.display().to_string();
+    let conn = open_live(db)?;
+    let info = media::analyze_media(&conn, media_dir)?;
+    let res = media::dedupe_media(&conn, &info)?;
+    if !integrity_ok(&conn)? {
+        return Err(format!("改写后完整性检查未通过（备份在 {backup_note}）"));
+    }
+    drop(conn);
+    let after = fs::metadata(db).map(|m| m.len()).unwrap_or(before);
+    Ok(MediaDedupeOutcome {
+        before,
+        after,
+        backup: backup_note,
+        files: res.files,
+        notes: res.notes,
+        dup_files: info.dup_files,
+        dup_bytes: info.dup_bytes,
+        reopened: false,
+    })
+}
+
+// ---------------------------------------------------------------- 命令
+
+#[tauri::command]
+pub async fn optimize_report() -> Result<report::OptimizeReport, String> {
+    tauri::async_runtime::spawn_blocking(report::build_report)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct AnkiStatus {
+    pub running: bool,
+    pub pids: Vec<u32>,
+    pub can_close: bool,
+}
+
+#[tauri::command]
+pub fn optimize_anki_status() -> AnkiStatus {
+    let pids = anki_pids();
+    AnkiStatus {
+        running: !pids.is_empty() || port_open(),
+        pids,
+        can_close: cfg!(target_os = "macos"),
+    }
+}
+
+#[tauri::command]
+pub async fn optimize_close_anki() -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let _g = lock();
+        if !is_anki_running() {
+            return Ok(false);
+        }
+        close_anki()
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn optimize_fold_wal(app: AppHandle) -> Result<FoldResult, String> {
+    let res = tauri::async_runtime::spawn_blocking(|| -> Result<FoldResult, String> {
+        let _g = lock();
+        let db = collection::collection_path()?;
+        let was_running = ensure_closed_for_write()?;
+        let r = fold_wal_impl(&db);
+        let reopened = if was_running { reopen_anki() } else { false };
+        r.map(|mut x| {
+            x.reopened = reopened;
+            x
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    match &res {
+        Ok(r) => {
+            anki::write_log(
+                LOG_ACTION,
+                "只折叠 WAL",
+                1,
+                &format!(
+                    "WAL {} → {}{}",
+                    human_bytes(r.wal_before),
+                    human_bytes(r.wal_after),
+                    if r.removed.is_empty() {
+                        String::new()
+                    } else {
+                        format!("，清理 {}", r.removed.join("/"))
+                    }
+                ),
+            );
+            let _ = app.emit("deck-refresh", serde_json::json!({}));
+        }
+        Err(e) => anki::write_log(LOG_ACTION, "只折叠 WAL", 0, &format!("失败：{e}")),
+    }
+    res
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn optimize_compress(
+    app: AppHandle,
+    purge_days: Option<u32>,
+    merge_models: bool,
+    compress_notes: Option<bool>,
+    compress_media: Option<bool>,
+    media_quality: Option<u8>,
+    media_max_edge: Option<u32>,
+    backup_media: Option<bool>,
+    extract_inline_media: Option<bool>,
+    cleanup_empty_notes: Option<bool>,
+    cleanup_include_studied: Option<bool>,
+    cleanup_orphan: Option<bool>,
+    cleanup_duplicate_notes: Option<bool>,
+    cleanup_malformed_notes: Option<bool>,
+    cleanup_unused_media: Option<bool>,
+    cleanup_delete_permanent: Option<bool>,
+    cleanup_png_to_webp: Option<bool>,
+) -> Result<CompressResult, String> {
+    let opts = CompressOptions {
+        purge_days,
+        merge_models,
+        compress_notes: compress_notes.unwrap_or(false),
+        compress_media: compress_media.unwrap_or(false),
+        media: media_compress::MediaCompressOptions::sanitized(media_quality, media_max_edge, backup_media),
+        cleanup: cleanup::CleanupOptions {
+            empty_notes: cleanup_empty_notes.unwrap_or(false),
+            empty_include_studied: cleanup_include_studied.unwrap_or(false),
+            orphan: cleanup_orphan.unwrap_or(false),
+            duplicate_notes: cleanup_duplicate_notes.unwrap_or(false),
+            malformed_notes: cleanup_malformed_notes.unwrap_or(false),
+            unused_media: cleanup_unused_media.unwrap_or(false),
+            delete_media_permanent: cleanup_delete_permanent.unwrap_or(false),
+            png_to_webp: cleanup_png_to_webp.unwrap_or(false),
+        },
+        extract_inline_media: extract_inline_media.unwrap_or(false),
+    };
+    let opts_for_log = opts.clone();
+    OPT_CANCEL.store(false, Ordering::SeqCst);
+    let progress_app = app.clone();
+    let res = tauri::async_runtime::spawn_blocking(move || -> Result<CompressResult, String> {
+        let _g = lock();
+        let db = collection::collection_path()?;
+        let root = anki::backup_root();
+        let was_running = ensure_closed_for_write()?;
+        let r = compress_full_impl(&db, &root, &opts, &OPT_CANCEL, &|phase, done, total, saved, current| {
+            let _ = progress_app.emit(
+                "optimize-progress",
+                serde_json::json!({
+                    "phase": phase,
+                    "done": done,
+                    "total": total,
+                    "savedBytes": saved,
+                    "current": current,
+                }),
+            );
+        });
+        let reopened = if was_running { reopen_anki() } else { false };
+        r.map(|mut x| {
+            x.reopened = reopened;
+            x
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let scope = if opts_for_log.merge_models { "深度压缩" } else { "一键压缩" };
+    match &res {
+        Ok(r) => {
+            anki::write_log(
+                LOG_ACTION,
+                scope,
+                r.purged
+                    + r.notes_changed as i64
+                    + r.media.replaced as i64
+                    + r.inline_media.notes_changed as i64
+                    + (r.cleanup.empty_notes
+                        + r.cleanup.malformed_notes
+                        + r.cleanup.duplicate_notes
+                        + r.cleanup.orphan_notes
+                        + r.cleanup.media_removed_files) as i64,
+                &format!(
+                    "{} → {}（释放 {}）· 合并类型 {} 组 / 改写 {} 条笔记 · 清理 空{} 异常{} 重复{} 孤立{}/{}/{} · 内联转附件 {} 处/{} 条 · 未引用附件 {} 个 {} · PNG→WebP {} 个 · 笔记内容 {} 条省 {} · 附件图片 {} 个省 {}{} · 备份 {}",
+                    human_bytes(r.before),
+                    human_bytes(r.after),
+                    human_bytes(r.freed),
+                    r.merge_groups,
+                    r.merged_notes,
+                    r.cleanup.empty_notes,
+                    r.cleanup.malformed_notes,
+                    r.cleanup.duplicate_notes,
+                    r.cleanup.orphan_notes,
+                    r.cleanup.orphan_cards,
+                    r.cleanup.orphan_revlog,
+                    r.inline_media.items,
+                    r.inline_media.notes_changed,
+                    r.cleanup.media_removed_files,
+                    human_bytes(r.cleanup.media_removed_bytes),
+                    r.cleanup.png_webp_converted,
+                    r.notes_changed,
+                    human_bytes(r.notes_saved),
+                    r.media.replaced,
+                    human_bytes(r.media.saved),
+                    if r.media.canceled || r.inline_media.canceled || r.cleanup.media_canceled {
+                        "（已取消，部分完成）"
+                    } else {
+                        ""
+                    },
+                    r.backup
+                ),
+            );
+            let _ = app.emit("deck-refresh", serde_json::json!({}));
+        }
+        Err(e) => anki::write_log(LOG_ACTION, scope, 0, &format!("失败：{e}")),
+    }
+    res
+}
+
+#[tauri::command]
+pub fn optimize_cancel() {
+    OPT_CANCEL.store(true, Ordering::SeqCst);
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct CompressPreview {
+    pub content: content::ContentStats,
+    pub media: media_compress::MediaPreview,
+    pub cleanup: cleanup::CleanupPreview,
+    pub inline_media: inline_media::InlinePreview,
+}
+
+/// 只读预估：笔记内容压缩收益 + 附件图片抽样重编码估算 + 清理可回收 + 内联附件外置
+/// （不写集合、不改附件）。
+pub fn preview_compress_impl(quality: Option<u8>, max_edge: Option<u32>) -> Result<CompressPreview, String> {
+    let db = collection::collection_path()?;
+    let media_dir = db
+        .parent()
+        .ok_or_else(|| "无法定位集合目录".to_string())?
+        .join("collection.media");
+    let snap = collection::snapshot()?;
+    register_collations(&snap.conn)?;
+    let cst = content::preview_content_in(&snap.conn)?;
+    let opts = media_compress::MediaCompressOptions::sanitized(quality, max_edge, None);
+    let mp = media_compress::preview_media(&media_dir, &opts)?;
+    let cp = cleanup::scan_cleanup_preview(&snap.conn, &media_dir)?;
+    let ip = inline_media::preview_inline_media(&snap.conn, &media_dir)?;
+    Ok(CompressPreview { content: cst, media: mp, cleanup: cp, inline_media: ip })
+}
+
+#[tauri::command]
+pub async fn optimize_preview_compress(
+    quality: Option<u8>,
+    max_edge: Option<u32>,
+) -> Result<CompressPreview, String> {
+    tauri::async_runtime::spawn_blocking(move || preview_compress_impl(quality, max_edge))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn optimize_preview_styles() -> Result<StylePreview, String> {
+    tauri::async_runtime::spawn_blocking(|| -> Result<StylePreview, String> {
+        let snap = collection::snapshot()?;
+        register_collations(&snap.conn)?;
+        preview_styles_impl(&snap.conn)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn optimize_dedupe_styles(app: AppHandle) -> Result<StyleMergeResult, String> {
+    let res = tauri::async_runtime::spawn_blocking(|| -> Result<StyleMergeResult, String> {
+        let _g = lock();
+        let db = collection::collection_path()?;
+        let root = anki::backup_root();
+        let was_running = ensure_closed_for_write()?;
+        let r = style_merge_impl(&db, &root);
+        let reopened = if was_running { reopen_anki() } else { false };
+        r.map(|mut x| {
+            x.reopened = reopened;
+            x
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    match &res {
+        Ok(r) => {
+            anki::write_log(
+                LOG_ACTION,
+                "样式去重合并",
+                r.merged_notes,
+                &format!(
+                    "类型 {} → {} · 改写 {} 条笔记 · {} → {}（释放 {}）· 备份 {}",
+                    r.before_types,
+                    r.after_types,
+                    r.merged_notes,
+                    human_bytes(r.before),
+                    human_bytes(r.after),
+                    human_bytes(r.freed),
+                    r.backup
+                ),
+            );
+            let _ = app.emit("deck-refresh", serde_json::json!({}));
+        }
+        Err(e) => anki::write_log(LOG_ACTION, "样式去重合并", 0, &format!("失败：{e}")),
+    }
+    res
+}
+
+#[tauri::command]
+pub async fn optimize_preview_media() -> Result<media::MediaReport, String> {
+    tauri::async_runtime::spawn_blocking(|| -> Result<media::MediaReport, String> {
+        let db = collection::collection_path()?;
+        let media_dir = db
+            .parent()
+            .ok_or_else(|| "无法定位集合目录".to_string())?
+            .join("collection.media");
+        let snap = collection::snapshot()?;
+        register_collations(&snap.conn)?;
+        let info = media::analyze_media(&snap.conn, &media_dir)?;
+        Ok(media::to_report(&info))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn media_export_root() -> PathBuf {
+    let root = anki::backup_root();
+    if fs::create_dir_all(&root).is_ok() {
+        return root;
+    }
+    let fallback = dirs::home_dir()
+        .map(|h| h.join("anki-备份"))
+        .unwrap_or_else(|| std::env::temp_dir().join("anki-备份"));
+    let _ = fs::create_dir_all(&fallback);
+    fallback
+}
+
+#[tauri::command]
+pub async fn optimize_export_media_csv() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(|| -> Result<String, String> {
+        let db = collection::collection_path()?;
+        let media_dir = db
+            .parent()
+            .ok_or_else(|| "无法定位集合目录".to_string())?
+            .join("collection.media");
+        let snap = collection::snapshot()?;
+        register_collations(&snap.conn)?;
+        let info = media::analyze_media(&snap.conn, &media_dir)?;
+        let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+        let path = media_export_root().join(format!("media-audit-{stamp}.csv"));
+        media::export_media_csv(&info, &path)?;
+        Ok(path.display().to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn optimize_dedupe_media(app: AppHandle) -> Result<MediaDedupeOutcome, String> {
+    let res = tauri::async_runtime::spawn_blocking(|| -> Result<MediaDedupeOutcome, String> {
+        let _g = lock();
+        let db = collection::collection_path()?;
+        let media_dir = db
+            .parent()
+            .ok_or_else(|| "无法定位集合目录".to_string())?
+            .join("collection.media");
+        let root = anki::backup_root();
+        let was_running = ensure_closed_for_write()?;
+        let r = media_dedupe_impl(&db, &media_dir, &root);
+        let reopened = if was_running { reopen_anki() } else { false };
+        r.map(|mut x| {
+            x.reopened = reopened;
+            x
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    match &res {
+        Ok(r) => {
+            anki::write_log(
+                LOG_ACTION,
+                "附件去重",
+                r.notes as i64,
+                &format!(
+                    "合并 {} 个重复文件引用 · 涉及 {} 条笔记 · 可回收 {} · 备份 {}",
+                    r.files,
+                    r.notes,
+                    human_bytes(r.dup_bytes),
+                    r.backup
+                ),
+            );
+            let _ = app.emit("deck-refresh", serde_json::json!({}));
+        }
+        Err(e) => anki::write_log(LOG_ACTION, "附件去重", 0, &format!("失败：{e}")),
+    }
+    res
+}
+
+fn open_in_file_manager(target: &Path) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    let mut cmd = std::process::Command::new("open");
+    #[cfg(target_os = "windows")]
+    let mut cmd = std::process::Command::new("explorer");
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = std::process::Command::new("xdg-open");
+    cmd.arg(target)
+        .spawn()
+        .map_err(|e| format!("打开目录失败：{e}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn open_collection_dir() -> Result<(), String> {
+    let db = collection::collection_path()?;
+    let dir = db
+        .parent()
+        .ok_or_else(|| "无法定位集合目录".to_string())?
+        .to_path_buf();
+    open_in_file_manager(&dir)
+}
+
+#[cfg(test)]
+mod tests;

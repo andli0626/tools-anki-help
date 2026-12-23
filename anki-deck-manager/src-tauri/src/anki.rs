@@ -30,18 +30,163 @@ async fn ac(action: &str, params: Value) -> Result<Value, String> {
     Ok(v["result"].clone())
 }
 
-/// 备份根目录默认放在外置盘上，与 Anki 笔记库同盘，避免占用系统盘。
-/// 需要临时换盘时可用环境变量 `ANKIHUB_BACKUP_DIR` 覆盖，不必重新打包。
-const DEFAULT_BACKUP_ROOT: &str = "/Volumes/SanDis1TB/anki笔记/AnkiDeckManager";
+/// 平台默认备份根目录（相对当前登录用户目录计算，绝不写死用户名）：
+/// - macOS：`~/Soft/备份anki`
+/// - Windows：`%USERPROFILE%\AnkiBackups\AnkiHub`（纯 ASCII，避开可能被 OneDrive 接管的「文档」）
+/// - 其他系统：`~/AnkiBackups/AnkiHub`
+/// 取不到用户目录时依次回落到本地数据目录、系统临时目录。
+fn platform_default_in(os: &str, home: &Path) -> PathBuf {
+    if os == "macos" {
+        home.join("Soft").join("备份anki")
+    } else {
+        home.join("AnkiBackups").join("AnkiHub")
+    }
+}
 
-fn backup_root() -> PathBuf {
-    if let Ok(custom) = std::env::var("ANKIHUB_BACKUP_DIR") {
-        let custom = custom.trim();
-        if !custom.is_empty() {
-            return PathBuf::from(custom);
+fn default_backup_root_for(
+    os: &str,
+    home: Option<&Path>,
+    data_local: Option<&Path>,
+    temp: &Path,
+) -> PathBuf {
+    if let Some(home) = home {
+        return platform_default_in(os, home);
+    }
+    if let Some(data) = data_local {
+        return data.join("AnkiHub").join("backups");
+    }
+    temp.join("AnkiHub-backups")
+}
+
+pub(crate) fn default_backup_root() -> PathBuf {
+    default_backup_root_for(
+        std::env::consts::OS,
+        dirs::home_dir().as_deref(),
+        dirs::data_local_dir().as_deref(),
+        &std::env::temp_dir(),
+    )
+}
+
+/// 备份目录来源：环境变量 / 应用设置 / 平台默认。
+#[derive(Serialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub enum BackupDirSource {
+    Env,
+    Custom,
+    Default,
+}
+
+#[derive(Serialize, Clone, Debug)]
+pub struct BackupDirInfo {
+    pub path: String,
+    pub source: BackupDirSource,
+    pub default_path: String,
+    pub custom_path: Option<String>,
+    pub env_path: Option<String>,
+    /// 环境变量生效时不允许在界面里修改（它优先级最高）
+    pub editable: bool,
+}
+
+/// 规范化用户输入的目录：去首尾空白、成对引号（Windows「复制文件地址」会带引号）、
+/// 展开开头的 `~`、去掉末尾分隔符。输入为空返回 None。
+fn normalize_backup_dir_input(raw: &str, home: Option<&Path>) -> Option<PathBuf> {
+    let mut s = raw.trim();
+    if s.len() >= 2 {
+        let bytes = s.as_bytes();
+        let first = bytes[0];
+        let last = bytes[bytes.len() - 1];
+        if (first == b'"' && last == b'"') || (first == b'\'' && last == b'\'') {
+            s = s[1..s.len() - 1].trim();
         }
     }
-    PathBuf::from(DEFAULT_BACKUP_ROOT)
+    if s.is_empty() {
+        return None;
+    }
+    let expanded = if s == "~" || s == "~/" || s == "~\\" {
+        match home {
+            Some(h) => h.to_path_buf(),
+            None => PathBuf::from(s),
+        }
+    } else if let Some(rest) = s.strip_prefix("~/").or_else(|| s.strip_prefix("~\\")) {
+        match home {
+            Some(h) => h.join(rest),
+            None => PathBuf::from(s),
+        }
+    } else {
+        PathBuf::from(s)
+    };
+    let text = expanded.to_string_lossy();
+    let trimmed = text.trim_end_matches(['/', '\\']);
+    if trimmed.is_empty() || trimmed.ends_with(':') {
+        // 根目录（/、C:\）保持原样
+        return Some(expanded);
+    }
+    Some(PathBuf::from(trimmed))
+}
+
+/// 解析优先级：环境变量 `ANKIHUB_BACKUP_DIR` > 应用设置 `backup_dir` > 平台默认。
+fn resolve_backup_root(
+    env_raw: Option<&str>,
+    custom_raw: Option<&str>,
+    home: Option<&Path>,
+    default: &Path,
+) -> (PathBuf, BackupDirSource) {
+    if let Some(env) = env_raw {
+        let trimmed = env.trim();
+        if !trimmed.is_empty() {
+            return (
+                normalize_backup_dir_input(trimmed, home).unwrap_or_else(|| PathBuf::from(trimmed)),
+                BackupDirSource::Env,
+            );
+        }
+    }
+    if let Some(custom) = custom_raw {
+        if let Some(p) = normalize_backup_dir_input(custom, home) {
+            return (p, BackupDirSource::Custom);
+        }
+    }
+    (default.to_path_buf(), BackupDirSource::Default)
+}
+
+fn resolve_backup_root_current() -> (PathBuf, BackupDirSource) {
+    let env_raw = std::env::var("ANKIHUB_BACKUP_DIR").ok();
+    let settings = load_settings();
+    resolve_backup_root(
+        env_raw.as_deref(),
+        settings.backup_dir.as_deref(),
+        dirs::home_dir().as_deref(),
+        &default_backup_root(),
+    )
+}
+
+/// 当前生效的备份根目录（随时可能因设置变化，不要缓存）。
+pub(crate) fn backup_root() -> PathBuf {
+    resolve_backup_root_current().0
+}
+
+fn backup_dir_info_current() -> BackupDirInfo {
+    let env_raw = std::env::var("ANKIHUB_BACKUP_DIR").ok();
+    let env_clean = env_raw
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    let settings = load_settings();
+    let default = default_backup_root();
+    let (path, source) = resolve_backup_root(
+        env_clean.as_deref(),
+        settings.backup_dir.as_deref(),
+        dirs::home_dir().as_deref(),
+        &default,
+    );
+    BackupDirInfo {
+        path: path.display().to_string(),
+        source,
+        default_path: default.display().to_string(),
+        custom_path: settings.backup_dir.clone(),
+        editable: env_clean.is_none(),
+        env_path: env_clean,
+    }
 }
 
 fn log_path() -> PathBuf {
@@ -57,26 +202,42 @@ const MAX_RETENTION_DAYS: u32 = 365;
 struct AppSettings {
     #[serde(default = "default_retention_days")]
     retention_days: u32,
+    /// 用户自定义备份目录；为空表示跟随平台默认
+    #[serde(default)]
+    backup_dir: Option<String>,
 }
 
 fn default_retention_days() -> u32 {
     DEFAULT_RETENTION_DAYS
 }
 
+/// 设置文件位置：不依赖 backup_root()（否则 backup_root 读设置会循环）。
 fn settings_path() -> PathBuf {
-    dirs::config_dir()
-        .map(|d| d.join("AnkiHub").join("settings.json"))
-        .unwrap_or_else(|| backup_root().join("settings.json"))
+    if let Some(d) = dirs::config_dir() {
+        return d.join("AnkiHub").join("settings.json");
+    }
+    if let Some(h) = dirs::home_dir() {
+        return h.join(".ankihub").join("settings.json");
+    }
+    std::env::temp_dir().join("ankihub-settings.json")
 }
 
 fn load_settings() -> AppSettings {
-    let days = fs::read_to_string(settings_path())
+    let parsed = fs::read_to_string(settings_path())
         .ok()
-        .and_then(|s| serde_json::from_str::<AppSettings>(&s).ok())
-        .map(|s| s.retention_days)
-        .unwrap_or(DEFAULT_RETENTION_DAYS);
+        .and_then(|s| serde_json::from_str::<AppSettings>(&s).ok());
+    let (days, backup_dir) = match parsed {
+        Some(s) => (
+            s.retention_days,
+            s.backup_dir
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty()),
+        ),
+        None => (DEFAULT_RETENTION_DAYS, None),
+    };
     AppSettings {
         retention_days: days.clamp(MIN_RETENTION_DAYS, MAX_RETENTION_DAYS),
+        backup_dir,
     }
 }
 
@@ -113,7 +274,16 @@ fn dir_size(path: &Path) -> u64 {
         .unwrap_or(0)
 }
 
-/// 删除备份根目录下超过保留天数的备份文件夹（仅处理时间戳命名的 AnkiHub 备份目录）
+/// 只取文件名前缀的时间戳（兼容 `YYYYMMDD-HHMMSS-2` 这类同秒去重后缀）。
+fn stamp_prefix_ts(name: &str) -> Option<i64> {
+    if name.len() < 15 {
+        return None;
+    }
+    parse_local_ts(&name[..15], "%Y%m%d-%H%M%S")
+}
+
+/// 删除备份根目录下超过保留天数的备份文件夹（仅处理时间戳命名的 AnkiHub 备份目录）；
+/// 同时清理 `optimize/` 子目录下体检压缩生成的备份。
 fn prune_backups_in(root: &Path, days: u32, now_ts: i64) -> (usize, u64) {
     let cutoff = now_ts - (days as i64) * 86_400;
     let mut removed = 0usize;
@@ -129,6 +299,30 @@ fn prune_backups_in(root: &Path, days: u32, now_ts: i64) -> (usize, u64) {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
+        if name == "optimize" {
+            if let Ok(sub) = fs::read_dir(&path) {
+                for sub_entry in sub.flatten() {
+                    let sub_path = sub_entry.path();
+                    if !sub_path.is_dir() {
+                        continue;
+                    }
+                    let Some(sub_name) = sub_path.file_name().and_then(|n| n.to_str()) else {
+                        continue;
+                    };
+                    let Some(ts) = stamp_prefix_ts(sub_name) else {
+                        continue;
+                    };
+                    if ts < cutoff {
+                        let size = dir_size(&sub_path);
+                        if fs::remove_dir_all(&sub_path).is_ok() {
+                            removed += 1;
+                            freed += size;
+                        }
+                    }
+                }
+            }
+            continue;
+        }
         let Some(ts) = backup_name_ts(name) else {
             continue;
         };
@@ -182,7 +376,7 @@ fn prune_lock() -> &'static Mutex<()> {
 }
 
 /// 按当前保留策略清理过期备份与日志，返回（清理备份数，清理日志条数，释放字节数）
-fn prune_all() -> (usize, usize, u64) {
+pub(crate) fn prune_all() -> (usize, usize, u64) {
     // 多个命令可能同时触发清理（例如启动时并行读取备份与日志），串行执行避免互相覆盖
     let _guard = prune_lock().lock().unwrap_or_else(|e| e.into_inner());
     let days = load_settings().retention_days;
@@ -234,7 +428,9 @@ pub fn set_retention_days(days: u32) -> Result<RetentionSaveResult, String> {
             "保留天数需在 {MIN_RETENTION_DAYS}–{MAX_RETENTION_DAYS} 天之间"
         ));
     }
-    save_settings(&AppSettings { retention_days: days })?;
+    let mut settings = load_settings();
+    settings.retention_days = days;
+    save_settings(&settings)?;
     let (removed_backups, removed_logs, freed) = prune_all();
     Ok(RetentionSaveResult {
         days,
@@ -253,6 +449,33 @@ fn clear_all_in(root: &Path) -> Result<ClearResult, String> {
         for entry in entries.flatten() {
             let path = entry.path();
             if path.is_dir() {
+                // 体检压缩的备份在 optimize/ 子目录下，按份计数、逐份删除
+                if path.file_name().and_then(|n| n.to_str()) == Some("optimize") {
+                    if let Ok(sub) = fs::read_dir(&path) {
+                        for sub_entry in sub.flatten() {
+                            let sub_path = sub_entry.path();
+                            if !sub_path.is_dir() {
+                                continue;
+                            }
+                            if sub_path.join("collection.anki2").exists()
+                                || sub_path
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .and_then(stamp_prefix_ts)
+                                    .is_some()
+                            {
+                                let size = dir_size(&sub_path);
+                                fs::remove_dir_all(&sub_path).map_err(|e| {
+                                    format!("删除备份失败（{}）：{e}", sub_path.display())
+                                })?;
+                                backups += 1;
+                                freed += size;
+                            }
+                        }
+                    }
+                    let _ = fs::remove_dir(&path); // 空目录顺手删掉，失败无妨
+                    continue;
+                }
                 let is_backup = path.join("collection.anki2").exists()
                     || path
                         .file_name()
@@ -296,7 +519,7 @@ pub struct LogEntry {
     pub result: String,
 }
 
-fn write_log(action: &str, scope: &str, count: i64, result: &str) {
+pub(crate) fn write_log(action: &str, scope: &str, count: i64, result: &str) {
     let path = log_path();
     if let Some(p) = path.parent() {
         let _ = fs::create_dir_all(p);
@@ -322,7 +545,7 @@ fn backup_dir() -> Result<PathBuf, String> {
     if !root.exists() {
         fs::create_dir_all(&root).map_err(|e| {
             format!(
-                "备份目录不可用：{}（外置盘是否已挂载？）· {e}",
+                "备份目录不可用：{}（目录不存在或无法创建？）· {e}",
                 root.display()
             )
         })?;
@@ -330,7 +553,7 @@ fn backup_dir() -> Result<PathBuf, String> {
     let dir = root.join(stamp.to_string());
     fs::create_dir_all(&dir).map_err(|e| {
         format!(
-            "备份目录不可写：{}（外置盘是否只读或已断开？）· {e}",
+            "备份目录不可写：{}（目录只读或权限不足？）· {e}",
             dir.display()
         )
     })?;
@@ -357,7 +580,7 @@ fn backup_dir() -> Result<PathBuf, String> {
     Err(format!("备份失败（已重试 6 次）：{last_err}"))
 }
 
-fn copy_collection_files(src: &Path, dir: &Path) -> Result<(), String> {
+pub(crate) fn copy_collection_files(src: &Path, dir: &Path) -> Result<(), String> {
     let before = fs::metadata(src).map(|m| m.len()).unwrap_or(0);
     if before < 512 {
         return Err("主库正在被重写（0 字节）".into());
@@ -1190,6 +1413,69 @@ pub fn backup_root_path() -> String {
     backup_root().display().to_string()
 }
 
+/// 备份目录详情：当前路径、来源、平台默认路径、自定义路径（供「备份与日志」页展示）。
+#[tauri::command]
+pub fn backup_dir_info() -> BackupDirInfo {
+    backup_dir_info_current()
+}
+
+/// 修改备份目录；传 None 恢复平台默认。校验失败不会写入设置。
+#[tauri::command]
+pub fn set_backup_dir(path: Option<String>) -> Result<BackupDirInfo, String> {
+    let env_set = std::env::var("ANKIHUB_BACKUP_DIR")
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false);
+    if env_set {
+        return Err("当前备份目录由环境变量 ANKIHUB_BACKUP_DIR 指定，请先移除该变量再修改".into());
+    }
+    let mut settings = load_settings();
+    match path {
+        None => {
+            settings.backup_dir = None;
+        }
+        Some(raw) => {
+            let home = dirs::home_dir();
+            let cleaned = normalize_backup_dir_input(&raw, home.as_deref())
+                .ok_or_else(|| "备份目录不能为空".to_string())?;
+            if !cleaned.is_absolute() {
+                return Err(format!(
+                    "请填写绝对路径：{}",
+                    cleaned.display()
+                ));
+            }
+            if cleaned.exists() && !cleaned.is_dir() {
+                return Err(format!("该路径不是文件夹：{}", cleaned.display()));
+            }
+            fs::create_dir_all(&cleaned).map_err(|e| {
+                format!("备份目录不可用：{}（目录不存在或无法创建？）· {e}", cleaned.display())
+            })?;
+            let probe = cleaned.join(format!(".ankihub-write-test-{}", std::process::id()));
+            fs::write(&probe, b"ok").map_err(|e| {
+                format!("备份目录不可写：{}（目录只读或权限不足？）· {e}", cleaned.display())
+            })?;
+            let _ = fs::remove_file(&probe);
+            settings.backup_dir = Some(cleaned.to_string_lossy().to_string());
+        }
+    }
+    save_settings(&settings)?;
+    Ok(backup_dir_info_current())
+}
+
+/// Windows 上 `canonicalize` 会带 `\\?\` 前缀，资源管理器不认，打开前去掉。
+fn explorer_friendly_path(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let s = path.to_string_lossy();
+        if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+            return PathBuf::from(format!(r"\\{rest}"));
+        }
+        if let Some(rest) = s.strip_prefix(r"\\?\") {
+            return PathBuf::from(rest);
+        }
+    }
+    path.to_path_buf()
+}
+
 /// 列出本地整库备份；只读目录元数据，不会覆盖或修改任何备份。
 #[tauri::command]
 pub async fn backups() -> Result<Vec<BackupInfo>, String> {
@@ -1201,15 +1487,11 @@ pub async fn backups() -> Result<Vec<BackupInfo>, String> {
     }
     let entries = fs::read_dir(&root).map_err(|e| format!("读取备份目录失败：{e}"))?;
     let mut out = Vec::new();
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if !path.is_dir() {
-            continue;
-        }
+    let push_backup = |dir: &Path, name: String, out: &mut Vec<BackupInfo>| {
         let mut size = 0u64;
         let mut files = 0u32;
         let mut has_wal = false;
-        if let Ok(children) = fs::read_dir(&path) {
+        if let Ok(children) = fs::read_dir(dir) {
             for child in children.flatten() {
                 if let Ok(md) = child.metadata() {
                     if md.is_file() {
@@ -1223,22 +1505,46 @@ pub async fn backups() -> Result<Vec<BackupInfo>, String> {
             }
         }
         if files == 0 {
-            continue;
+            return;
         }
-        let created = fs::metadata(&path)
+        let created = fs::metadata(dir)
             .and_then(|m| m.modified())
             .map(|t| chrono::DateTime::<chrono::Local>::from(t).format("%Y-%m-%d %H:%M:%S").to_string())
             .unwrap_or_default();
         out.push(BackupInfo {
-            name: entry.file_name().to_string_lossy().to_string(),
-            path: path.display().to_string(),
+            name,
+            path: dir.display().to_string(),
             created,
             size,
             files,
             has_wal,
         });
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let fname = entry.file_name().to_string_lossy().to_string();
+        if fname == "optimize" {
+            if let Ok(sub) = fs::read_dir(&path) {
+                for sub_entry in sub.flatten() {
+                    let sub_path = sub_entry.path();
+                    if sub_path.is_dir() {
+                        let sub_name = sub_entry.file_name().to_string_lossy().to_string();
+                        push_backup(&sub_path, format!("optimize/{sub_name}"), &mut out);
+                    }
+                }
+            }
+            continue;
+        }
+        push_backup(&path, fname, &mut out);
     }
-    out.sort_by(|a, b| b.name.cmp(&a.name));
+    // 按目录名里的时间戳倒序（optimize/<时间戳> 与顶层 <时间戳> 统一排序）
+    out.sort_by(|a, b| {
+        let key = |n: &str| n.rsplit('/').next().unwrap_or(n).to_string();
+        key(&b.name).cmp(&key(&a.name))
+    });
     Ok(out)
 }
 
@@ -1251,13 +1557,14 @@ pub fn open_backup_dir(path: String) -> Result<(), String> {
     if !target.starts_with(&root) || !target.is_dir() {
         return Err("只能打开 AnkiHub 备份目录内的文件夹".into());
     }
+    let friendly = explorer_friendly_path(&target);
     #[cfg(target_os = "macos")]
     let mut cmd = std::process::Command::new("open");
     #[cfg(target_os = "windows")]
     let mut cmd = std::process::Command::new("explorer");
     #[cfg(all(unix, not(target_os = "macos")))]
     let mut cmd = std::process::Command::new("xdg-open");
-    cmd.arg(target).spawn().map_err(|e| format!("打开备份目录失败：{e}"))?;
+    cmd.arg(friendly).spawn().map_err(|e| format!("打开备份目录失败：{e}"))?;
     Ok(())
 }
 
@@ -1304,6 +1611,88 @@ mod tests {
     }
 
     #[test]
+    fn platform_default_is_derived_from_home_not_hardcoded_user() {
+        let home = Path::new("/home/alice");
+        assert_eq!(
+            platform_default_in("macos", home),
+            PathBuf::from("/home/alice/Soft/备份anki")
+        );
+        assert_eq!(
+            platform_default_in("windows", home),
+            PathBuf::from("/home/alice/AnkiBackups/AnkiHub")
+        );
+        assert_eq!(
+            platform_default_in("linux", home),
+            PathBuf::from("/home/alice/AnkiBackups/AnkiHub")
+        );
+        // 取不到用户目录时回落到本地数据目录，再不行用临时目录
+        assert_eq!(
+            default_backup_root_for("windows", None, Some(home), Path::new("/tmp")),
+            PathBuf::from("/home/alice/AnkiHub/backups")
+        );
+        assert_eq!(
+            default_backup_root_for("windows", None, None, Path::new("/tmp")),
+            PathBuf::from("/tmp/AnkiHub-backups")
+        );
+    }
+
+    #[test]
+    fn resolve_backup_root_priority_env_over_custom_over_default() {
+        let home = Path::new("/home/alice");
+        let default = PathBuf::from("/home/alice/Soft/备份anki");
+        let (p, s) = resolve_backup_root(Some("/env/dir"), Some("/custom/dir"), Some(home), &default);
+        assert_eq!(p, PathBuf::from("/env/dir"));
+        assert_eq!(s, BackupDirSource::Env);
+
+        let (p, s) = resolve_backup_root(Some("   "), Some("/custom/dir"), Some(home), &default);
+        assert_eq!(p, PathBuf::from("/custom/dir"));
+        assert_eq!(s, BackupDirSource::Custom);
+
+        let (p, s) = resolve_backup_root(None, None, Some(home), &default);
+        assert_eq!(p, default);
+        assert_eq!(s, BackupDirSource::Default);
+
+        // 空白自定义值视同未设置
+        let (p, s) = resolve_backup_root(None, Some("  "), Some(home), &default);
+        assert_eq!(p, default);
+        assert_eq!(s, BackupDirSource::Default);
+    }
+
+    #[test]
+    fn normalize_backup_dir_handles_quotes_tilde_and_trailing_sep() {
+        let home = Path::new("/home/alice");
+        assert_eq!(normalize_backup_dir_input("   ", Some(home)), None);
+        assert_eq!(normalize_backup_dir_input("\"\"", Some(home)), None);
+        assert_eq!(
+            normalize_backup_dir_input("  \"/data/backup/\"  ", Some(home)),
+            Some(PathBuf::from("/data/backup"))
+        );
+        assert_eq!(
+            normalize_backup_dir_input("~/Soft/备份anki/", Some(home)),
+            Some(PathBuf::from("/home/alice/Soft/备份anki"))
+        );
+        assert_eq!(
+            normalize_backup_dir_input("~", Some(home)),
+            Some(PathBuf::from("/home/alice"))
+        );
+        // 根目录不能被剥成空路径
+        assert_eq!(
+            normalize_backup_dir_input("/", Some(home)),
+            Some(PathBuf::from("/"))
+        );
+    }
+
+    #[test]
+    fn settings_default_without_backup_dir_does_not_auto_bind_path() {
+        let parsed: AppSettings = serde_json::from_str(r#"{"retention_days":3}"#).unwrap();
+        assert_eq!(parsed.retention_days, 3);
+        assert_eq!(parsed.backup_dir, None);
+        let parsed: AppSettings =
+            serde_json::from_str(r#"{"retention_days":7,"backup_dir":"/data/bk"}"#).unwrap();
+        assert_eq!(parsed.backup_dir.as_deref(), Some("/data/bk"));
+    }
+
+    #[test]
     fn prune_backups_removes_only_expired_timestamp_dirs() {
         let root = temp_dir("prune-backups");
         let now = chrono::Local::now();
@@ -1324,6 +1713,51 @@ mod tests {
         assert!(!old_dir.exists());
         assert!(recent_dir.exists());
         assert!(other_dir.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prune_backups_handles_optimize_subdir() {
+        let root = temp_dir("prune-optimize");
+        let now = chrono::Local::now();
+        let old = now - chrono::TimeDelta::try_days(10).unwrap();
+        let recent = now - chrono::TimeDelta::try_days(1).unwrap();
+        let opt = root.join("optimize");
+        let old_dir = opt.join(format!("{}-2", old.format("%Y%m%d-%H%M%S")));
+        let recent_dir = opt.join(recent.format("%Y%m%d-%H%M%S").to_string());
+        fs::create_dir_all(&old_dir).unwrap();
+        fs::create_dir_all(&recent_dir).unwrap();
+        fs::write(old_dir.join("collection.anki2"), vec![0u8; 96]).unwrap();
+        fs::write(recent_dir.join("collection.anki2"), vec![0u8; 16]).unwrap();
+        fs::write(opt.join("media-audit-20261201-000000.csv"), b"a,b").unwrap();
+
+        let (removed, freed) = prune_backups_in(&root, 7, now.timestamp());
+        assert_eq!(removed, 1);
+        assert_eq!(freed, 96);
+        assert!(!old_dir.exists());
+        assert!(recent_dir.exists());
+        assert!(opt.join("media-audit-20261201-000000.csv").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn clear_all_removes_optimize_backups() {
+        let root = temp_dir("clear-optimize");
+        let opt = root.join("optimize");
+        let a = opt.join("20261218-100000");
+        let b = opt.join("20261219-100000-2");
+        fs::create_dir_all(&a).unwrap();
+        fs::create_dir_all(&b).unwrap();
+        fs::write(a.join("collection.anki2"), vec![0u8; 40]).unwrap();
+        fs::write(b.join("collection.anki2"), vec![0u8; 8]).unwrap();
+
+        let r = clear_all_in(&root).unwrap();
+        assert_eq!(r.backups, 2);
+        assert_eq!(r.freed, 48);
+        assert!(!a.exists());
+        assert!(!b.exists());
+        assert!(!opt.exists());
+        assert!(root.exists());
         let _ = fs::remove_dir_all(&root);
     }
 

@@ -31,9 +31,9 @@ pub enum Filter {
 pub fn collection_path() -> Result<PathBuf, String> {
     let home = dirs::home_dir().ok_or_else(|| "无法定位用户目录".to_string())?;
     let candidates = [
-        home.join("Library/Application Support/Anki2"),
-        home.join(".local/share/Anki2"),
-        home.join("AppData/Roaming/Anki2"),
+        home.join("Library").join("Application Support").join("Anki2"),
+        home.join(".local").join("share").join("Anki2"),
+        home.join("AppData").join("Roaming").join("Anki2"),
     ];
     let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
     for base in candidates.iter() {

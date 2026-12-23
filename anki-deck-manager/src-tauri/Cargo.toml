@@ -1,7 +1,7 @@
 [package]
 name = "anki-deck-manager"
 default-run = "anki-deck-manager"
-version = "1.1.7"
+version = "1.4.0"
 description = "Anki deck batch manager"
 edition = "2021"
 
@@ -12,10 +12,17 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 tauri-plugin-updater = "2"
 tauri-plugin-process = "2"
+tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 chrono = { version = "0.4", features = ["serde"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.32", features = ["bundled", "collation"] }
 tokio = { version = "1", features = ["time"] }
 dirs = "5"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+oxipng = "9"
+rayon = "1"
+webp-lossy = "0.2.0"
+sha2 = "0.10"
+base64 = "0.22"

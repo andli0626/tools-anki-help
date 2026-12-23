@@ -7,7 +7,9 @@ import { listen } from '@tauri-apps/api/event'
 import { getVersion } from '@tauri-apps/api/app'
 import { check as checkForUpdate } from '@tauri-apps/plugin-updater'
 import { relaunch } from '@tauri-apps/plugin-process'
+import { open as openFolderDialog } from '@tauri-apps/plugin-dialog'
 import { message, dialog } from './ui'
+import OptimizePage from './OptimizePage.vue'
 
 const appWin = getCurrentWindow()
 
@@ -26,6 +28,13 @@ const run = ref(null)
 const logs = ref([])
 const backups = ref([])
 const backupRoot = ref('')
+const backupDir = ref({ path: '', source: 'default', default_path: '', custom_path: null, env_path: null, editable: true })
+const savingBackupDir = ref(false)
+const backupDirSourceLabel = computed(() => {
+  if (backupDir.value.source === 'env') return '环境变量覆盖'
+  if (backupDir.value.source === 'custom') return '自定义'
+  return '默认'
+})
 const backupTotal = computed(() => backups.value.reduce((n, b) => n + Number(b.size || 0), 0))
 // 备份与日志保留策略（默认 7 天，可手动设置）
 const retentionDays = ref(7)
@@ -92,6 +101,7 @@ const NAV = [
   { k: 'move', n: '分组管理', i: '⇄' },
   { k: 'delete', n: '牌组删除', i: '⌫' },
   { k: 'rename', n: '牌组命名', i: '✎' },
+  { k: 'optimize', n: '体检压缩', i: '✚' },
   { k: 'logs', n: '备份与日志', i: '⤓' },
   { k: 'settings', n: '设置', i: '⚙' },
 ]
@@ -547,9 +557,57 @@ async function loadLogs() {
   try { logs.value = await invoke('logs', { limit: 100 }) } catch (e) { logs.value = [] }
 }
 
+async function loadBackupDirInfo() {
+  try {
+    const info = await invoke('backup_dir_info')
+    backupDir.value = info
+    backupRoot.value = info.path || ''
+  } catch (e) {
+    try { backupRoot.value = await invoke('backup_root_path') } catch (_) { backupRoot.value = '' }
+  }
+}
+
 async function loadBackups() {
   try { backups.value = await invoke('backups') } catch (e) { backups.value = [] }
-  try { backupRoot.value = await invoke('backup_root_path') } catch (e) { backupRoot.value = '' }
+  await loadBackupDirInfo()
+}
+
+async function applyBackupDir(path) {
+  savingBackupDir.value = true
+  try {
+    const info = await invoke('set_backup_dir', { path })
+    backupDir.value = info
+    backupRoot.value = info.path || ''
+    await Promise.all([loadBackups(), loadLogs()])
+    message.success(path ? `备份目录已切换为 ${info.path}` : `已恢复默认备份目录：${info.path}`)
+  } catch (e) {
+    message.error(String(e))
+  } finally {
+    savingBackupDir.value = false
+  }
+}
+
+async function chooseBackupDir() {
+  if (!backupDir.value.editable || savingBackupDir.value) return
+  try {
+    const picked = await openFolderDialog({
+      directory: true,
+      multiple: false,
+      title: '选择备份目录',
+      defaultPath: backupDir.value.path || undefined,
+    })
+    if (!picked) return
+    const path = Array.isArray(picked) ? picked[0] : picked
+    if (!path || path === backupDir.value.path) return
+    await applyBackupDir(path)
+  } catch (e) {
+    message.error(String(e))
+  }
+}
+
+async function restoreDefaultBackupDir() {
+  if (!backupDir.value.editable || savingBackupDir.value) return
+  await applyBackupDir(null)
 }
 
 async function loadRetention() {
@@ -1206,6 +1264,7 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
               <span class="sync-ico" :class="{ spin: syncing }">⟳</span>{{ syncing ? '同步中…' : '同步最新牌组' }}
             </button>
             <button class="btn" @click="doBackup">立即备份</button>
+            <button class="btn" @click="go('optimize')">体检压缩</button>
             <button class="btn primary" @click="go('status')">一键处理（Easy）</button>
           </div>
         </div>
@@ -1268,7 +1327,7 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
               <div class="kv-row"><span class="k">牌组 / 卡片</span><span class="v">{{ deckCount }} 个 / {{ fmt(stats.t) }} 张</span></div>
               <div class="kv-row"><span class="k">写操作前备份</span><span class="v"><span class="tag green">已开启</span></span></div>
             </div>
-            <div class="note info" style="margin-top:12px"><span>ⓘ</span><span>删除与离线改名会先复制 collection.anki2 及 -wal/-shm 到 {{ backupRoot || '外置备份目录' }}。</span></div>
+            <div class="note info" style="margin-top:12px"><span>ⓘ</span><span>删除与离线改名会先复制 collection.anki2 及 -wal/-shm 到 {{ backupRoot || '备份目录' }}。</span></div>
           </div>
         </div>
       </template>
@@ -1664,7 +1723,7 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
         <div class="page-hd">
           <div><h1>牌组删除</h1><div class="desc">删除牌组及其全部卡片，操作前自动备份并二次确认</div></div>
         </div>
-        <div class="note danger" style="margin-bottom:14px"><span>⚠</span><span><b>不可撤销：</b>删除会连同卡片、复习历史与 revlog 一并移除，执行前自动备份到 {{ backupRoot || '外置备份目录' }}。</span></div>
+        <div class="note danger" style="margin-bottom:14px"><span>⚠</span><span><b>不可撤销：</b>删除会连同卡片、复习历史与 revlog 一并移除，执行前自动备份到 {{ backupRoot || '备份目录' }}。</span></div>
 
         <div class="glass card">
           <div class="card-head"><h3>选择要删除的牌组</h3><span class="desc">勾选根牌组将连带其子牌组</span>
@@ -1743,6 +1802,11 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
         </div>
       </template>
 
+      <!-- 体检压缩 -->
+      <template v-else-if="view === 'optimize'">
+        <OptimizePage @changed="refreshDecks" />
+      </template>
+
       <!-- 备份与日志 -->
       <template v-else-if="view === 'logs'">
         <div class="page-hd">
@@ -1752,6 +1816,24 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
             <button class="btn" @click="doBackup">立即备份</button>
             <button class="btn danger-soft" :disabled="clearing || (!backups.length && !logs.length)" @click="clearAllData">{{ clearing ? '清空中…' : '清空全部' }}</button>
           </div>
+        </div>
+
+        <div class="glass card retention-card" style="margin-bottom:14px">
+          <div class="card-head">
+            <h3>备份目录</h3>
+            <span class="desc">整库备份、操作日志与体检压缩备份的存放位置 · 每台电脑可分别设置</span>
+            <div class="right"><span class="tag" :class="backupDir.source === 'env' ? 'warn' : backupDir.source === 'custom' ? 'blue' : 'green'">{{ backupDirSourceLabel }}</span></div>
+          </div>
+          <div class="retention-row">
+            <span class="backup-dir-path">{{ backupDir.path || backupRoot || '—' }}</span>
+            <div class="backup-dir-actions">
+              <button class="btn small" :disabled="!backupDir.editable || savingBackupDir" @click="chooseBackupDir">{{ savingBackupDir ? '保存中…' : '更改目录…' }}</button>
+              <button class="btn small" :disabled="!backupDir.editable || savingBackupDir || backupDir.source !== 'custom'" @click="restoreDefaultBackupDir">恢复默认</button>
+              <button v-if="backups.length" class="btn small" @click="openBackup(backupDir.path || backupRoot)">打开目录</button>
+            </div>
+          </div>
+          <div v-if="backupDir.source === 'env'" class="note warn" style="margin-top:10px"><span>⚠</span><span>当前由环境变量 <b>ANKIHUB_BACKUP_DIR</b> 指定，界面内暂不能修改；移除该变量后可按默认或自定义目录执行。</span></div>
+          <div v-else class="note info" style="margin-top:10px"><span>ⓘ</span><span>默认目录：{{ backupDir.default_path || '—' }}。切换目录不会自动搬运历史备份，旧目录里的备份仍保留在原处，如需保留请手动复制。</span></div>
         </div>
 
         <div class="glass card retention-card" style="margin-bottom:14px">
@@ -1775,7 +1857,7 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
         <div class="glass card" style="margin-bottom:14px">
           <div class="card-head">
             <h3>整库备份</h3>
-            <span class="desc">{{ backupRoot || '外置备份目录' }} · 共 {{ backups.length }} 个 · 合计 {{ fmtBytes(backupTotal) }}</span>
+            <span class="desc">{{ backupRoot || '备份目录' }} · 共 {{ backups.length }} 个 · 合计 {{ fmtBytes(backupTotal) }}</span>
             <div class="right"><span class="tag outline">保留最近 {{ retentionSaved }} 天</span></div>
           </div>
           <div class="table-scroll backup-scroll">
