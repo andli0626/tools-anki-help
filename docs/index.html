@@ -1090,7 +1090,7 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
       </details>
       <details>
         <summary><span class="q">04</span>AnkiHub 会改我的 collection 吗？<span class="plus"></span></summary>
-        <div class="ans">读操作只打开复制出来的快照，不碰正在使用的 collection.anki2。写操作经 AnkiConnect 执行，等同于你在 Anki 里手动操作；执行前会自动复制一份完整 collection 到 <code>/Volumes/SanDis1TB/anki笔记/AnkiDeckManager/</code>（可用 <code>ANKIHUB_BACKUP_DIR</code> 覆盖）。删除与离线改名一定先备份。</div>
+        <div class="ans">读操作只打开复制出来的快照，不碰正在使用的 collection.anki2。写操作经 AnkiConnect 执行，等同于你在 Anki 里手动操作；执行前会自动复制一份完整 collection 到备份目录（macOS 默认 <code>~/Soft/备份anki/</code>，Windows 默认 <code>%USERPROFILE%\AnkiBackups\AnkiHub\</code>，可在「备份与日志 → 备份目录」更改，也可用 <code>ANKIHUB_BACKUP_DIR</code> 覆盖）。删除与离线改名一定先备份。</div>
       </details>
       <details>
         <summary><span class="q">05</span>「今日到期」与 Anki 主界面数字不一致<span class="plus"></span></summary>
@@ -1106,7 +1106,7 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
       </details>
       <details>
         <summary><span class="q">08</span>备份与日志在哪里？<span class="plus"></span></summary>
-        <div class="ans">备份目录：<code>/Volumes/SanDis1TB/anki笔记/AnkiDeckManager/&lt;yyyymmdd-hhmmss&gt;/</code>（可用 <code>ANKIHUB_BACKUP_DIR</code> 覆盖）；操作日志：同目录下的 <code>operations.jsonl</code>。界面「备份与日志」页可以直接打开目录。整库备份与日志默认只保留最近 7 天，可在「备份与日志 → 自动清理」调整为 1–365 天，或点「清空全部」一键清空；每次备份后与打开该页时会自动清理过期数据。回退时先退出 Anki，再用备份里的 collection.anki2 替换；替换前把当前库另存一份。</div>
+        <div class="ans">备份目录默认位置按系统自动计算：macOS <code>~/Soft/备份anki/</code>、Windows <code>%USERPROFILE%\AnkiBackups\AnkiHub\</code>，备份存于其中的 <code>&lt;yyyymmdd-hhmmss&gt;/</code>，可在「备份与日志 → 备份目录」更改、恢复默认，或用 <code>ANKIHUB_BACKUP_DIR</code> 覆盖；操作日志：同目录下的 <code>operations.jsonl</code>。界面「备份与日志」页可以直接打开目录。整库备份与日志默认只保留最近 7 天，可在「备份与日志 → 自动清理」调整为 1–365 天，或点「清空全部」一键清空；每次备份后与打开该页时会自动清理过期数据。回退时先退出 Anki，再用备份里的 collection.anki2 替换；替换前把当前库另存一份。</div>
       </details>
       <details>
         <summary><span class="q">09</span>支持 Intel Mac 吗？支持 Windows ARM 吗？<span class="plus"></span></summary>
@@ -1114,7 +1114,7 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
       </details>
       <details>
         <summary><span class="q">10</span>怎么卸载？数据会留下吗？<span class="plus"></span></summary>
-        <div class="ans">macOS：退出 AnkiHub，把「应用程序」里的 AnkiHub.app 删除即可。Windows：设置 → 应用 → 卸载。备份与日志在 <code>/Volumes/SanDis1TB/anki笔记/AnkiDeckManager/</code>，不会随应用删除；确认不需要回退后再手动清理（默认自动保留最近 7 天）。AnkiHub 不写 Anki 安装目录。</div>
+        <div class="ans">macOS：退出 AnkiHub，把「应用程序」里的 AnkiHub.app 删除即可。Windows：设置 → 应用 → 卸载。备份与日志在备份目录（macOS 默认 <code>~/Soft/备份anki/</code>，Windows 默认 <code>%USERPROFILE%\AnkiBackups\AnkiHub\</code>），不会随应用删除；确认不需要回退后再手动清理（默认自动保留最近 7 天）。AnkiHub 不写 Anki 安装目录。</div>
       </details>
       <details>
         <summary><span class="q">11</span>为什么安装包没有签名？<span class="plus"></span></summary>
