@@ -1,7 +1,11 @@
 {
   "name": "anki-deck-manager",
   "private": true,
+<<<<<<< HEAD
   "version": "1.4.0",
+=======
+  "version": "1.1.8",
+>>>>>>> 7a200186476da94286a7da9c94cc405ab0aab4ee
   "type": "module",
   "scripts": {
     "dev": "vite",
