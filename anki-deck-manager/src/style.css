@@ -312,16 +312,8 @@ body{
 .preset-days{display:flex;gap:6px;margin-left:4px}
 .retention-row .btn.primary.small{height:28px}
 .retention-hint{margin-left:auto;font-size:10.5px;color:var(--text-3)}
-<<<<<<< HEAD
 .backup-dir-path{font-size:12px;font-weight:600;word-break:break-all;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"PingFang SC",monospace}
 .backup-dir-actions{margin-left:auto;display:flex;gap:8px;flex-wrap:wrap}
-=======
-/* 备份与日志：手动设置备份目录 */
-.backup-dir-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.backup-dir-input{flex:1 1 360px;min-width:260px;height:30px;font-size:12px}
-.backup-dir-quick{display:flex;align-items:center;gap:6px;margin-top:8px;flex-wrap:wrap}
-.backup-dir-quick .btn.mini{height:22px;font-size:10.5px}
->>>>>>> 7a200186476da94286a7da9c94cc405ab0aab4ee
 .table-scroll{max-height:430px;overflow-y:auto;border:1px solid var(--border);border-radius:10px;background:rgba(255,255,255,.35)}
 .table-scroll .table thead th{position:sticky;top:0;z-index:1;background:rgba(255,255,255,.94);backdrop-filter:blur(8px)}
 .table-scroll .table td{padding:8px 10px}

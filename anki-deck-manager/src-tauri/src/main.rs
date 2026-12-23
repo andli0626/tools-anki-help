@@ -22,14 +22,8 @@ fn main() {
             anki::make_backup,
             anki::backups,
             anki::backup_root_path,
-<<<<<<< HEAD
             anki::backup_dir_info,
             anki::set_backup_dir,
-=======
-            anki::backup_settings,
-            anki::set_backup_dir,
-            anki::reset_backup_dir,
->>>>>>> 7a200186476da94286a7da9c94cc405ab0aab4ee
             anki::open_backup_dir,
             anki::logs,
             anki::retention_settings,

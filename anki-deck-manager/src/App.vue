@@ -28,7 +28,6 @@ const run = ref(null)
 const logs = ref([])
 const backups = ref([])
 const backupRoot = ref('')
-<<<<<<< HEAD
 const backupDir = ref({ path: '', source: 'default', default_path: '', custom_path: null, env_path: null, editable: true })
 const savingBackupDir = ref(false)
 const backupDirSourceLabel = computed(() => {
@@ -36,11 +35,6 @@ const backupDirSourceLabel = computed(() => {
   if (backupDir.value.source === 'custom') return '自定义'
   return '默认'
 })
-=======
-const backupInput = ref('')
-const backupInfo = ref(null)
-const savingBackupDir = ref(false)
->>>>>>> 7a200186476da94286a7da9c94cc405ab0aab4ee
 const backupTotal = computed(() => backups.value.reduce((n, b) => n + Number(b.size || 0), 0))
 // 备份与日志保留策略（默认 7 天，可手动设置）
 const retentionDays = ref(7)
@@ -563,7 +557,6 @@ async function loadLogs() {
   try { logs.value = await invoke('logs', { limit: 100 }) } catch (e) { logs.value = [] }
 }
 
-<<<<<<< HEAD
 async function loadBackupDirInfo() {
   try {
     const info = await invoke('backup_dir_info')
@@ -571,22 +564,11 @@ async function loadBackupDirInfo() {
     backupRoot.value = info.path || ''
   } catch (e) {
     try { backupRoot.value = await invoke('backup_root_path') } catch (_) { backupRoot.value = '' }
-=======
-async function loadBackupSettings() {
-  try {
-    const info = await invoke('backup_settings')
-    backupInfo.value = info
-    backupRoot.value = info.path
-    if (!savingBackupDir.value) backupInput.value = info.path
-  } catch (e) {
-    backupInfo.value = null
->>>>>>> 7a200186476da94286a7da9c94cc405ab0aab4ee
   }
 }
 
 async function loadBackups() {
   try { backups.value = await invoke('backups') } catch (e) { backups.value = [] }
-<<<<<<< HEAD
   await loadBackupDirInfo()
 }
 
@@ -598,19 +580,6 @@ async function applyBackupDir(path) {
     backupRoot.value = info.path || ''
     await Promise.all([loadBackups(), loadLogs()])
     message.success(path ? `备份目录已切换为 ${info.path}` : `已恢复默认备份目录：${info.path}`)
-=======
-  await loadBackupSettings()
-}
-
-async function saveBackupDir(path = backupInput.value) {
-  const target = String(path || '').trim()
-  if (!target) return message.warning('请输入备份目录路径')
-  savingBackupDir.value = true
-  try {
-    const r = await invoke('set_backup_dir', { path: target })
-    message.success(`备份目录已设为 ${r.path}`)
-    await Promise.all([loadLogs(), loadBackups()])
->>>>>>> 7a200186476da94286a7da9c94cc405ab0aab4ee
   } catch (e) {
     message.error(String(e))
   } finally {
@@ -618,7 +587,6 @@ async function saveBackupDir(path = backupInput.value) {
   }
 }
 
-<<<<<<< HEAD
 async function chooseBackupDir() {
   if (!backupDir.value.editable || savingBackupDir.value) return
   try {
@@ -640,19 +608,6 @@ async function chooseBackupDir() {
 async function restoreDefaultBackupDir() {
   if (!backupDir.value.editable || savingBackupDir.value) return
   await applyBackupDir(null)
-=======
-async function resetBackupDir() {
-  savingBackupDir.value = true
-  try {
-    const r = await invoke('reset_backup_dir')
-    message.success(`已恢复默认备份目录：${r.path}`)
-    await Promise.all([loadLogs(), loadBackups()])
-  } catch (e) {
-    message.error(String(e))
-  } finally {
-    savingBackupDir.value = false
-  }
->>>>>>> 7a200186476da94286a7da9c94cc405ab0aab4ee
 }
 
 async function loadRetention() {
@@ -1863,31 +1818,6 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
           </div>
         </div>
 
-        <div class="glass card backup-dir-card" style="margin-bottom:14px">
-          <div class="card-head">
-            <h3>备份目录</h3>
-            <span class="desc">写操作前的整库备份与操作日志都存这里，目录不可用时可直接改路径</span>
-            <div class="right">
-              <span class="tag" :class="backupInfo && backupInfo.writable ? 'green' : 'red'">{{ backupInfo ? (backupInfo.writable ? '目录可用' : '目录不可用') : '未检测' }}</span>
-              <span v-if="backupInfo && backupInfo.env_override" class="tag warn" style="margin-left:6px">环境变量覆盖</span>
-              <span v-else-if="backupInfo && backupInfo.source === 'custom'" class="tag blue" style="margin-left:6px">自定义</span>
-            </div>
-          </div>
-          <div class="backup-dir-row">
-            <input class="input backup-dir-input" v-model="backupInput" placeholder="输入绝对路径，例如 /Users/你/AnkiBackups/AnkiDeckManager" @keyup.enter="saveBackupDir()" />
-            <button class="btn primary small" :disabled="savingBackupDir || !backupInput.trim()" @click="saveBackupDir()">{{ savingBackupDir ? '保存中…' : '保存目录' }}</button>
-            <button class="btn small" :disabled="savingBackupDir" @click="resetBackupDir">恢复默认</button>
-          </div>
-          <div class="backup-dir-quick">
-            <span class="muted">快捷：</span>
-            <button v-if="backupInfo" class="btn mini chip" @click="backupInput = backupInfo.app_data_path">应用数据</button>
-            <button v-if="backupInfo" class="btn mini chip" @click="backupInput = backupInfo.external_path">外置盘</button>
-          </div>
-          <div v-if="backupInfo && backupInfo.error" class="note danger" style="margin-top:10px"><span>⚠</span><span>{{ backupInfo.error }} · 在上方输入其他可写目录并保存，写操作会立即改用新目录；历史备份仍留在原目录。</span></div>
-          <div v-else class="note info" style="margin-top:10px"><span>ⓘ</span><span>当前：{{ backupRoot || '—' }} · 修改后无需重启，日志将写入新目录，旧备份不会自动迁移。</span></div>
-          <div v-if="backupInfo && backupInfo.env_override" class="note info" style="margin-top:8px"><span>ⓘ</span><span>检测到环境变量 ANKIHUB_BACKUP_DIR，它优先级高于界面设置；如需让界面设置生效，请去掉该环境变量后重启应用。</span></div>
-        </div>
-
         <div class="glass card retention-card" style="margin-bottom:14px">
           <div class="card-head">
             <h3>备份目录</h3>
@@ -1971,37 +1901,12 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
       <!-- 设置 · 版本更新 -->
       <template v-else-if="view === 'settings'">
         <div class="page-hd">
-          <div><h1>设置</h1><div class="desc">版本更新、备份目录与偏好设置 · 更新包从 GitHub Releases 获取并校验签名</div></div>
+          <div><h1>设置</h1><div class="desc">版本更新与偏好设置 · 更新包从 GitHub Releases 获取并校验签名</div></div>
           <div class="right">
             <button class="btn" :disabled="upd.checking || upd.downloading" @click="checkAppUpdate()">
               {{ upd.checking ? '检查中…' : '检查更新' }}
             </button>
           </div>
-        </div>
-
-        <div class="glass card backup-dir-card" style="margin-bottom:14px">
-          <div class="card-head">
-            <h3>备份目录</h3>
-            <span class="desc">写操作前的整库备份与操作日志都存这里，目录不可用时可直接改路径</span>
-            <div class="right">
-              <span class="tag" :class="backupInfo && backupInfo.writable ? 'green' : 'red'">{{ backupInfo ? (backupInfo.writable ? '目录可用' : '目录不可用') : '未检测' }}</span>
-              <span v-if="backupInfo && backupInfo.env_override" class="tag warn" style="margin-left:6px">环境变量覆盖</span>
-              <span v-else-if="backupInfo && backupInfo.source === 'custom'" class="tag blue" style="margin-left:6px">自定义</span>
-            </div>
-          </div>
-          <div class="backup-dir-row">
-            <input class="input backup-dir-input" v-model="backupInput" placeholder="输入绝对路径，例如 /Users/你/AnkiBackups/AnkiDeckManager" @keyup.enter="saveBackupDir()" />
-            <button class="btn primary small" :disabled="savingBackupDir || !backupInput.trim()" @click="saveBackupDir()">{{ savingBackupDir ? '保存中…' : '保存目录' }}</button>
-            <button class="btn small" :disabled="savingBackupDir" @click="resetBackupDir">恢复默认</button>
-          </div>
-          <div class="backup-dir-quick">
-            <span class="muted">快捷：</span>
-            <button v-if="backupInfo" class="btn mini chip" @click="backupInput = backupInfo.app_data_path">应用数据</button>
-            <button v-if="backupInfo" class="btn mini chip" @click="backupInput = backupInfo.external_path">外置盘</button>
-          </div>
-          <div v-if="backupInfo && backupInfo.error" class="note danger" style="margin-top:10px"><span>⚠</span><span>{{ backupInfo.error }} · 在上方输入其他可写目录并保存，写操作会立即改用新目录；历史备份仍留在原目录。</span></div>
-          <div v-else class="note info" style="margin-top:10px"><span>ⓘ</span><span>当前：{{ backupRoot || '—' }} · 修改后无需重启，日志将写入新目录，旧备份不会自动迁移。</span></div>
-          <div v-if="backupInfo && backupInfo.env_override" class="note info" style="margin-top:8px"><span>ⓘ</span><span>检测到环境变量 ANKIHUB_BACKUP_DIR，它优先级高于界面设置；如需让界面设置生效，请去掉该环境变量后重启应用。</span></div>
         </div>
 
         <div class="grid-2">
