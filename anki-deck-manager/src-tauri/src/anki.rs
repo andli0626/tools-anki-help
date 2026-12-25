@@ -10,7 +10,7 @@ use tauri::{AppHandle, Emitter};
 
 const ENDPOINT: &str = "http://127.0.0.1:8765";
 
-async fn ac(action: &str, params: Value) -> Result<Value, String> {
+pub(crate) async fn ac(action: &str, params: Value) -> Result<Value, String> {
     let client = reqwest::Client::new();
     let body = json!({ "action": action, "version": 6, "params": params });
     let resp = client
@@ -194,25 +194,67 @@ fn log_path() -> PathBuf {
 }
 
 // —— 备份 / 日志保留策略 ——
+/// 备份按份数保留：默认最多保留最近 3 份，超出后自动删除最早的备份
+const DEFAULT_BACKUP_KEEP: u32 = 3;
+const MIN_BACKUP_KEEP: u32 = 1;
+const MAX_BACKUP_KEEP: u32 = 50;
+/// 操作日志按天数保留
 const DEFAULT_RETENTION_DAYS: u32 = 7;
 const MIN_RETENTION_DAYS: u32 = 1;
 const MAX_RETENTION_DAYS: u32 = 365;
 
+/// 三方自建同步服务常用配置（绝不保存密码）。
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub(crate) struct ThirdPartyProfile {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub username: String,
+    #[serde(default)]
+    pub profile: String,
+    #[serde(default)]
+    pub updated_at: String,
+}
+
 #[derive(Serialize, Deserialize, Clone)]
-struct AppSettings {
+pub(crate) struct AppSettings {
+    /// 操作日志保留天数（旧字段，继续用于日志清理）
     #[serde(default = "default_retention_days")]
     retention_days: u32,
+    /// 备份最多保留份数
+    #[serde(default = "default_backup_keep")]
+    backup_keep_count: u32,
     /// 用户自定义备份目录；为空表示跟随平台默认
     #[serde(default)]
     backup_dir: Option<String>,
+    /// 三方自建服务常用配置列表
+    #[serde(default)]
+    pub(crate) third_party_profiles: Vec<ThirdPartyProfile>,
 }
 
 fn default_retention_days() -> u32 {
     DEFAULT_RETENTION_DAYS
 }
 
+fn default_backup_keep() -> u32 {
+    DEFAULT_BACKUP_KEEP
+}
+
+/// 设置文件所在目录（供同步辅助脚本、凭证快照文件定位）。
+pub(crate) fn settings_dir() -> PathBuf {
+    settings_path()
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(std::env::temp_dir)
+}
+
 /// 设置文件位置：不依赖 backup_root()（否则 backup_root 读设置会循环）。
 fn settings_path() -> PathBuf {
+    if let Ok(d) = std::env::var("ANKIHUB_SETTINGS_DIR") {
+        if !d.trim().is_empty() {
+            return PathBuf::from(d).join("settings.json");
+        }
+    }
     if let Some(d) = dirs::config_dir() {
         return d.join("AnkiHub").join("settings.json");
     }
@@ -222,32 +264,111 @@ fn settings_path() -> PathBuf {
     std::env::temp_dir().join("ankihub-settings.json")
 }
 
-fn load_settings() -> AppSettings {
+pub(crate) fn load_settings() -> AppSettings {
     let parsed = fs::read_to_string(settings_path())
         .ok()
         .and_then(|s| serde_json::from_str::<AppSettings>(&s).ok());
-    let (days, backup_dir) = match parsed {
+    let (days, keep_count, backup_dir, third_party) = match parsed {
         Some(s) => (
             s.retention_days,
+            s.backup_keep_count,
             s.backup_dir
                 .map(|v| v.trim().to_string())
                 .filter(|v| !v.is_empty()),
+            s.third_party_profiles,
         ),
-        None => (DEFAULT_RETENTION_DAYS, None),
+        None => (DEFAULT_RETENTION_DAYS, DEFAULT_BACKUP_KEEP, None, Vec::new()),
     };
     AppSettings {
         retention_days: days.clamp(MIN_RETENTION_DAYS, MAX_RETENTION_DAYS),
+        backup_keep_count: keep_count.clamp(MIN_BACKUP_KEEP, MAX_BACKUP_KEEP),
         backup_dir,
+        third_party_profiles: third_party,
     }
 }
 
-fn save_settings(settings: &AppSettings) -> Result<(), String> {
+pub(crate) fn save_settings(settings: &AppSettings) -> Result<(), String> {
     let path = settings_path();
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("保存设置失败（{}）：{e}", parent.display()))?;
     }
     let text = serde_json::to_string_pretty(settings).map_err(|e| e.to_string())?;
-    fs::write(&path, text).map_err(|e| format!("保存设置失败：{e}"))
+    fs::write(&path, text).map_err(|e| format!("保存设置失败：{e}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+/// 通过 AnkiConnect 让当前运行的 Anki 同步到其当前配置的目标服务（三类目标通用）。
+/// 长超时 600s，集合忙碌自动重试；不自动选择全量上传/下载方向。
+pub(crate) async fn sync_via_ankiconnect() -> Result<Value, String> {
+    let client = reqwest::Client::new();
+    let start = std::time::Instant::now();
+    let mut attempt = 0usize;
+    loop {
+        attempt += 1;
+        let body = json!({ "action": "sync", "version": 6, "params": {} });
+        let send = client
+            .post(ENDPOINT)
+            .json(&body)
+            .timeout(Duration::from_secs(600))
+            .send()
+            .await;
+        let resp = match send {
+            Ok(r) => r,
+            Err(e) => {
+                return Err(format!(
+                    "调用 AnkiConnect 同步失败：{e}。请确认 Anki 正在运行（若 Anki 正在弹出全量同步确认窗口，请先处理后再试）"
+                ));
+            }
+        };
+        let v: Value = resp
+            .json()
+            .await
+            .map_err(|e| format!("解析 AnkiConnect 同步返回失败：{e}"))?;
+        if v["error"].is_null() {
+            let r = &v["result"];
+            let msg = if r.is_null() {
+                "同步调用完成（Anki 未返回明细，可查看 Anki 右下角同步状态）".to_string()
+            } else {
+                format!(
+                    "Anki 同步完成：集合 {:?}，媒体 {:?}",
+                    r.get("collectionComplete").unwrap_or(&Value::Null),
+                    r.get("mediaComplete").unwrap_or(&Value::Null)
+                )
+            };
+            return Ok(json!({
+                "ok": true,
+                "message": msg,
+                "output": format!("{msg}\n目标：Anki 当前同步服务\n耗时：{:.1}s，尝试次数：{attempt}", start.elapsed().as_secs_f64()),
+                "elapsed_ms": start.elapsed().as_millis() as u64,
+                "attempts": attempt,
+                "result": r.clone(),
+            }));
+        }
+        let err = v["error"].as_str().unwrap_or("AnkiConnect 同步失败").to_string();
+        let busy = err.contains("collection operation is active")
+            || err.contains("Please wait")
+            || err.contains("正在同步")
+            || err.contains("Collection is busy");
+        if busy && attempt < 6 {
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            continue;
+        }
+        let hint = if err.to_lowercase().contains("full")
+            || err.contains("全量")
+            || err.contains("choose")
+            || err.contains("方向")
+        {
+            "（检测到可能需要全量同步或方向确认：请到 Anki 窗口选择「从服务器下载」或「上传本机」后再点同步，AnkiHub 不会自动覆盖任一端）"
+        } else {
+            ""
+        };
+        return Err(format!("同步未完成：{err}{hint}"));
+    }
 }
 
 fn parse_local_ts(text: &str, fmt: &str) -> Option<i64> {
@@ -261,17 +382,25 @@ fn backup_name_ts(name: &str) -> Option<i64> {
     parse_local_ts(name, "%Y%m%d-%H%M%S")
 }
 
+/// 递归统计目录内文件总字节（不跟随符号链接）。
 fn dir_size(path: &Path) -> u64 {
-    fs::read_dir(path)
-        .map(|entries| {
-            entries
-                .flatten()
-                .filter_map(|e| e.metadata().ok())
-                .filter(|m| m.is_file())
-                .map(|m| m.len())
-                .sum()
-        })
-        .unwrap_or(0)
+    let Ok(entries) = fs::read_dir(path) else {
+        return 0;
+    };
+    let mut total = 0u64;
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_dir() {
+            total += dir_size(&entry.path());
+        } else if file_type.is_file() {
+            if let Ok(meta) = entry.metadata() {
+                total += meta.len();
+            }
+        }
+    }
+    total
 }
 
 /// 只取文件名前缀的时间戳（兼容 `YYYYMMDD-HHMMSS-2` 这类同秒去重后缀）。
@@ -282,15 +411,26 @@ fn stamp_prefix_ts(name: &str) -> Option<i64> {
     parse_local_ts(&name[..15], "%Y%m%d-%H%M%S")
 }
 
-/// 删除备份根目录下超过保留天数的备份文件夹（仅处理时间戳命名的 AnkiHub 备份目录）；
-/// 同时清理 `optimize/` 子目录下体检压缩生成的备份。
-fn prune_backups_in(root: &Path, days: u32, now_ts: i64) -> (usize, u64) {
-    let cutoff = now_ts - (days as i64) * 86_400;
-    let mut removed = 0usize;
-    let mut freed = 0u64;
+/// 备份目录排序键：（时间戳，同秒去重序号）。无后缀视为 1，`-2` 视为 2，越新越大。
+fn backup_stamp_key(name: &str) -> Option<(i64, u32)> {
+    let ts = stamp_prefix_ts(name)?;
+    let seq = name
+        .get(15..)
+        .and_then(|rest| rest.strip_prefix('-'))
+        .and_then(|n| n.parse::<u32>().ok())
+        .filter(|n| *n >= 2)
+        .unwrap_or(1);
+    Some((ts, seq))
+}
+
+/// 按份数保留备份：把根目录下的时间戳备份目录与 `optimize/` 下的时间戳备份目录
+/// 合并计数，按时间从新到旧保留最新 `keep` 份，其余整目录删除。
+/// 仅处理时间戳命名的 AnkiHub 备份目录，其他文件夹与 `optimize/` 下的文件不动。
+fn prune_backups_in(root: &Path, keep: u32) -> (usize, u64) {
     let Ok(entries) = fs::read_dir(root) else {
         return (0, 0);
     };
+    let mut candidates: Vec<(PathBuf, (i64, u32))> = Vec::new();
     for entry in entries.flatten() {
         let path = entry.path();
         if !path.is_dir() {
@@ -309,29 +449,35 @@ fn prune_backups_in(root: &Path, days: u32, now_ts: i64) -> (usize, u64) {
                     let Some(sub_name) = sub_path.file_name().and_then(|n| n.to_str()) else {
                         continue;
                     };
-                    let Some(ts) = stamp_prefix_ts(sub_name) else {
-                        continue;
-                    };
-                    if ts < cutoff {
-                        let size = dir_size(&sub_path);
-                        if fs::remove_dir_all(&sub_path).is_ok() {
-                            removed += 1;
-                            freed += size;
-                        }
+                    if let Some(key) = backup_stamp_key(sub_name) {
+                        candidates.push((sub_path, key));
                     }
                 }
             }
             continue;
         }
-        let Some(ts) = backup_name_ts(name) else {
-            continue;
-        };
-        if ts < cutoff {
-            let size = dir_size(&path);
-            if fs::remove_dir_all(&path).is_ok() {
-                removed += 1;
-                freed += size;
-            }
+        if let Some(key) = backup_stamp_key(name) {
+            candidates.push((path, key));
+        }
+    }
+    candidates.sort_by(|a, b| b.1.cmp(&a.1));
+    let mut removed = 0usize;
+    let mut freed = 0u64;
+    for (path, _) in candidates.into_iter().skip(keep as usize) {
+        let size = dir_size(&path);
+        if fs::remove_dir_all(&path).is_ok() {
+            removed += 1;
+            freed += size;
+        }
+    }
+    // optimize/ 里的备份清空后，空目录顺手删掉；仍有其他文件时保留
+    let opt_dir = root.join("optimize");
+    if opt_dir.is_dir() {
+        let is_empty = fs::read_dir(&opt_dir)
+            .map(|mut it| it.next().is_none())
+            .unwrap_or(false);
+        if is_empty {
+            let _ = fs::remove_dir(&opt_dir);
         }
     }
     (removed, freed)
@@ -375,19 +521,23 @@ fn prune_lock() -> &'static Mutex<()> {
     LOCK.get_or_init(|| Mutex::new(()))
 }
 
-/// 按当前保留策略清理过期备份与日志，返回（清理备份数，清理日志条数，释放字节数）
+/// 按当前保留策略清理备份与日志，返回（清理备份数，清理日志条数，释放字节数）
 pub(crate) fn prune_all() -> (usize, usize, u64) {
     // 多个命令可能同时触发清理（例如启动时并行读取备份与日志），串行执行避免互相覆盖
     let _guard = prune_lock().lock().unwrap_or_else(|e| e.into_inner());
-    let days = load_settings().retention_days;
+    let settings = load_settings();
     let now_ts = chrono::Local::now().timestamp();
-    let (backups, freed) = prune_backups_in(&backup_root(), days, now_ts);
-    let logs = prune_logs_in(&log_path(), days, now_ts);
+    let (backups, freed) = prune_backups_in(&backup_root(), settings.backup_keep_count);
+    let logs = prune_logs_in(&log_path(), settings.retention_days, now_ts);
     (backups, logs, freed)
 }
 
 #[derive(Serialize, Clone)]
 pub struct RetentionInfo {
+    pub keep_count: u32,
+    pub default_keep_count: u32,
+    pub min_keep_count: u32,
+    pub max_keep_count: u32,
     pub days: u32,
     pub default_days: u32,
     pub min_days: u32,
@@ -396,6 +546,7 @@ pub struct RetentionInfo {
 
 #[derive(Serialize, Clone)]
 pub struct RetentionSaveResult {
+    pub keep_count: u32,
     pub days: u32,
     pub removed_backups: usize,
     pub removed_logs: usize,
@@ -409,18 +560,37 @@ pub struct ClearResult {
     pub freed: u64,
 }
 
-/// 读取当前保留天数设置（默认 7 天）
+/// 读取当前保留策略：备份份数（默认 3 份）+ 操作日志天数（默认 7 天）
 #[tauri::command]
 pub fn retention_settings() -> RetentionInfo {
+    let settings = load_settings();
     RetentionInfo {
-        days: load_settings().retention_days,
+        keep_count: settings.backup_keep_count,
+        default_keep_count: DEFAULT_BACKUP_KEEP,
+        min_keep_count: MIN_BACKUP_KEEP,
+        max_keep_count: MAX_BACKUP_KEEP,
+        days: settings.retention_days,
         default_days: DEFAULT_RETENTION_DAYS,
         min_days: MIN_RETENTION_DAYS,
         max_days: MAX_RETENTION_DAYS,
     }
 }
 
-/// 保存保留天数并立即清理一次过期备份与日志
+/// 保存备份保留份数并立即清理一次超出份数的旧备份
+#[tauri::command]
+pub fn set_backup_keep_count(count: u32) -> Result<RetentionSaveResult, String> {
+    if !(MIN_BACKUP_KEEP..=MAX_BACKUP_KEEP).contains(&count) {
+        return Err(format!(
+            "备份保留份数需在 {MIN_BACKUP_KEEP}–{MAX_BACKUP_KEEP} 份之间"
+        ));
+    }
+    let mut settings = load_settings();
+    settings.backup_keep_count = count;
+    save_settings(&settings)?;
+    prune_and_report(settings.backup_keep_count, settings.retention_days)
+}
+
+/// 保存操作日志保留天数并立即清理一次过期日志
 #[tauri::command]
 pub fn set_retention_days(days: u32) -> Result<RetentionSaveResult, String> {
     if !(MIN_RETENTION_DAYS..=MAX_RETENTION_DAYS).contains(&days) {
@@ -431,8 +601,13 @@ pub fn set_retention_days(days: u32) -> Result<RetentionSaveResult, String> {
     let mut settings = load_settings();
     settings.retention_days = days;
     save_settings(&settings)?;
+    prune_and_report(settings.backup_keep_count, settings.retention_days)
+}
+
+fn prune_and_report(keep_count: u32, days: u32) -> Result<RetentionSaveResult, String> {
     let (removed_backups, removed_logs, freed) = prune_all();
     Ok(RetentionSaveResult {
+        keep_count,
         days,
         removed_backups,
         removed_logs,
@@ -1686,57 +1861,125 @@ mod tests {
     fn settings_default_without_backup_dir_does_not_auto_bind_path() {
         let parsed: AppSettings = serde_json::from_str(r#"{"retention_days":3}"#).unwrap();
         assert_eq!(parsed.retention_days, 3);
+        assert_eq!(parsed.backup_keep_count, DEFAULT_BACKUP_KEEP);
         assert_eq!(parsed.backup_dir, None);
-        let parsed: AppSettings =
-            serde_json::from_str(r#"{"retention_days":7,"backup_dir":"/data/bk"}"#).unwrap();
+        let parsed: AppSettings = serde_json::from_str(
+            r#"{"retention_days":7,"backup_keep_count":5,"backup_dir":"/data/bk"}"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.backup_keep_count, 5);
         assert_eq!(parsed.backup_dir.as_deref(), Some("/data/bk"));
     }
 
-    #[test]
-    fn prune_backups_removes_only_expired_timestamp_dirs() {
-        let root = temp_dir("prune-backups");
-        let now = chrono::Local::now();
-        let old = now - chrono::TimeDelta::try_days(10).unwrap();
-        let recent = now - chrono::TimeDelta::try_days(2).unwrap();
-        let old_dir = root.join(old.format("%Y%m%d-%H%M%S").to_string());
-        let recent_dir = root.join(recent.format("%Y%m%d-%H%M%S").to_string());
-        let other_dir = root.join("manual-folder");
-        fs::create_dir_all(&old_dir).unwrap();
-        fs::create_dir_all(&recent_dir).unwrap();
-        fs::create_dir_all(&other_dir).unwrap();
-        fs::write(old_dir.join("collection.anki2"), vec![0u8; 128]).unwrap();
-        fs::write(recent_dir.join("collection.anki2"), vec![0u8; 64]).unwrap();
+    fn make_backup_dir(root: &Path, name: &str, bytes: usize) -> PathBuf {
+        let dir = root.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("collection.anki2"), vec![0u8; bytes]).unwrap();
+        dir
+    }
 
-        let (removed, freed) = prune_backups_in(&root, 7, now.timestamp());
-        assert_eq!(removed, 1);
-        assert_eq!(freed, 128);
-        assert!(!old_dir.exists());
-        assert!(recent_dir.exists());
-        assert!(other_dir.exists());
+    #[test]
+    fn prune_backups_keeps_newest_configured_copies() {
+        let root = temp_dir("prune-keep-count");
+        let names = [
+            "20261201-100000",
+            "20261202-100000",
+            "20261203-100000",
+            "20261204-100000",
+            "20261205-100000",
+        ];
+        for (i, n) in names.iter().enumerate() {
+            make_backup_dir(&root, n, 16 * (i + 1));
+        }
+        let other = root.join("manual-folder");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("note.txt"), b"keep").unwrap();
+
+        let (removed, freed) = prune_backups_in(&root, 3);
+        assert_eq!(removed, 2);
+        assert_eq!(freed, 16 + 32);
+        assert!(!root.join(names[0]).exists());
+        assert!(!root.join(names[1]).exists());
+        for n in &names[2..] {
+            assert!(root.join(n).exists(), "{n} 应保留");
+        }
+        assert!(other.exists());
         let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn prune_backups_handles_optimize_subdir() {
-        let root = temp_dir("prune-optimize");
-        let now = chrono::Local::now();
-        let old = now - chrono::TimeDelta::try_days(10).unwrap();
-        let recent = now - chrono::TimeDelta::try_days(1).unwrap();
-        let opt = root.join("optimize");
-        let old_dir = opt.join(format!("{}-2", old.format("%Y%m%d-%H%M%S")));
-        let recent_dir = opt.join(recent.format("%Y%m%d-%H%M%S").to_string());
-        fs::create_dir_all(&old_dir).unwrap();
-        fs::create_dir_all(&recent_dir).unwrap();
-        fs::write(old_dir.join("collection.anki2"), vec![0u8; 96]).unwrap();
-        fs::write(recent_dir.join("collection.anki2"), vec![0u8; 16]).unwrap();
-        fs::write(opt.join("media-audit-20261201-000000.csv"), b"a,b").unwrap();
+    fn prune_backups_keeps_all_when_under_limit() {
+        let root = temp_dir("prune-under-limit");
+        let a = make_backup_dir(&root, "20261201-100000", 8);
+        let b = make_backup_dir(&root, "20261202-100000", 8);
+        let (removed, freed) = prune_backups_in(&root, 3);
+        assert_eq!(removed, 0);
+        assert_eq!(freed, 0);
+        assert!(a.exists());
+        assert!(b.exists());
+        let _ = fs::remove_dir_all(&root);
+    }
 
-        let (removed, freed) = prune_backups_in(&root, 7, now.timestamp());
+    #[test]
+    fn prune_backups_counts_root_and_optimize_together() {
+        let root = temp_dir("prune-merge-optimize");
+        let opt = root.join("optimize");
+        let r1 = make_backup_dir(&root, "20261201-100000", 10);
+        let r2 = make_backup_dir(&root, "20261203-100000", 20);
+        let o1 = make_backup_dir(&opt, "20261202-100000", 30);
+        let o2 = make_backup_dir(&opt, "20261203-100000-2", 40); // 与 r2 同秒，-2 后缀视为更新
+        let media = o2.join("media");
+        fs::create_dir_all(&media).unwrap();
+        fs::write(media.join("a.jpg"), vec![0u8; 100]).unwrap();
+        let csv = opt.join("media-audit-20261201-000000.csv");
+        fs::write(&csv, b"a,b").unwrap();
+
+        // 递归统计：子目录里的原图备份也计入
+        assert_eq!(dir_size(&o2), 140);
+
+        // 4 份留 2 份：最新为 o2、r2，删 o1 与 r1
+        let (removed, freed) = prune_backups_in(&root, 2);
+        assert_eq!(removed, 2);
+        assert_eq!(freed, 10 + 30);
+        assert!(!r1.exists());
+        assert!(!o1.exists());
+        assert!(r2.exists());
+        assert!(o2.exists());
+        assert!(csv.exists());
+
+        // 份数收紧到 1：r2 被删，只剩 o2
+        let (removed, freed) = prune_backups_in(&root, 1);
         assert_eq!(removed, 1);
-        assert_eq!(freed, 96);
-        assert!(!old_dir.exists());
-        assert!(recent_dir.exists());
-        assert!(opt.join("media-audit-20261201-000000.csv").exists());
+        assert_eq!(freed, 20);
+        assert!(!r2.exists());
+        assert!(o2.exists());
+        assert!(csv.exists());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn prune_backups_removes_empty_optimize_dir_but_keeps_its_files() {
+        let root = temp_dir("prune-optimize-empty");
+        let opt = root.join("optimize");
+        let a = make_backup_dir(&opt, "20261201-100000", 12);
+        let b = make_backup_dir(&opt, "20261202-100000-2", 16);
+        let csv = opt.join("media-audit-20261201-000000.csv");
+        fs::write(&csv, b"a,b").unwrap();
+
+        let (removed, freed) = prune_backups_in(&root, 0);
+        assert_eq!(removed, 2);
+        assert_eq!(freed, 28);
+        assert!(!a.exists());
+        assert!(!b.exists());
+        // 还有 CSV 时 optimize 目录保留
+        assert!(opt.exists());
+        assert!(csv.exists());
+
+        fs::remove_file(&csv).unwrap();
+        // CSV 也清掉后，空的 optimize 目录被顺手删除
+        let _ = prune_backups_in(&root, 1);
+        assert!(!opt.exists());
         let _ = fs::remove_dir_all(&root);
     }
 

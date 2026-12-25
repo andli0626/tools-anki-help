@@ -55,6 +55,60 @@ const stylePreview = ref(null)
 const mediaPreview = ref(null)
 const result = ref(null)
 
+// 牌组占用
+const deckSortMode = ref('size')
+const decksOpen = ref(false)
+const deckModalQuery = ref('')
+const deckIncludeChildren = ref(true)
+const deckModalSort = ref({ key: 'total', dir: 'desc' })
+const deckUsageList = computed(() => report.value?.deckUsage || [])
+const topDecksView = computed(() => {
+  const list = [...deckUsageList.value]
+  if (deckSortMode.value === 'size') {
+    list.sort((a, b) => (b.treeTotalBytes || 0) - (a.treeTotalBytes || 0) || (b.totalCards || 0) - (a.totalCards || 0))
+  } else {
+    list.sort((a, b) => (b.totalCards || 0) - (a.totalCards || 0) || (b.treeTotalBytes || 0) - (a.treeTotalBytes || 0))
+  }
+  return list.slice(0, 10)
+})
+const deckRowsView = computed(() => {
+  const inc = deckIncludeChildren.value
+  const q = deckModalQuery.value.trim().toLowerCase()
+  const key = deckModalSort.value.key
+  const dir = deckModalSort.value.dir === 'asc' ? 1 : -1
+  const metric = d => {
+    if (key === 'cards') return inc ? d.totalCards : d.cards
+    if (key === 'db') return inc ? d.treeDbBytes : d.dbBytes
+    if (key === 'media') return inc ? d.treeMediaBytes : d.mediaBytes
+    if (key === 'total') return inc ? d.treeTotalBytes : d.totalBytes
+    return 0
+  }
+  const rows = deckUsageList.value.filter(d => !q || String(d.name).toLowerCase().includes(q))
+  rows.sort((a, b) => {
+    let cmp = 0
+    if (key === 'name') cmp = String(a.name).localeCompare(String(b.name), 'zh-CN')
+    else cmp = (metric(a) || 0) - (metric(b) || 0)
+    if (cmp === 0) cmp = String(a.name).localeCompare(String(b.name), 'zh-CN')
+    return cmp * dir
+  })
+  return rows
+})
+function toggleDeckSort(key) {
+  if (deckModalSort.value.key === key) {
+    deckModalSort.value = { key, dir: deckModalSort.value.dir === 'desc' ? 'asc' : 'desc' }
+  } else {
+    deckModalSort.value = { key, dir: key === 'name' ? 'asc' : 'desc' }
+  }
+}
+function deckDisplayName(d) {
+  if (!deckIncludeChildren.value) return d.name
+  const parts = String(d.name || '').split('::')
+  return parts[parts.length - 1] || d.name
+}
+function deckTip(d) {
+  return `含子牌组：主库估算 ${fmtBytes(d.treeDbBytes)} · 附件估算 ${fmtBytes(d.treeMediaBytes)} · ${fmt(d.totalCards)} 张卡片\n直属：主库估算 ${fmtBytes(d.dbBytes)} · 附件估算 ${fmtBytes(d.mediaBytes)} · ${fmt(d.cards)} 张卡片`
+}
+
 const LIMIT = 314572800
 
 const fmt = n => Number(n || 0).toLocaleString('en-US')
@@ -210,11 +264,13 @@ function settleConfirm(ok) {
 function onMaskClose() {
   if (confirmState.value) settleConfirm(false)
   else if (previewOpen.value) previewOpen.value = false
+  else if (decksOpen.value) decksOpen.value = false
 }
 function onGlobalKey(e) {
   if (e.key === 'Escape') {
     if (confirmState.value) settleConfirm(false)
     else if (previewOpen.value) previewOpen.value = false
+    else if (decksOpen.value) decksOpen.value = false
   }
 }
 
@@ -768,12 +824,22 @@ onUnmounted(() => {
         </div>
 
         <div class="glass card opt-panel">
-          <div class="card-head"><h3>分布</h3><span class="desc">牌组 Top 10 · 表占用 Top 6 · 附件类型 Top 5</span></div>
+          <div class="card-head"><h3>分布</h3><span class="desc">牌组占用 Top 10 · 表占用 Top 6 · 附件类型 Top 5</span></div>
           <div class="opt-pair opt-dist">
             <div>
-              <h4>牌组（按卡片数）</h4>
-              <div v-if="!report.topDecks.length" class="muted opt-small-tip">—</div>
-              <div v-for="d in report.topDecks" :key="d.name" class="opt-pair-row"><span class="opt-ellipsis" :title="d.name">{{ d.name }}</span><span>{{ fmt(d.count) }}</span></div>
+              <div class="opt-deck-head">
+                <h4>牌组占用</h4>
+                <div class="opt-deck-seg" role="group" aria-label="牌组排序">
+                  <button type="button" :class="{ on: deckSortMode === 'size' }" @click="deckSortMode = 'size'">按占用</button>
+                  <button type="button" :class="{ on: deckSortMode === 'card' }" @click="deckSortMode = 'card'">按卡片</button>
+                </div>
+              </div>
+              <div v-if="!topDecksView.length" class="muted opt-small-tip">—</div>
+              <div v-for="d in topDecksView" :key="d.name" class="opt-pair-row opt-deck-row" :title="deckTip(d)">
+                <span class="opt-ellipsis">{{ d.name }}</span>
+                <span class="opt-deck-metric">{{ fmtBytes(d.treeTotalBytes) }}<small> · {{ fmt(d.totalCards) }}</small></span>
+              </div>
+              <button v-if="deckUsageList.length" type="button" class="opt-deck-more" @click="decksOpen = true">查看全部 {{ deckUsageList.length }} 个牌组 →</button>
             </div>
             <div>
               <h4>表占用</h4>
@@ -1131,7 +1197,7 @@ onUnmounted(() => {
 
   <!-- 预估弹层 -->
   <Teleport to="body">
-    <div v-if="previewOpen || confirmState" class="opt-modal-mask" @click.self="onMaskClose">
+    <div v-if="previewOpen || confirmState || decksOpen" class="opt-modal-mask" @click.self="onMaskClose">
       <div v-if="previewOpen" class="opt-modal opt-modal-lg" role="dialog" aria-modal="true" aria-labelledby="opt-preview-title">
         <div class="opt-modal-head">
           <div>
@@ -1199,6 +1265,54 @@ onUnmounted(() => {
         <div class="opt-modal-foot">
           <button type="button" class="btn" @click="previewOpen = false">关闭</button>
           <button type="button" class="btn primary" :disabled="anyBusy || !compressPreview" @click="startFromPreview">按当前设置开始</button>
+        </div>
+      </div>
+
+      <div v-if="decksOpen && report" class="opt-modal opt-modal-lg opt-deck-modal" role="dialog" aria-modal="true" aria-labelledby="opt-decks-title">
+        <div class="opt-modal-head">
+          <div>
+            <h3 id="opt-decks-title">牌组占用</h3>
+            <p>主库表页 + 引用附件分摊估算 · 共 {{ deckUsageList.length }} 个牌组节点</p>
+          </div>
+          <button type="button" class="opt-modal-close" aria-label="关闭" @click="decksOpen = false">×</button>
+        </div>
+        <div class="opt-modal-body opt-deck-modal-body">
+          <div class="opt-deck-tools">
+            <input v-model.trim="deckModalQuery" class="input opt-deck-search" type="search" placeholder="筛选牌组名称…" />
+            <label class="opt-check opt-deck-check"><input v-model="deckIncludeChildren" type="checkbox" /> 含子牌组</label>
+            <span class="opt-deck-unattr">未归属 / 公共 {{ fmtBytes(report.deckUnattributedBytes || 0) }}</span>
+          </div>
+          <div class="opt-deck-table-wrap">
+            <table class="opt-deck-table">
+              <thead>
+                <tr>
+                  <th class="sortable" @click="toggleDeckSort('name')">牌组 <i>{{ deckModalSort.key === 'name' ? (deckModalSort.dir === 'asc' ? '↑' : '↓') : '↕' }}</i></th>
+                  <th class="num sortable" @click="toggleDeckSort('cards')">卡片 <i>{{ deckModalSort.key === 'cards' ? (deckModalSort.dir === 'desc' ? '↓' : '↑') : '↕' }}</i></th>
+                  <th class="num sortable" @click="toggleDeckSort('db')">主库估算 <i>{{ deckModalSort.key === 'db' ? (deckModalSort.dir === 'desc' ? '↓' : '↑') : '↕' }}</i></th>
+                  <th class="num sortable" @click="toggleDeckSort('media')">附件估算 <i>{{ deckModalSort.key === 'media' ? (deckModalSort.dir === 'desc' ? '↓' : '↑') : '↕' }}</i></th>
+                  <th class="num sortable" @click="toggleDeckSort('total')">合计 <i>{{ deckModalSort.key === 'total' ? (deckModalSort.dir === 'desc' ? '↓' : '↑') : '↕' }}</i></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="d in deckRowsView" :key="d.name" :title="d.name">
+                  <td>
+                    <span class="opt-deck-indent" :style="{ paddingLeft: (deckIncludeChildren ? d.depth * 14 : 0) + 'px' }">{{ deckDisplayName(d) }}</span>
+                  </td>
+                  <td class="num">{{ fmt(deckIncludeChildren ? d.totalCards : d.cards) }}</td>
+                  <td class="num">{{ fmtBytes(deckIncludeChildren ? d.treeDbBytes : d.dbBytes) }}</td>
+                  <td class="num">{{ fmtBytes(deckIncludeChildren ? d.treeMediaBytes : d.mediaBytes) }}</td>
+                  <td class="num opt-deck-total">{{ fmtBytes(deckIncludeChildren ? d.treeTotalBytes : d.totalBytes) }}</td>
+                </tr>
+              </tbody>
+            </table>
+            <div v-if="!deckRowsView.length" class="muted opt-small-tip opt-deck-empty">没有匹配的牌组</div>
+          </div>
+          <div class="opt-small-tip muted opt-deck-note">
+            估算口径：主库按 notes / cards / revlog 表页与笔记权重分摊，附件按引用笔记与卡片分布均摊，同一笔记或附件不重复计入；模板 / CSS、共享索引、孤立对象与未引用附件计入「未归属 / 公共」，因此各牌组之和可能小于磁盘总量。开启「含子牌组」时父牌组包含子牌组，父子同时列出不能直接相加。
+          </div>
+        </div>
+        <div class="opt-modal-foot">
+          <button type="button" class="btn" @click="decksOpen = false">关闭</button>
         </div>
       </div>
 

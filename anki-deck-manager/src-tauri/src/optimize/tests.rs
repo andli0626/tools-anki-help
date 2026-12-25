@@ -202,6 +202,19 @@ fn report_collects_stats_and_duplicate_types() {
     assert!(st.text_raw_bytes > st.text_plain_bytes);
     assert_eq!(st.limit_bytes, 314_572_800);
     assert!((st.percent - st.db_bytes as f64 * 100.0 / 314_572_800.0).abs() < 0.11);
+    // 牌组占用估算：唯一牌组「默认」包含全部 5 张卡片，引用附件 a.png + b.png
+    assert_eq!(st.deck_usage.len(), 1);
+    let du = &st.deck_usage[0];
+    assert_eq!(du.name, "默认");
+    assert_eq!(du.cards, 5);
+    assert_eq!(du.total_cards, 5);
+    assert_eq!(du.media_bytes, 4096);
+    assert!(du.db_bytes > 0);
+    assert_eq!(du.total_bytes, du.db_bytes + du.media_bytes);
+    assert_eq!(du.tree_total_bytes, du.total_bytes);
+    assert_eq!(st.top_decks[0].media_bytes, 4096);
+    assert_eq!(st.top_decks[0].tree_total_bytes, du.total_bytes);
+    assert!(st.deck_unattributed_bytes >= 1500);
 }
 
 #[test]

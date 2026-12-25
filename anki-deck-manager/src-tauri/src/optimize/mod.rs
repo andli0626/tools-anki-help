@@ -8,6 +8,7 @@
 
 pub mod cleanup;
 pub mod content;
+pub mod deck_usage;
 pub mod inline_media;
 pub mod media;
 pub mod media_compress;
@@ -154,7 +155,7 @@ pub fn is_anki_running() -> bool {
 }
 
 #[cfg(target_os = "macos")]
-fn close_anki() -> Result<bool, String> {
+pub(crate) fn close_anki() -> Result<bool, String> {
     let pids = anki_pids();
     if pids.is_empty() {
         return Ok(false);
@@ -195,7 +196,7 @@ fn close_anki() -> Result<bool, String> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn close_anki() -> Result<bool, String> {
+pub(crate) fn close_anki() -> Result<bool, String> {
     if anki_pids().is_empty() {
         return Ok(false);
     }
@@ -203,7 +204,7 @@ fn close_anki() -> Result<bool, String> {
 }
 
 #[cfg(target_os = "macos")]
-fn reopen_anki() -> bool {
+pub(crate) fn reopen_anki() -> bool {
     std::process::Command::new("open")
         .args(["-a", "Anki"])
         .status()
@@ -212,7 +213,7 @@ fn reopen_anki() -> bool {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn reopen_anki() -> bool {
+pub(crate) fn reopen_anki() -> bool {
     false
 }
 
@@ -1110,7 +1111,7 @@ pub async fn optimize_dedupe_media(app: AppHandle) -> Result<MediaDedupeOutcome,
     res
 }
 
-fn open_in_file_manager(target: &Path) -> Result<(), String> {
+pub(crate) fn open_in_file_manager(target: &Path) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let mut cmd = std::process::Command::new("open");
     #[cfg(target_os = "windows")]

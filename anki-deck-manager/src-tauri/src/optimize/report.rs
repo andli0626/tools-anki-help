@@ -1,5 +1,6 @@
 //! 体检统计：与 `anki_optimize.py` 的 `collect_stats` 对等，只读快照连接。
 
+use super::deck_usage::{self, DeckUsage};
 use super::media::{ext_of, list_media_files};
 use super::merge::plan_model_merge;
 use crate::collection;
@@ -11,11 +12,15 @@ use std::path::Path;
 
 pub const ANKIWEB_LIMIT: u64 = 314_572_800; // 300 MiB
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Clone, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct DeckStat {
     pub name: String,
     pub count: i64,
+    pub db_bytes: u64,
+    pub media_bytes: u64,
+    pub total_bytes: u64,
+    pub tree_total_bytes: u64,
 }
 
 #[derive(Serialize, Clone)]
@@ -73,6 +78,8 @@ pub struct OptimizeReport {
     pub orphan_notes: i64,
     pub orphan_cards: i64,
     pub top_decks: Vec<DeckStat>,
+    pub deck_usage: Vec<DeckUsage>,
+    pub deck_unattributed_bytes: u64,
     pub tables: Vec<TableStat>,
     pub dup_groups: usize,
     pub dup_types: usize,
@@ -234,6 +241,7 @@ pub fn collect_report(
             st.top_decks.push(DeckStat {
                 name: name.replace('\u{1f}', "::"),
                 count,
+                ..Default::default()
             });
         }
     }
@@ -274,6 +282,20 @@ pub fn collect_report(
     let files = list_media_files(media_dir);
     st.media_files = files.len() as u64;
     st.media_bytes = files.values().sum();
+
+    // 牌组占用估算（主库表页 + 引用附件分摊，向上汇总子牌组）
+    let usage = deck_usage::compute(conn, &files);
+    st.deck_unattributed_bytes = usage.unattributed_bytes;
+    st.deck_usage = usage.decks;
+    for d in st.top_decks.iter_mut() {
+        if let Some(u) = st.deck_usage.iter().find(|u| u.name == d.name) {
+            d.count = u.cards;
+            d.db_bytes = u.db_bytes;
+            d.media_bytes = u.media_bytes;
+            d.total_bytes = u.total_bytes;
+            d.tree_total_bytes = u.tree_total_bytes;
+        }
+    }
     let mut ext_map: HashMap<String, (u64, u64)> = HashMap::new();
     for (name, size) in files.iter() {
         let e = ext_map.entry(ext_of(name)).or_insert((0, 0));
