@@ -7,7 +7,11 @@ import { listen } from '@tauri-apps/api/event'
 import { getVersion } from '@tauri-apps/api/app'
 import { check as checkForUpdate } from '@tauri-apps/plugin-updater'
 import { relaunch } from '@tauri-apps/plugin-process'
+import { open as openFolderDialog } from '@tauri-apps/plugin-dialog'
 import { message, dialog } from './ui'
+import OptimizePage from './OptimizePage.vue'
+import SyncServerPage from './SyncServerPage.vue'
+import { useAutoSyncAfterManage } from './syncSettings.js'
 
 const appWin = getCurrentWindow()
 
@@ -21,16 +25,87 @@ const statusOpen = ref(new Set())
 const statusQuery = ref('')
 const statusOnlyCards = ref(false)
 const health = ref({ connected: false, api: 0, collection: '', deckCount: 0 })
+// 自建同步服务状态（全局联动：侧栏连接卡 / 标题栏胶囊 / 概览环境与安全 / 牌组页脚）
+const selfsync = ref(null)
+const targetInfo = computed(() => selfsync.value?.current_target || null)
+const targetKind = computed(() => targetInfo.value?.kind || 'unknown')
+const isSelfHostedTarget = computed(() => targetKind.value === 'local' || targetKind.value === 'third_party')
+const targetShortLabel = computed(() => {
+  const k = targetKind.value
+  if (k === 'ankiweb') return 'AnkiWeb'
+  if (k === 'local') return '本机自建'
+  if (k === 'third_party') return (targetInfo.value?.label || '三方自建').replace('三方自建 · ', '三方 · ')
+  if (k === 'other') return '自定义目标'
+  return '同步目标'
+})
+const syncOn = computed(() => targetKind.value === 'local')
+const syncAlive = computed(() => !!selfsync.value?.service?.alive)
+const syncActive = computed(() => isSelfHostedTarget.value)
+const syncTagMeta = computed(() => {
+  const k = targetKind.value
+  if (k === 'local') return { text: '本机自建', cls: 'green' }
+  if (k === 'third_party') return { text: '三方自建', cls: 'green' }
+  if (k === 'ankiweb') return { text: 'AnkiWeb', cls: 'blue' }
+  if (k === 'other') return { text: '自定义地址', cls: 'warn' }
+  return { text: '未检测', cls: 'outline' }
+})
+const syncShortLabel = computed(() => targetShortLabel.value)
+// 侧栏显示的目标地址：本机托管显示回环地址，三方/其他显示实际服务地址
+const syncAddr = computed(() => {
+  if (targetKind.value === 'third_party' || targetKind.value === 'other') {
+    return String(targetInfo.value?.url || '').replace(/^https?:\/\//, '').replace(/\/$/, '')
+  }
+  const host = String(selfsync.value?.service?.host || '')
+  const shown = !host || host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host
+  return `${shown}:${selfsync.value?.service?.port || 27701}`
+})
+const autoSyncState = useAutoSyncAfterManage()
+const autoSyncAfterManage = autoSyncState.enabled
+const syncingTarget = ref(false)
+let autoSyncTimer = null
+
+async function syncNowToTarget(silent = false) {
+  if (syncingTarget.value) return
+  syncingTarget.value = true
+  try {
+    const r = await invoke('sync_server_sync_now')
+    if (r?.ok) {
+      if (!silent) message.success(`已同步到${r.target_label || '当前服务'}`)
+      await refreshDecks()
+    } else if (silent) {
+      message.warning(`自动同步未完成：${r?.message || '请稍后手动点击「同步到当前服务」'}`)
+    } else {
+      message.warning(r?.message || '同步未完成')
+    }
+    await loadSelfSync()
+  } catch (e) {
+    if (!silent) message.error(String(e))
+  } finally {
+    syncingTarget.value = false
+  }
+}
 const loading = ref(false)
 const run = ref(null)
 const logs = ref([])
 const backups = ref([])
 const backupRoot = ref('')
-const backupInput = ref('')
-const backupInfo = ref(null)
+const backupDir = ref({ path: '', source: 'default', default_path: '', custom_path: null, env_path: null, editable: true })
 const savingBackupDir = ref(false)
+const backupDirSourceLabel = computed(() => {
+  if (backupDir.value.source === 'env') return '环境变量覆盖'
+  if (backupDir.value.source === 'custom') return '自定义'
+  return '默认'
+})
 const backupTotal = computed(() => backups.value.reduce((n, b) => n + Number(b.size || 0), 0))
-// 备份与日志保留策略（默认 7 天，可手动设置）
+// 备份保留份数（默认最多 3 份，超出自动删除较早备份）
+const backupKeep = ref(3)
+const backupKeepSaved = ref(3)
+const backupKeepMin = ref(1)
+const backupKeepMax = ref(50)
+const backupKeepDefault = ref(3)
+const backupKeepDirty = computed(() => Number(backupKeep.value) !== Number(backupKeepSaved.value))
+const savingKeep = ref(false)
+// 操作日志保留天数（默认 7 天，可手动设置）
 const retentionDays = ref(7)
 const retentionSaved = ref(7)
 const retentionMin = ref(1)
@@ -95,7 +170,9 @@ const NAV = [
   { k: 'move', n: '分组管理', i: '⇄' },
   { k: 'delete', n: '牌组删除', i: '⌫' },
   { k: 'rename', n: '牌组命名', i: '✎' },
+  { k: 'optimize', n: '体检压缩', i: '✚' },
   { k: 'logs', n: '备份与日志', i: '⤓' },
+  { k: 'selfsync', n: '同步服务', i: '⟳' },
   { k: 'settings', n: '设置', i: '⚙' },
 ]
 const fmt = n => Number(n || 0).toLocaleString('en-US')
@@ -546,34 +623,68 @@ async function refreshHealth() {
   }
 }
 
+// 读取自建同步服务状态（脚本缺失 / 未部署时 Rust 侧返回 undeployed 载荷）
+async function loadSelfSync() {
+  try {
+    const r = await invoke('sync_server_status')
+    selfsync.value = r || null
+  } catch (e) {
+    selfsync.value = null
+  }
+}
+
+// 等 AnkiConnect 就绪：开启/关闭自建同步会重开或打开 Anki，需要给它几秒到十几秒
+async function waitAnkiConnected(maxSec = 45) {
+  const deadline = Date.now() + maxSec * 1000
+  for (;;) {
+    await refreshHealth()
+    if (health.value.connected) return true
+    if (Date.now() >= deadline) return false
+    await new Promise(r => setTimeout(r, 1500))
+  }
+}
+
+// SyncServerPage 操作完成后的全局联动：刷新自建同步状态；Anki 被重开/新开时等它连上再刷牌组
+async function onSelfSyncChanged(payload = {}) {
+  await loadSelfSync()
+  if (payload && payload.anki) {
+    const ok = await waitAnkiConnected(45)
+    if (ok) {
+      await refreshDecks()
+      await loadSelfSync()
+    }
+  } else {
+    await refreshHealth()
+  }
+}
+
 async function loadLogs() {
   try { logs.value = await invoke('logs', { limit: 100 }) } catch (e) { logs.value = [] }
 }
 
-async function loadBackupSettings() {
+async function loadBackupDirInfo() {
   try {
-    const info = await invoke('backup_settings')
-    backupInfo.value = info
-    backupRoot.value = info.path
-    if (!savingBackupDir.value) backupInput.value = info.path
+    const info = await invoke('backup_dir_info')
+    backupDir.value = info
+    backupRoot.value = info.path || ''
   } catch (e) {
-    backupInfo.value = null
+    try { backupRoot.value = await invoke('backup_root_path') } catch (_) { backupRoot.value = '' }
   }
 }
 
 async function loadBackups() {
   try { backups.value = await invoke('backups') } catch (e) { backups.value = [] }
-  await loadBackupSettings()
+  await loadBackupDirInfo()
 }
 
-async function saveBackupDir(path = backupInput.value) {
-  const target = String(path || '').trim()
-  if (!target) return message.warning('请输入备份目录路径')
+async function applyBackupDir(path) {
   savingBackupDir.value = true
   try {
-    const r = await invoke('set_backup_dir', { path: target })
-    message.success(`备份目录已设为 ${r.path}`)
-    await Promise.all([loadLogs(), loadBackups()])
+    const info = await invoke('set_backup_dir', { path })
+    backupDir.value = info
+    backupRoot.value = info.path || ''
+    await Promise.all([loadBackups(), loadLogs()])
+    message.success(path ? `备份目录已切换为 ${info.path}` : `已恢复默认备份目录：${info.path}`)
   } catch (e) {
     message.error(String(e))
   } finally {
@@ -581,38 +692,76 @@ async function saveBackupDir(path = backupInput.value) {
   }
 }
 
-async function resetBackupDir() {
-  savingBackupDir.value = true
+async function chooseBackupDir() {
+  if (!backupDir.value.editable || savingBackupDir.value) return
   try {
-    const r = await invoke('reset_backup_dir')
-    message.success(`已恢复默认备份目录：${r.path}`)
-    await Promise.all([loadLogs(), loadBackups()])
+    const picked = await openFolderDialog({
+      directory: true,
+      multiple: false,
+      title: '选择备份目录',
+      defaultPath: backupDir.value.path || undefined,
+    })
+    if (!picked) return
+    const path = Array.isArray(picked) ? picked[0] : picked
+    if (!path || path === backupDir.value.path) return
+    await applyBackupDir(path)
   } catch (e) {
     message.error(String(e))
-  } finally {
-    savingBackupDir.value = false
   }
+}
+
+async function restoreDefaultBackupDir() {
+  if (!backupDir.value.editable || savingBackupDir.value) return
+  await applyBackupDir(null)
 }
 
 async function loadRetention() {
   try {
     const r = await invoke('retention_settings')
+    backupKeepSaved.value = r.keep_count
+    backupKeep.value = r.keep_count
+    backupKeepDefault.value = r.default_keep_count
+    backupKeepMin.value = r.min_keep_count
+    backupKeepMax.value = r.max_keep_count
     retentionSaved.value = r.days
     retentionDays.value = r.days
     retentionDefault.value = r.default_days
     retentionMin.value = r.min_days
     retentionMax.value = r.max_days
-  } catch (e) { /* 读取失败时保持默认 7 天 */ }
+  } catch (e) { /* 读取失败时保持默认 3 份 / 7 天 */ }
 }
 
 async function reloadLogsPage() {
   await Promise.all([loadRetention(), loadLogs(), loadBackups()])
 }
 
+async function saveBackupKeep() {
+  const count = Math.round(Number(backupKeep.value))
+  if (!Number.isFinite(count) || count < backupKeepMin.value || count > backupKeepMax.value) {
+    message.warning(`备份保留份数需在 ${backupKeepMin.value}–${backupKeepMax.value} 份之间`)
+    backupKeep.value = backupKeepSaved.value
+    return
+  }
+  savingKeep.value = true
+  try {
+    const r = await invoke('set_backup_keep_count', { count })
+    backupKeepSaved.value = r.keep_count
+    backupKeep.value = r.keep_count
+    await Promise.all([loadLogs(), loadBackups()])
+    message.success(r.removed_backups
+      ? `已保存：备份最多保留 ${r.keep_count} 份，清理了 ${r.removed_backups} 个较早备份`
+      : `已保存：备份最多保留 ${r.keep_count} 份`)
+  } catch (e) {
+    message.error(String(e))
+  } finally {
+    savingKeep.value = false
+  }
+}
+
 async function saveRetention() {
   const days = Math.round(Number(retentionDays.value))
   if (!Number.isFinite(days) || days < retentionMin.value || days > retentionMax.value) {
-    message.warning(`保留天数需在 ${retentionMin.value}–${retentionMax.value} 天之间`)
+    message.warning(`日志保留天数需在 ${retentionMin.value}–${retentionMax.value} 天之间`)
     retentionDays.value = retentionSaved.value
     return
   }
@@ -622,12 +771,9 @@ async function saveRetention() {
     retentionSaved.value = r.days
     retentionDays.value = r.days
     await Promise.all([loadLogs(), loadBackups()])
-    const cleaned = []
-    if (r.removed_backups) cleaned.push(`${r.removed_backups} 个过期备份`)
-    if (r.removed_logs) cleaned.push(`${r.removed_logs} 条过期日志`)
-    message.success(cleaned.length
-      ? `已保存：保留最近 ${r.days} 天，清理了 ${cleaned.join('、')}`
-      : `已保存：备份与日志保留最近 ${r.days} 天`)
+    message.success(r.removed_logs
+      ? `已保存：操作日志保留最近 ${r.days} 天，清理了 ${r.removed_logs} 条过期日志`
+      : `已保存：操作日志保留最近 ${r.days} 天`)
   } catch (e) {
     message.error(String(e))
   } finally {
@@ -1188,12 +1334,21 @@ function stopDrag() {
 }
 onMounted(async () => {
   unlisten.push(await listen('op-progress', e => { if (run.value) Object.assign(run.value, e.payload) }))
-  unlisten.push(await listen('deck-refresh', () => refreshDecks()))
+  unlisten.push(await listen('deck-refresh', () => {
+    refreshDecks()
+    if (autoSyncTimer) { clearTimeout(autoSyncTimer); autoSyncTimer = null }
+    if (autoSyncAfterManage.value && ['ankiweb', 'local', 'third_party'].includes(targetKind.value)) {
+      autoSyncTimer = setTimeout(() => {
+        autoSyncTimer = null
+        syncNowToTarget(true)
+      }, 3000)
+    }
+  }))
   window.addEventListener('keydown', onKeydown)
-  await Promise.all([refreshDecks(), refreshHealth(), loadLogs(), loadBackups(), loadRetention()])
+  await Promise.all([refreshDecks(), refreshHealth(), loadSelfSync(), loadLogs(), loadBackups(), loadRetention()])
   initUpdater()
 })
-onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keydown', onKeydown) })
+onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.forEach(f => f()); window.removeEventListener('keydown', onKeydown) })
 </script>
 
 <template>
@@ -1201,7 +1356,8 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
   <div class="titlebar" :data-tauri-drag-region="isMac ? null : 'deep'" @mousedown="onTitleDown">
     <div class="t">AnkiHub</div>
     <div class="meta">
-      <span class="pill"><span class="dot" :class="{ off: !health.connected }"></span>{{ health.connected ? `AnkiConnect v${health.api}` : '未连接' }}</span>
+      <span class="pill"><span class="dot" :class="health.connected ? '' : (syncActive ? 'warn' : 'off')"></span>{{ health.connected ? `AnkiConnect v${health.api}` : (syncActive ? 'Anki 未连接' : '未连接') }}</span>
+      <span v-if="targetInfo" class="pill" :class="{ ok: isSelfHostedTarget }" :title="`当前同步目标：${targetInfo.display_url || targetShortLabel}，点击查看同步服务`" @click="go('selfsync')"><span class="dot" :class="{ warn: targetKind === 'other' }"></span>{{ targetShortLabel }}</span>
       <span v-if="upd.downloading" class="pill upd" @click="go('settings')">更新下载 {{ updPercent }}%</span>
       <span v-else-if="upd.available" class="pill upd" @click="go('settings')">{{ upd.installed ? '待重启更新' : `发现 v${upd.version}` }}</span>
       <span class="ver" title="版本与更新设置" @click="go('settings')">v{{ appVersion }}</span>
@@ -1210,9 +1366,13 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
 
   <div class="shell">
     <aside class="sidebar">
-      <div class="glass conn">
-        <div class="row"><span class="dot" :class="{ off: !health.connected }"></span><span class="lbl">{{ health.connected ? '已连接' : '未连接' }}</span></div>
-        <div class="sub">{{ health.connected ? '127.0.0.1:8765' : '请启动 Anki + AnkiConnect' }}</div>
+      <div class="glass conn clickable" :title="'查看同步服务（当前目标：' + (targetInfo?.display_url || targetShortLabel) + '）'" @click="selfsync && go('selfsync')">
+        <div class="row">
+          <span class="dot" :class="health.connected || syncActive ? '' : 'off'"></span>
+          <span class="lbl">{{ health.connected ? '已连接' : (syncActive ? syncShortLabel : '未连接') }}</span>
+        </div>
+        <div class="sub">{{ health.connected ? '127.0.0.1:8765' : (syncActive ? (selfsync?.anki_running ? 'Anki 已运行，等待 AnkiConnect…' : '服务在线 · Anki 未运行') : '请启动 Anki + AnkiConnect') }}</div>
+        <div class="sub" style="cursor:pointer">同步目标：{{ targetShortLabel }}<template v-if="syncActive"> · {{ syncAddr }}</template></div>
         <div class="sub">牌组 {{ deckCount }} 个 · 卡片 {{ fmt(stats.t) }} 张</div>
       </div>
 
@@ -1234,7 +1394,7 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
           </div>
           <div v-if="!treeRows.length" class="empty">加载中…</div>
         </div>
-        <div class="side-foot"><span>{{ health.connected ? '已连接' : '离线' }}</span><span>同步 {{ lastSyncText }}</span></div>
+        <div class="side-foot"><span>{{ health.connected ? '已连接' : (syncActive ? '同步服务在线' : '离线') }}</span><span>同步 {{ lastSyncText }}</span></div>
       </div>
     </aside>
 
@@ -1244,10 +1404,14 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
         <div class="page-hd">
           <div><h1>概览</h1><div class="desc">Anki 账户 1 · {{ fmt(stats.t) }} 张卡片 / {{ deckCount }} 个牌组</div></div>
           <div class="right">
-            <button class="btn sync" :disabled="syncing" @click="syncDecks" title="读取 Anki 本地集合的最新牌组；如使用 AnkiWeb，请先在 Anki 完成同步。快捷键 ⌘R">
+            <button class="btn sync" :disabled="syncing" @click="syncDecks" :title="'读取 Anki 本地集合的最新牌组（当前同步目标：' + (targetInfo?.display_url || targetShortLabel) + '）。快捷键 ⌘R'">
               <span class="sync-ico" :class="{ spin: syncing }">⟳</span>{{ syncing ? '同步中…' : '同步最新牌组' }}
             </button>
+            <button class="btn sync" :disabled="syncingTarget || !health.connected" @click="syncNowToTarget(false)" :title="'把本机改动同步到当前同步目标（' + (targetInfo?.display_url || targetShortLabel) + '）'">
+              <span class="sync-ico" :class="{ spin: syncingTarget }">⇅</span>{{ syncingTarget ? '同步服务中…' : '同步到当前服务' }}
+            </button>
             <button class="btn" @click="doBackup">立即备份</button>
+            <button class="btn" @click="go('optimize')">体检压缩</button>
             <button class="btn primary" @click="go('status')">一键处理（Easy）</button>
           </div>
         </div>
@@ -1306,11 +1470,23 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
             <div class="card-head"><h3>环境与安全</h3></div>
             <div class="kv">
               <div class="kv-row"><span class="k">AnkiConnect</span><span class="v"><span class="tag" :class="health.connected ? 'green' : 'red'">{{ health.connected ? '已连接' : '未连接' }}</span></span></div>
+              <div class="kv-row">
+                <span class="k">同步目标</span>
+                <span class="v">
+                  <span class="tag" :class="syncTagMeta.cls">{{ targetShortLabel }}</span>
+                  <span style="font-size:10.5px;margin-left:6px;color:var(--text-3)" :title="targetInfo?.display_url">{{ targetKind === 'local' ? syncAddr : '' }}</span>
+                  <span class="lnk" style="margin-left:8px;color:var(--primary);cursor:pointer" @click="go('selfsync')">管理 ›</span>
+                </span>
+              </div>
+              <div class="kv-row">
+                <span class="k">管理后自动同步</span>
+                <span class="v"><label style="cursor:pointer;font-size:11px"><input type="checkbox" :checked="autoSyncAfterManage" @change="e => autoSyncState.set(e.target.checked)" /> 写操作后自动同步到当前目标</label></span>
+              </div>
               <div class="kv-row"><span class="k">集合路径</span><span class="v" style="font-size:10.5px;word-break:break-all">{{ health.collection || '—' }}</span></div>
               <div class="kv-row"><span class="k">牌组 / 卡片</span><span class="v">{{ deckCount }} 个 / {{ fmt(stats.t) }} 张</span></div>
               <div class="kv-row"><span class="k">写操作前备份</span><span class="v"><span class="tag green">已开启</span></span></div>
             </div>
-            <div class="note info" style="margin-top:12px"><span>ⓘ</span><span>删除与离线改名会先复制 collection.anki2 及 -wal/-shm 到 {{ backupRoot || '外置备份目录' }}。</span></div>
+            <div class="note info" style="margin-top:12px"><span>ⓘ</span><span>删除与离线改名会先复制 collection.anki2 及 -wal/-shm 到 {{ backupRoot || '备份目录' }}。</span></div>
           </div>
         </div>
       </template>
@@ -1706,7 +1882,7 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
         <div class="page-hd">
           <div><h1>牌组删除</h1><div class="desc">删除牌组及其全部卡片，操作前自动备份并二次确认</div></div>
         </div>
-        <div class="note danger" style="margin-bottom:14px"><span>⚠</span><span><b>不可撤销：</b>删除会连同卡片、复习历史与 revlog 一并移除，执行前自动备份到 {{ backupRoot || '外置备份目录' }}。</span></div>
+        <div class="note danger" style="margin-bottom:14px"><span>⚠</span><span><b>不可撤销：</b>删除会连同卡片、复习历史与 revlog 一并移除，执行前自动备份到 {{ backupRoot || '备份目录' }}。</span></div>
 
         <div class="glass card">
           <div class="card-head"><h3>选择要删除的牌组</h3><span class="desc">勾选根牌组将连带其子牌组</span>
@@ -1785,10 +1961,20 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
         </div>
       </template>
 
+      <!-- 体检压缩 -->
+      <template v-else-if="view === 'optimize'">
+        <OptimizePage @changed="refreshDecks" />
+      </template>
+
+      <!-- 自建同步 -->
+      <template v-else-if="view === 'selfsync'">
+        <SyncServerPage @changed="onSelfSyncChanged" />
+      </template>
+
       <!-- 备份与日志 -->
       <template v-else-if="view === 'logs'">
         <div class="page-hd">
-          <div><h1>备份与日志</h1><div class="desc">整库备份与操作日志默认只保留最近 {{ retentionSaved }} 天，自动循环清理过期数据</div></div>
+          <div><h1>备份与日志</h1><div class="desc">整库备份默认最多保留最近 {{ backupKeepSaved }} 份，超出自动删除较早备份；操作日志默认保留最近 {{ retentionSaved }} 天</div></div>
           <div class="right">
             <button class="btn" @click="reloadLogsPage">刷新</button>
             <button class="btn" @click="doBackup">立即备份</button>
@@ -1796,54 +1982,57 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
           </div>
         </div>
 
-        <div class="glass card backup-dir-card" style="margin-bottom:14px">
+        <div class="glass card retention-card" style="margin-bottom:14px">
           <div class="card-head">
             <h3>备份目录</h3>
-            <span class="desc">写操作前的整库备份与操作日志都存这里，目录不可用时可直接改路径</span>
-            <div class="right">
-              <span class="tag" :class="backupInfo && backupInfo.writable ? 'green' : 'red'">{{ backupInfo ? (backupInfo.writable ? '目录可用' : '目录不可用') : '未检测' }}</span>
-              <span v-if="backupInfo && backupInfo.env_override" class="tag warn" style="margin-left:6px">环境变量覆盖</span>
-              <span v-else-if="backupInfo && backupInfo.source === 'custom'" class="tag blue" style="margin-left:6px">自定义</span>
+            <span class="desc">整库备份、操作日志与体检压缩备份的存放位置 · 每台电脑可分别设置</span>
+            <div class="right"><span class="tag" :class="backupDir.source === 'env' ? 'warn' : backupDir.source === 'custom' ? 'blue' : 'green'">{{ backupDirSourceLabel }}</span></div>
+          </div>
+          <div class="retention-row">
+            <span class="backup-dir-path">{{ backupDir.path || backupRoot || '—' }}</span>
+            <div class="backup-dir-actions">
+              <button class="btn small" :disabled="!backupDir.editable || savingBackupDir" @click="chooseBackupDir">{{ savingBackupDir ? '保存中…' : '更改目录…' }}</button>
+              <button class="btn small" :disabled="!backupDir.editable || savingBackupDir || backupDir.source !== 'custom'" @click="restoreDefaultBackupDir">恢复默认</button>
+              <button v-if="backups.length" class="btn small" @click="openBackup(backupDir.path || backupRoot)">打开目录</button>
             </div>
           </div>
-          <div class="backup-dir-row">
-            <input class="input backup-dir-input" v-model="backupInput" placeholder="输入绝对路径，例如 /Users/你/AnkiBackups/AnkiDeckManager" @keyup.enter="saveBackupDir()" />
-            <button class="btn primary small" :disabled="savingBackupDir || !backupInput.trim()" @click="saveBackupDir()">{{ savingBackupDir ? '保存中…' : '保存目录' }}</button>
-            <button class="btn small" :disabled="savingBackupDir" @click="resetBackupDir">恢复默认</button>
-          </div>
-          <div class="backup-dir-quick">
-            <span class="muted">快捷：</span>
-            <button v-if="backupInfo" class="btn mini chip" @click="backupInput = backupInfo.app_data_path">应用数据</button>
-            <button v-if="backupInfo" class="btn mini chip" @click="backupInput = backupInfo.external_path">外置盘</button>
-          </div>
-          <div v-if="backupInfo && backupInfo.error" class="note danger" style="margin-top:10px"><span>⚠</span><span>{{ backupInfo.error }} · 在上方输入其他可写目录并保存，写操作会立即改用新目录；历史备份仍留在原目录。</span></div>
-          <div v-else class="note info" style="margin-top:10px"><span>ⓘ</span><span>当前：{{ backupRoot || '—' }} · 修改后无需重启，日志将写入新目录，旧备份不会自动迁移。</span></div>
-          <div v-if="backupInfo && backupInfo.env_override" class="note info" style="margin-top:8px"><span>ⓘ</span><span>检测到环境变量 ANKIHUB_BACKUP_DIR，它优先级高于界面设置；如需让界面设置生效，请去掉该环境变量后重启应用。</span></div>
+          <div v-if="backupDir.source === 'env'" class="note warn" style="margin-top:10px"><span>⚠</span><span>当前由环境变量 <b>ANKIHUB_BACKUP_DIR</b> 指定，界面内暂不能修改；移除该变量后可按默认或自定义目录执行。</span></div>
+          <div v-else class="note info" style="margin-top:10px"><span>ⓘ</span><span>默认目录：{{ backupDir.default_path || '—' }}。切换目录不会自动搬运历史备份，旧目录里的备份仍保留在原处，如需保留请手动复制。</span></div>
         </div>
 
         <div class="glass card retention-card" style="margin-bottom:14px">
           <div class="card-head">
             <h3>自动清理</h3>
-            <span class="desc">循环保存与删除 · 每次备份后及打开本页时自动清理过期备份与日志</span>
-            <div class="right"><span class="tag blue">当前保留 {{ retentionSaved }} 天</span></div>
+            <span class="desc">循环保存与删除 · 每次备份后及打开本页时自动清理超出份数的旧备份与过期日志</span>
+            <div class="right"><span class="tag blue">备份保留 {{ backupKeepSaved }} 份</span></div>
           </div>
           <div class="retention-row">
-            <span class="muted" style="font-size:11.5px">保留最近</span>
+            <span class="muted" style="font-size:11.5px">备份最多保留</span>
+            <input class="input retention-input" type="number" :min="backupKeepMin" :max="backupKeepMax" v-model.number="backupKeep" @keyup.enter="saveBackupKeep" />
+            <span class="muted" style="font-size:11.5px">份</span>
+            <div class="preset-days">
+              <button v-for="n in [3, 5, 7, 10]" :key="n" class="btn small chip" :class="{ on: Number(backupKeep) === n }" @click="backupKeep = n">{{ n }} 份</button>
+            </div>
+            <button class="btn primary small" :disabled="!backupKeepDirty || savingKeep" @click="saveBackupKeep">{{ savingKeep ? '保存中…' : '保存份数' }}</button>
+            <span class="retention-hint">默认 {{ backupKeepDefault }} 份 · 可设 {{ backupKeepMin }}–{{ backupKeepMax }} 份 · 超出后自动删除最早的备份</span>
+          </div>
+          <div class="retention-row" style="margin-top:10px">
+            <span class="muted" style="font-size:11.5px">操作日志保留</span>
             <input class="input retention-input" type="number" :min="retentionMin" :max="retentionMax" v-model.number="retentionDays" @keyup.enter="saveRetention" />
             <span class="muted" style="font-size:11.5px">天</span>
             <div class="preset-days">
               <button v-for="d in [3, 7, 14, 30]" :key="d" class="btn small chip" :class="{ on: Number(retentionDays) === d }" @click="retentionDays = d">{{ d }} 天</button>
             </div>
-            <button class="btn primary small" :disabled="!retentionDirty || savingRetention" @click="saveRetention">{{ savingRetention ? '保存中…' : '保存设置' }}</button>
-            <span class="retention-hint">默认 {{ retentionDefault }} 天 · 可设 {{ retentionMin }}–{{ retentionMax }} 天 · 保存后立即清理过期数据</span>
+            <button class="btn small" :disabled="!retentionDirty || savingRetention" @click="saveRetention">{{ savingRetention ? '保存中…' : '保存天数' }}</button>
+            <span class="retention-hint">默认 {{ retentionDefault }} 天 · 可设 {{ retentionMin }}–{{ retentionMax }} 天 · 保存后立即清理过期日志</span>
           </div>
         </div>
 
         <div class="glass card" style="margin-bottom:14px">
           <div class="card-head">
             <h3>整库备份</h3>
-            <span class="desc">{{ backupRoot || '外置备份目录' }} · 共 {{ backups.length }} 个 · 合计 {{ fmtBytes(backupTotal) }}</span>
-            <div class="right"><span class="tag outline">保留最近 {{ retentionSaved }} 天</span></div>
+            <span class="desc">{{ backupRoot || '备份目录' }} · 共 {{ backups.length }} 个 · 合计 {{ fmtBytes(backupTotal) }}</span>
+            <div class="right"><span class="tag outline">最多保留 {{ backupKeepSaved }} 份</span></div>
           </div>
           <div class="table-scroll backup-scroll">
             <table class="table backup-table">
@@ -1861,7 +2050,7 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
               </tbody>
             </table>
           </div>
-          <div class="note info" style="margin-top:12px"><span>ⓘ</span><span>备份包含 collection.anki2 与 -wal / -shm；超过保留天数的备份会在下次备份或打开本页时自动删除，这里不会覆盖当前集合。</span></div>
+          <div class="note info" style="margin-top:12px"><span>ⓘ</span><span>备份包含 collection.anki2 与 -wal / -shm；超出保留份数的较早备份会在下次备份或打开本页时自动删除，这里不会覆盖当前集合。</span></div>
         </div>
 
         <div class="glass card">
@@ -1886,37 +2075,12 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
       <!-- 设置 · 版本更新 -->
       <template v-else-if="view === 'settings'">
         <div class="page-hd">
-          <div><h1>设置</h1><div class="desc">版本更新、备份目录与偏好设置 · 更新包从 GitHub Releases 获取并校验签名</div></div>
+          <div><h1>设置</h1><div class="desc">版本更新与偏好设置 · 更新包从 GitHub Releases 获取并校验签名</div></div>
           <div class="right">
             <button class="btn" :disabled="upd.checking || upd.downloading" @click="checkAppUpdate()">
               {{ upd.checking ? '检查中…' : '检查更新' }}
             </button>
           </div>
-        </div>
-
-        <div class="glass card backup-dir-card" style="margin-bottom:14px">
-          <div class="card-head">
-            <h3>备份目录</h3>
-            <span class="desc">写操作前的整库备份与操作日志都存这里，目录不可用时可直接改路径</span>
-            <div class="right">
-              <span class="tag" :class="backupInfo && backupInfo.writable ? 'green' : 'red'">{{ backupInfo ? (backupInfo.writable ? '目录可用' : '目录不可用') : '未检测' }}</span>
-              <span v-if="backupInfo && backupInfo.env_override" class="tag warn" style="margin-left:6px">环境变量覆盖</span>
-              <span v-else-if="backupInfo && backupInfo.source === 'custom'" class="tag blue" style="margin-left:6px">自定义</span>
-            </div>
-          </div>
-          <div class="backup-dir-row">
-            <input class="input backup-dir-input" v-model="backupInput" placeholder="输入绝对路径，例如 /Users/你/AnkiBackups/AnkiDeckManager" @keyup.enter="saveBackupDir()" />
-            <button class="btn primary small" :disabled="savingBackupDir || !backupInput.trim()" @click="saveBackupDir()">{{ savingBackupDir ? '保存中…' : '保存目录' }}</button>
-            <button class="btn small" :disabled="savingBackupDir" @click="resetBackupDir">恢复默认</button>
-          </div>
-          <div class="backup-dir-quick">
-            <span class="muted">快捷：</span>
-            <button v-if="backupInfo" class="btn mini chip" @click="backupInput = backupInfo.app_data_path">应用数据</button>
-            <button v-if="backupInfo" class="btn mini chip" @click="backupInput = backupInfo.external_path">外置盘</button>
-          </div>
-          <div v-if="backupInfo && backupInfo.error" class="note danger" style="margin-top:10px"><span>⚠</span><span>{{ backupInfo.error }} · 在上方输入其他可写目录并保存，写操作会立即改用新目录；历史备份仍留在原目录。</span></div>
-          <div v-else class="note info" style="margin-top:10px"><span>ⓘ</span><span>当前：{{ backupRoot || '—' }} · 修改后无需重启，日志将写入新目录，旧备份不会自动迁移。</span></div>
-          <div v-if="backupInfo && backupInfo.env_override" class="note info" style="margin-top:8px"><span>ⓘ</span><span>检测到环境变量 ANKIHUB_BACKUP_DIR，它优先级高于界面设置；如需让界面设置生效，请去掉该环境变量后重启应用。</span></div>
         </div>
 
         <div class="grid-2">

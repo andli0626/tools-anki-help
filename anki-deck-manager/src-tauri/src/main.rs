@@ -2,11 +2,15 @@
 
 mod anki;
 mod collection;
+mod optimize;
+mod sync_server;
+mod sync_targets;
 
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             anki::health,
             anki::deck_tree,
@@ -20,14 +24,41 @@ fn main() {
             anki::make_backup,
             anki::backups,
             anki::backup_root_path,
-            anki::backup_settings,
+            anki::backup_dir_info,
             anki::set_backup_dir,
-            anki::reset_backup_dir,
             anki::open_backup_dir,
             anki::logs,
             anki::retention_settings,
             anki::set_retention_days,
+            anki::set_backup_keep_count,
             anki::clear_all_backups_and_logs,
+            optimize::optimize_report,
+            optimize::optimize_anki_status,
+            optimize::optimize_close_anki,
+            optimize::optimize_fold_wal,
+            optimize::optimize_compress,
+            optimize::optimize_cancel,
+            optimize::optimize_preview_compress,
+            optimize::optimize_preview_styles,
+            optimize::optimize_dedupe_styles,
+            optimize::optimize_preview_media,
+            optimize::optimize_export_media_csv,
+            optimize::optimize_dedupe_media,
+            optimize::open_collection_dir,
+            sync_server::sync_server_status,
+            sync_server::sync_server_enable,
+            sync_server::sync_server_disable,
+            sync_server::sync_server_restart,
+            sync_server::sync_server_set_expose,
+            sync_server::sync_server_set_port,
+            sync_server::sync_server_sync_now,
+            sync_server::sync_server_logs,
+            sync_server::sync_server_open_dir,
+            sync_server::local_service_stop,
+            sync_targets::sync_switch_target,
+            sync_targets::third_party_save,
+            sync_targets::third_party_delete,
+            sync_targets::third_party_test,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
