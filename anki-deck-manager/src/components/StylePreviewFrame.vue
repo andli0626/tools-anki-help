@@ -47,5 +47,5 @@ const frameStyle = computed(() => ({
 <style scoped>
 .spf-wrap{position:relative;overflow:hidden;border:1px solid var(--border);border-radius:14px;background:#fff;box-shadow:0 10px 26px -18px rgba(0,20,50,.45);flex:0 0 auto}
 .spf-frame{position:absolute;left:0;top:0;border:none;background:#fff;transform-origin:top left;display:block}
-.spf-empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:11px;color:var(--text-3)}
+.spf-empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:calc(11px * var(--fs-scale, 1));color:var(--text-3)}
 </style>
