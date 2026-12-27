@@ -56,11 +56,7 @@ dependencies = [
 
 [[package]]
 name = "anki-deck-manager"
-<<<<<<< HEAD
-version = "1.11.3"
-=======
 version = "1.13.0"
->>>>>>> a65cbbc2a8e2046d94b79f832417e8e24a939ae3
 dependencies = [
  "base64 0.22.1",
  "chrono",
