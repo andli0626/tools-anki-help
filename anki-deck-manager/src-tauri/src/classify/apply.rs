@@ -4,7 +4,7 @@ use super::engine::{self, Job};
 use super::*;
 use crate::collection;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -151,6 +151,20 @@ fn load_all_cards(conn: &rusqlite::Connection) -> Result<HashMap<i64, LiveCard>,
     Ok(map)
 }
 
+/// 预览计划里的卡片集合与当前库里该笔记的卡片集合是否完全一致（忽略顺序）。
+/// 多卡笔记可能跨牌组，不能用 HashMap 遍历到的第一张卡判断当前牌组；
+/// 同时卡片数变化（新增/删卡）也应视为预览后漂移。
+fn cids_match_plan(planned: &[i64], current: &[i64]) -> bool {
+    if planned.len() != current.len() {
+        return false;
+    }
+    let mut a = planned.to_vec();
+    let mut b = current.to_vec();
+    a.sort_unstable();
+    b.sort_unstable();
+    a == b
+}
+
 fn preflight(job: &Job) -> Result<Preflight, String> {
     let snap = collection::snapshot()?;
     let deck_db = collection::deck_map(&snap)?;
@@ -188,13 +202,21 @@ fn preflight(job: &Job) -> Result<Preflight, String> {
                 continue;
             }
         };
+        // 以预览保存的卡片集合为准：既避免多卡笔记跨牌组时 HashMap 顺序不稳定造成首卡误判，
+        // 也能发现预览后笔记新增/删卡造成的卡片数漂移。
         let cids = match by_nid.get(&e.row.nid) {
-            Some(v) if !v.is_empty() => v,
+            Some(v) if !v.is_empty() => v.clone(),
             _ => {
                 drift += 1;
                 continue;
             }
         };
+        let mut cids = cids;
+        cids.sort_unstable();
+        if !cids_match_plan(&e.card_ids, &cids) {
+            drift += 1;
+            continue;
+        }
         let first_did = cards[&cids[0]].did;
         let cur_ui = ui_by_did
             .get(&first_did)
@@ -205,7 +227,7 @@ fn preflight(job: &Job) -> Result<Preflight, String> {
             continue;
         }
         let bucket = moves_by_target.entry(target.clone()).or_default();
-        for cid in cids {
+        for cid in &cids {
             let c = &cards[cid];
             snap_cards.push(SnapCard {
                 cid: *cid,
@@ -241,6 +263,35 @@ fn preflight(job: &Job) -> Result<Preflight, String> {
         return Err(format!(
             "预览后牌组数据已变化（{} 条笔记漂移或消失），请重新预览后再执行。",
             drift
+        ));
+    }
+    // 预览后源牌组里新增/减少了笔记或卡片（例如期间同步或手工加卡）也视为漂移：
+    // 否则本次执行会悄悄漏掉新增笔记，或仍按旧计划执行。
+    let mut scope_dids: HashSet<i64> = HashSet::new();
+    for (did, ui) in &ui_by_did {
+        for sel in &job.summary.source_decks {
+            let sel = sel.trim().trim_end_matches("::");
+            if sel.is_empty() {
+                continue;
+            }
+            if ui == sel || (job.summary.include_children && ui.starts_with(&format!("{}::", sel))) {
+                scope_dids.insert(*did);
+            }
+        }
+    }
+    let mut scope_cards = 0usize;
+    let mut scope_nids: HashSet<i64> = HashSet::new();
+    for c in cards.values() {
+        if scope_dids.contains(&c.did) {
+            scope_cards += 1;
+            scope_nids.insert(c.nid);
+        }
+    }
+    let scope_notes = scope_nids.len();
+    if scope_notes != job.summary.scanned_notes || scope_cards != job.summary.scanned_cards {
+        return Err(format!(
+            "预览后源牌组数据已变化（笔记 {}→{}，卡片 {}→{}），请重新预览后再执行。",
+            job.summary.scanned_notes, scope_notes, job.summary.scanned_cards, scope_cards
         ));
     }
     Ok(Preflight {
@@ -410,6 +461,9 @@ pub(crate) fn verify_run(run_id: &str) -> Result<VerifyResult, String> {
         .into_iter()
         .find(|x| x.run_id == run_id)
         .ok_or_else(|| "未找到该次运行记录".to_string())?;
+    if rec.rolled_back {
+        return Err("该次运行已经回滚，不能再按迁移目标校验；如需重新检查请重新预览。".into());
+    }
     let dir = PathBuf::from(&rec.backup_dir);
     let meta = read_meta(&dir)?;
     let res = verify_core(&dir, meta.notes_before, meta.cards_before)?;
@@ -495,6 +549,12 @@ async fn execute_inner(app: Option<&AppHandle>, req: ExecuteRequest) -> Result<R
     };
     if job.entries.is_empty() {
         return Err("没有需要迁移的笔记，无需执行".into());
+    }
+    if !job.summary.missing_targets.is_empty() {
+        return Err(format!(
+            "预览中存在缺失目标牌组：{}。请先创建目标牌组或修正规则并重新预览后再执行。",
+            job.summary.missing_targets.join("、")
+        ));
     }
     ac_ready().await?;
 
@@ -883,5 +943,19 @@ async fn rollback_inner(
             error: Some(msg.clone()),
             summary: msg,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cids_match_plan_ignores_order_but_detects_changes() {
+        assert!(cids_match_plan(&[101, 102], &[102, 101]));
+        assert!(!cids_match_plan(&[101, 102], &[101]));
+        assert!(!cids_match_plan(&[101, 102], &[101, 102, 103]));
+        assert!(!cids_match_plan(&[101, 102], &[101, 103]));
+        assert!(!cids_match_plan(&[], &[1]));
     }
 }

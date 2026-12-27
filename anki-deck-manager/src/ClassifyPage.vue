@@ -63,8 +63,8 @@ const previewKey = computed(() => {
   })
 })
 const previewStale = computed(() => !!preview.value && previewKey.value !== previewKeyAt.value)
-const canPreview = computed(() => !!ruleSet.value && selectedDecks.value.size > 0 && !previewing.value && !executing.value)
-const canExecute = computed(() => !!preview.value && !previewStale.value && preview.value.to_move_notes > 0
+const canPreview = computed(() => !!ruleSet.value && selectedDecks.value.size > 0 && !previewing.value && !executing.value && !rollingBack.value)
+const canExecute = computed(() => !!preview.value && !previewStale.value && !previewing.value && preview.value.to_move_notes > 0
   && (!preview.value.missing_targets || preview.value.missing_targets.length === 0) && !executing.value && !rollingBack.value)
 const progressPct = computed(() => {
   const p = progress.value
@@ -501,7 +501,7 @@ async function verifyRun(runId) {
 function askRollback(run) {
   askConfirm({
     title: '回滚分类调整',
-    message: `将按快照把本次运行迁移的 ${fmt(run.done_cards)} 张卡片移回原牌组。\n\n回滚只改卡片牌组映射，不改笔记正文与调度字段；可在此之前先点「校验」。`,
+    message: `将按快照把本次运行涉及的 ${fmt(run.planned_cards || run.done_cards)} 张卡片移回原牌组（已完成 ${fmt(run.done_cards)} 张）。\n\n回滚只改卡片牌组映射，不改笔记正文与调度字段；可在此之前先点「校验」。`,
     confirmText: '回滚到原牌组',
     danger: true,
     kind: 'rollback',
@@ -511,7 +511,7 @@ function askRollback(run) {
 async function doRollback(run) {
   rollingBack.value = true
   busyKind.value = 'rollback'
-  progress.value = { phase: 'rollback', done: 0, total: run.done_cards || run.planned_cards, failed: 0, message: '准备回滚…' }
+  progress.value = { phase: 'rollback', done: 0, total: run.planned_cards || run.done_cards, failed: 0, message: '准备回滚…' }
   try {
     const res = await invoke('classify_rollback', { runId: run.run_id, syncAfter: false })
     if (res.failed_cards === 0 && !res.error) message.success(res.summary)
@@ -846,7 +846,7 @@ onUnmounted(() => {
               <td><span class="tag" :class="h.verified === true ? 'green' : h.verified === false ? 'red' : ''">{{ h.verified === true ? '通过' : h.verified === false ? '未通过' : '—' }}</span></td>
               <td><span class="tag" :class="h.rolled_back ? 'warn' : ''">{{ h.rolled_back ? '已回滚' : '—' }}</span></td>
               <td>
-                <button class="btn small" @click="verifyRun(h.run_id)">校验</button>
+                <button class="btn small" :disabled="h.rolled_back" :title="h.rolled_back ? '已回滚，不能再按迁移目标校验' : ''" @click="verifyRun(h.run_id)">校验</button>
                 <button class="btn small danger" :disabled="h.rolled_back || h.done_cards === 0" @click="askRollback(h)">回滚</button>
                 <button class="btn small" @click="openRunDir(h.backup_dir)">目录</button>
               </td>
