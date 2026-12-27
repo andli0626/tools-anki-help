@@ -60,6 +60,20 @@ jobs:
             exit 1
           fi
 
+      # Tauri 会把 src-tauri/src/bin 下的 style_export 作为附加二进制一并打包，
+      # 但 universal-apple-darwin 构建只产出主程序；这里先手动编译两种架构并 lipo 成 universal 版本。
+      - name: Prebuild style_export sidecar (macOS universal)
+        if: matrix.platform == 'macos-latest'
+        working-directory: anki-deck-manager/src-tauri
+        run: |
+          cargo build --release --bin style_export --target x86_64-apple-darwin
+          cargo build --release --bin style_export --target aarch64-apple-darwin
+          mkdir -p target/universal-apple-darwin/release
+          lipo -create \
+            target/x86_64-apple-darwin/release/style_export \
+            target/aarch64-apple-darwin/release/style_export \
+            -output target/universal-apple-darwin/release/style_export
+
       # TAURI_SIGNING_PRIVATE_KEY / TAURI_SIGNING_PRIVATE_KEY_PASSWORD 两个 secret
       # 用于给更新包（*.app.tar.gz / *.exe / *.msi）签名，客户端用内置公钥校验。
       - name: Build Tauri bundles
