@@ -13,8 +13,12 @@ const ENDPOINT: &str = "http://127.0.0.1:8765";
 pub(crate) async fn ac(action: &str, params: Value) -> Result<Value, String> {
     let client = reqwest::Client::new();
     let body = json!({ "action": action, "version": 6, "params": params });
+    let endpoint = std::env::var("ANKIHUB_ANKICONNECT_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| ENDPOINT.to_string());
     let resp = client
-        .post(ENDPOINT)
+        .post(endpoint)
         .json(&body)
         .timeout(Duration::from_secs(30))
         .send()

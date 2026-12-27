@@ -11,6 +11,7 @@ import { open as openFolderDialog } from '@tauri-apps/plugin-dialog'
 import { message, dialog } from './ui'
 import OptimizePage from './OptimizePage.vue'
 import SyncServerPage from './SyncServerPage.vue'
+import ClassifyPage from './ClassifyPage.vue'
 import { useAutoSyncAfterManage } from './syncSettings.js'
 
 const appWin = getCurrentWindow()
@@ -168,6 +169,7 @@ const NAV = [
   { k: 'overview', n: '概览', i: '◎' },
   { k: 'status', n: '状态设置', i: '⇅' },
   { k: 'move', n: '分组管理', i: '⇄' },
+  { k: 'classify', n: '分类调整', i: '⇉' },
   { k: 'delete', n: '牌组删除', i: '⌫' },
   { k: 'rename', n: '牌组命名', i: '✎' },
   { k: 'optimize', n: '体检压缩', i: '✚' },
@@ -1959,6 +1961,11 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
             </button>
           </div>
         </div>
+      </template>
+
+      <!-- 分类调整 -->
+      <template v-else-if="view === 'classify'">
+        <ClassifyPage @changed="refreshDecks" />
       </template>
 
       <!-- 体检压缩 -->

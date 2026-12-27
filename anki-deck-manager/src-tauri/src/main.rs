@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod anki;
+mod classify;
 mod collection;
 mod optimize;
 mod sync_server;
@@ -32,6 +33,21 @@ fn main() {
             anki::set_retention_days,
             anki::set_backup_keep_count,
             anki::clear_all_backups_and_logs,
+            classify::classify_rule_sets,
+            classify::classify_rule_set_save,
+            classify::classify_rule_set_delete,
+            classify::classify_rule_set_import,
+            classify::classify_rule_set_export,
+            classify::classify_rule_set_import_file,
+            classify::classify_rule_set_export_file,
+            classify::classify_preview,
+            classify::classify_job_rows,
+            classify::classify_export_plan,
+            classify::classify_execute,
+            classify::classify_cancel,
+            classify::classify_verify,
+            classify::classify_rollback,
+            classify::classify_history,
             optimize::optimize_report,
             optimize::optimize_anki_status,
             optimize::optimize_close_anki,
