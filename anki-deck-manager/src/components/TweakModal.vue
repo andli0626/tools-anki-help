@@ -13,13 +13,28 @@ const props = defineProps({
 const emit = defineEmits(['close', 'saved', 'reset'])
 
 const schema = computed(() => props.view?.schema || null)
-const groups = computed(() => schema.value?.groups || [])
-const presets = computed(() => schema.value?.presets || [])
-const items = computed(() => groups.value.flatMap(g => g.items))
-const itemMap = computed(() => Object.fromEntries(items.value.map(i => [i.key, i])))
-const collapsedGroups = ['card', 'switches']
-
+const LEGACY_TO_GAP = {
+  paragraphGapPx: 'paragraph',
+  listItemGapPx: 'listItem',
+  choiceGapPx: 'choice',
+  sectionGapPx: 'section',
+}
 const savedParams = computed(() => props.view?.params || {})
+const legacyItems = computed(() => (schema.value?.groups || []).find(g => g.id === 'legacySpacing')?.items || [])
+const legacySaved = computed(() => legacyItems.value.some(it => savedParams.value?.[it.key] != null))
+const legacyConverted = ref(false)
+const legacySummary = computed(() => legacyItems.value
+  .filter(it => savedParams.value?.[it.key] != null)
+  .map(it => `${it.label.replace(/（旧）$/, '')} ${savedParams.value[it.key]}px`)
+  .join('、'))
+const groups = computed(() => (schema.value?.groups || []).filter(
+  g => g.id !== 'legacySpacing' || (legacySaved.value && !legacyConverted.value)
+))
+const presets = computed(() => schema.value?.presets || [])
+const items = computed(() => groups.value.flatMap(g => g.items || []))
+const itemMap = computed(() => Object.fromEntries(items.value.map(i => [i.key, i])))
+const collapsedGroups = ['legacySpacing', 'card', 'switches']
+const splitMode = ref(false) // false：上下联动；true：分别调段前 / 段后
 
 const form = reactive({})
 const baseMode = ref('default') // default | saved
@@ -38,6 +53,8 @@ const previewWidth = ref(390) // 390 | 768
 const previewNight = ref(false)
 
 const fmtH = v => (v == null ? '—' : (Math.round(Number(v) * 100) / 100).toString())
+const isGap = it => it.control === 'gap'
+const gapBase = it => Number(it.base ?? 0)
 
 function baseValue(it) {
   if (it.control === 'range') return it.default != null ? it.default : (it.base ?? it.min)
@@ -45,7 +62,15 @@ function baseValue(it) {
 }
 function formFromSparse(sparse) {
   const f = {}
-  for (const it of items.value) f[it.key] = baseValue(it)
+  for (const it of items.value) {
+    if (isGap(it)) {
+      const b = gapBase(it)
+      f[it.beforeKey] = b
+      f[it.afterKey] = b
+    } else {
+      f[it.key] = baseValue(it)
+    }
+  }
   for (const [k, v] of Object.entries(sparse || {})) {
     if (k in f && v != null) f[k] = v
   }
@@ -54,6 +79,14 @@ function formFromSparse(sparse) {
 function sparseOf(f) {
   const out = {}
   for (const it of items.value) {
+    if (isGap(it)) {
+      const b = gapBase(it)
+      const bv = f[it.beforeKey]
+      const av = f[it.afterKey]
+      if (bv != null && bv !== b) out[it.beforeKey] = bv
+      if (av != null && av !== b) out[it.afterKey] = av
+      continue
+    }
     const v = f[it.key]
     if (v == null) continue
     if (it.default == null) {
@@ -69,7 +102,14 @@ function canon(obj) {
   return JSON.stringify(keys.map(k => [k, obj[k]]))
 }
 function assignForm(f) {
-  for (const it of items.value) form[it.key] = f[it.key]
+  for (const it of items.value) {
+    if (isGap(it)) {
+      form[it.beforeKey] = f[it.beforeKey]
+      form[it.afterKey] = f[it.afterKey]
+    } else {
+      form[it.key] = f[it.key]
+    }
+  }
 }
 
 const sparseForm = computed(() => sparseOf(form))
@@ -85,8 +125,22 @@ function fmtVal(it, v) {
   if (it.control === 'range') return `${fmtH(v)}${it.unit || ''}`
   return String(v)
 }
+function baseForm() {
+  return baseMode.value === 'default' ? formFromSparse({}) : formFromSparse(savedParams.value)
+}
+function isGapSymmetric(it) {
+  return form[it.beforeKey] === form[it.afterKey]
+}
+function setGapSymmetric(it, v) {
+  const n = v == null || Number.isNaN(Number(v)) ? gapBase(it) : Number(v)
+  form[it.beforeKey] = n
+  form[it.afterKey] = n
+}
 function isChanged(it) {
-  const baseF = baseMode.value === 'default' ? formFromSparse({}) : formFromSparse(savedParams.value)
+  const baseF = baseForm()
+  if (isGap(it)) {
+    return form[it.beforeKey] !== baseF[it.beforeKey] || form[it.afterKey] !== baseF[it.afterKey]
+  }
   return form[it.key] !== baseF[it.key]
 }
 function changedCountInGroup(g) {
@@ -95,13 +149,29 @@ function changedCountInGroup(g) {
 
 /** 相对「预览基准」的改动摘要（用于右栏展示）。 */
 const diffList = computed(() => {
-  const baseF = baseMode.value === 'default' ? formFromSparse({}) : formFromSparse(savedParams.value)
+  const baseF = baseForm()
   const out = []
   for (const it of items.value) {
+    if (isGap(it)) {
+      const ab = baseF[it.beforeKey]
+      const aa = baseF[it.afterKey]
+      const bb = form[it.beforeKey]
+      const ba = form[it.afterKey]
+      if (ab === bb && aa === ba) continue
+      if (bb === ba) {
+        const from = ab === aa ? `${fmtH(ab)}${it.unit || ''}` : `${fmtH(ab)} / ${fmtH(aa)}${it.unit || ''}`
+        out.push(`${it.label}上下间距：${from} → ${fmtH(bb)}${it.unit || ''}`)
+      } else {
+        if (ab !== bb) out.push(`${it.label}段前：${fmtH(ab)}${it.unit || ''} → ${fmtH(bb)}${it.unit || ''}`)
+        if (aa !== ba) out.push(`${it.label}段后：${fmtH(aa)}${it.unit || ''} → ${fmtH(ba)}${it.unit || ''}`)
+      }
+      continue
+    }
     const a = baseF[it.key]
     const b = form[it.key]
     if (a !== b) out.push(`${it.label}：${fmtVal(it, a)} → ${fmtVal(it, b)}`)
   }
+  if (legacyConverted.value) out.push('旧版单向间距已转为「文字上下间距」（保存后生效）')
   return out
 })
 
@@ -166,7 +236,36 @@ function resetForm() {
   assignForm(formFromSparse({}))
 }
 function resetItem(it) {
+  if (isGap(it)) {
+    const b = gapBase(it)
+    form[it.beforeKey] = b
+    form[it.afterKey] = b
+    return
+  }
   form[it.key] = baseValue(it)
+}
+function applyQuickScale(g, q) {
+  const scaleItem = (g.items || []).find(it => it.key === 'contentGapScale')
+  if (scaleItem) form.contentGapScale = q.value
+}
+function isQuickScaleActive(q) {
+  const cur = form.contentGapScale != null ? Number(form.contentGapScale) : 1.0
+  return Math.abs(cur - Number(q.value)) < 0.001
+}
+function convertLegacy() {
+  const legacy = (schema.value?.groups || []).find(g => g.id === 'legacySpacing')
+  if (!legacy) return
+  const textGroup = (schema.value?.groups || []).find(g => g.id === 'textSpacing')
+  for (const li of legacy.items || []) {
+    const v = form[li.key]
+    if (v == null || v === baseValue(li)) continue
+    const gapKey = LEGACY_TO_GAP[li.key]
+    const gap = (textGroup?.items || []).find(x => x.key === gapKey)
+    if (!gap) continue
+    form[gap.beforeKey] = Number(v)
+    form[gap.afterKey] = Number(v)
+  }
+  legacyConverted.value = true
 }
 function tryClose() {
   if (dirty.value) { pendingClose.value = true; return }
@@ -248,12 +347,60 @@ onUnmounted(() => { clearTimeout(renderTimer); window.removeEventListener('keydo
               <span class="gname">{{ g.label }}</span>
               <span v-if="changedCountInGroup(g)" class="gcount">已改 {{ changedCountInGroup(g) }} 项</span>
             </summary>
+
+            <!-- 文字上下间距：快捷档 / 旧版兼容提示 / 分开调段前段后 -->
+            <template v-if="g.id === 'textSpacing'">
+              <div v-if="g.quickScale?.length" class="quick-row">
+                <span class="quick-lbl">快捷档</span>
+                <button v-for="q in g.quickScale" :key="q.id" class="btn small" :class="{ primary: isQuickScaleActive(q) }" @click="applyQuickScale(g, q)">{{ q.label }} {{ q.value }}×</button>
+              </div>
+              <div v-if="legacySaved && !legacyConverted" class="legacy-note">
+                <div class="ln-txt"><b>检测到旧版单向间距：</b>{{ legacySummary }}，当前仍按旧规则生效。</div>
+                <button class="btn small" @click="convertLegacy">转为上下间距</button>
+              </div>
+              <label class="chk-inline adv-toggle"><input type="checkbox" v-model="splitMode" /><span>分开调段前 / 段后</span></label>
+              <div class="group-tip">上下间距 = 段前 / 段后；单独设置的类型优先于总控缩放。相邻块取较大值，首块上方 / 末块下方不叠加（外留白由「卡片上下内边距」控制）。</div>
+            </template>
+
             <div class="trows">
               <div v-for="it in g.items" :key="it.key" class="trow" :class="{ ch: isChanged(it) }">
                 <span class="tlabel">{{ it.label }}</span>
                 <div class="tctl">
+                  <!-- 文字上下间距（段前/段后成对） -->
+                  <template v-if="it.control === 'gap'">
+                    <template v-if="!splitMode">
+                      <div v-if="isGapSymmetric(it)" class="cline">
+                        <input class="range" type="range" :min="it.min" :max="it.max" :step="it.step" :value="form[it.afterKey]" @input="setGapSymmetric(it, Number($event.target.value))" />
+                        <input class="num" type="number" :min="it.min" :max="it.max" :step="it.step" :value="form[it.afterKey]" @input="setGapSymmetric(it, Number($event.target.value))" />
+                        <span class="unit">{{ it.unit || '' }}</span>
+                        <button class="mini" :disabled="!isChanged(it)" title="恢复默认" @click="resetItem(it)">↺</button>
+                      </div>
+                      <div v-else class="cline">
+                        <span class="asym-badge">不对称：前 {{ form[it.beforeKey] }} / 后 {{ form[it.afterKey] }} {{ it.unit || '' }}</span>
+                        <button class="btn small" @click="setGapSymmetric(it, form[it.afterKey])">设为对称</button>
+                        <button class="mini" :disabled="!isChanged(it)" title="恢复默认" @click="resetItem(it)">↺</button>
+                      </div>
+                    </template>
+                    <template v-else>
+                      <div class="cline">
+                        <span class="gap-prefix">段前</span>
+                        <input class="range" type="range" :min="it.min" :max="it.max" :step="it.step" v-model.number="form[it.beforeKey]" />
+                        <input class="num" type="number" :min="it.min" :max="it.max" :step="it.step" v-model.number="form[it.beforeKey]" />
+                        <span class="unit">{{ it.unit || '' }}</span>
+                      </div>
+                      <div class="cline gap-after">
+                        <span class="gap-prefix">段后</span>
+                        <input class="range" type="range" :min="it.min" :max="it.max" :step="it.step" v-model.number="form[it.afterKey]" />
+                        <input class="num" type="number" :min="it.min" :max="it.max" :step="it.step" v-model.number="form[it.afterKey]" />
+                        <span class="unit">{{ it.unit || '' }}</span>
+                        <button class="mini" :disabled="!isChanged(it)" title="恢复默认" @click="resetItem(it)">↺</button>
+                      </div>
+                    </template>
+                    <div v-if="it.hint" class="thint">{{ it.hint }}<template v-if="it.base != null"> · 默认基线 {{ it.base }}px</template></div>
+                  </template>
+
                   <!-- 数值滑杆 -->
-                  <template v-if="it.control === 'range'">
+                  <template v-else-if="it.control === 'range'">
                     <div class="cline">
                       <input class="range" type="range" :min="it.min" :max="it.max" :step="it.step" v-model.number="form[it.key]" />
                       <input class="num" type="number" :min="it.min" :max="it.max" :step="it.step" v-model.number="form[it.key]" />
@@ -354,7 +501,7 @@ onUnmounted(() => { clearTimeout(renderTimer); window.removeEventListener('keydo
                 </div>
               </div>
             </div>
-            <div class="tip">「全部题型」按手机 390 宽度缩略（0.5×）展示，便于一眼对比 5 类题型的整体观感；需要细看请切回单题型。</div>
+            <div class="tip">「全部题型」按手机 390 宽度缩略（0.5×）展示，便于一眼对比 6 类样卡的整体观感；需要细看请切回单题型。</div>
           </template>
 
           <div v-if="sameAsBase" class="note info" style="margin-top:8px"><span>ℹ</span><span>当前参数与基准一致，左右预览相同。</span></div>
@@ -412,6 +559,15 @@ onUnmounted(() => { clearTimeout(renderTimer); window.removeEventListener('keydo
 .tgroup summary::before{content:'▸';font-size:calc(10px * var(--fs-scale, 1));color:var(--text-3);transition:transform .12s}
 .tgroup[open] summary::before{transform:rotate(90deg)}
 .gcount{font-size:calc(10.5px * var(--fs-scale, 1));font-weight:500;color:#a4620a;background:rgba(255,159,10,.14);border-radius:10px;padding:0 7px}
+.quick-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:8px}
+.quick-lbl{font-size:calc(11px * var(--fs-scale, 1));color:var(--text-3)}
+.legacy-note{display:flex;align-items:center;gap:8px;justify-content:space-between;margin-top:8px;padding:7px 9px;border-radius:9px;background:rgba(255,159,10,.11);color:#8a5208;font-size:calc(11.5px * var(--fs-scale, 1));line-height:1.5}
+.ln-txt{min-width:0;flex:1}
+.adv-toggle{margin-top:8px}
+.group-tip{font-size:calc(10.5px * var(--fs-scale, 1));color:var(--text-3);line-height:1.55;margin-top:4px}
+.gap-prefix{flex:none;width:28px;font-size:calc(11px * var(--fs-scale, 1));color:var(--text-3)}
+.gap-after{margin-top:4px}
+.asym-badge{font-size:calc(11.5px * var(--fs-scale, 1));color:#a4620a;background:rgba(255,159,10,.12);border-radius:8px;padding:2px 8px;white-space:nowrap}
 .trows{display:flex;flex-direction:column;gap:9px;margin-top:8px}
 .trow{display:grid;grid-template-columns:132px minmax(0,1fr);gap:8px;align-items:start}
 .trow.ch .tlabel{color:#a4620a;font-weight:600}

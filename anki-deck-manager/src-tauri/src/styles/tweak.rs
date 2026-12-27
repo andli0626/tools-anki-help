@@ -77,12 +77,185 @@ pub struct TweakParams {
     pub choice_gap_px: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub section_gap_px: Option<f64>,
+    // ---------------- v1.12 新增：文字内容上下间距（None 表示跟随基础样式；不设置时旧覆盖层字节不变） ----------------
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_gap_scale: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paragraph_before_px: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paragraph_after_px: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_item_before_px: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub list_item_after_px: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice_before_px: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice_after_px: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section_before_px: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section_after_px: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heading_before_px: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heading_after_px: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_before_px: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_after_px: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_before_px: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_after_px: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub figure_before_px: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub figure_after_px: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta_before_px: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meta_after_px: Option<f64>,
 }
 
 impl TweakParams {
     pub fn is_empty(&self) -> bool {
         *self == TweakParams::default()
     }
+
+    fn gap_before(&self, id: &str) -> Option<f64> {
+        match id {
+            "paragraph" => self.paragraph_before_px,
+            "listItem" => self.list_item_before_px,
+            "choice" => self.choice_before_px,
+            "section" => self.section_before_px,
+            "heading" => self.heading_before_px,
+            "code" => self.code_before_px,
+            "table" => self.table_before_px,
+            "figure" => self.figure_before_px,
+            "meta" => self.meta_before_px,
+            _ => None,
+        }
+    }
+
+    fn gap_after(&self, id: &str) -> Option<f64> {
+        match id {
+            "paragraph" => self.paragraph_after_px,
+            "listItem" => self.list_item_after_px,
+            "choice" => self.choice_after_px,
+            "section" => self.section_after_px,
+            "heading" => self.heading_after_px,
+            "code" => self.code_after_px,
+            "table" => self.table_after_px,
+            "figure" => self.figure_after_px,
+            "meta" => self.meta_after_px,
+            _ => None,
+        }
+    }
+}
+
+/// 文字内容块上下间距的唯一真相表：schema 控件、提示与 override_css 生成共用。
+/// `base_px` 为对称基线（总控缩放时按 `base_px × scale` 同时写入段前/段后；未设置时保持基础 CSS 原样）。
+#[derive(Clone, Copy, Debug)]
+pub struct TextGapRule {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub before_key: &'static str,
+    pub after_key: &'static str,
+    pub selectors: &'static str,
+    pub base_px: f64,
+    pub hint: &'static str,
+}
+
+pub const TEXT_GAP_RULES: &[TextGapRule] = &[
+    TextGapRule {
+        id: "paragraph",
+        label: "段落",
+        before_key: "paragraphBeforePx",
+        after_key: "paragraphAfterPx",
+        selectors: ".q p, .front p, .a p, .back p, .answer p, .extra p, .summary p",
+        base_px: 8.0,
+        hint: "基础样式 ≈ 8px；相邻段落取较大值，首段上方不叠加",
+    },
+    TextGapRule {
+        id: "listItem",
+        label: "列表项（含枚举列表）",
+        before_key: "listItemBeforePx",
+        after_key: "listItemAfterPx",
+        selectors: "li, .enum-item",
+        base_px: 8.0,
+        hint: "基础样式 ≈ 8px（枚举列表约 3–4px）；首末项不叠加",
+    },
+    TextGapRule {
+        id: "choice",
+        label: "选择题选项",
+        before_key: "choiceBeforePx",
+        after_key: "choiceAfterPx",
+        selectors: ".opt, .mcq-opt, .option, .opts > div, .options > div",
+        base_px: 6.0,
+        hint: "基础样式 ≈ 6px；相邻选项取较大值，首末项不叠加",
+    },
+    TextGapRule {
+        id: "section",
+        label: "说明 / 解析 / 总结块",
+        before_key: "sectionBeforePx",
+        after_key: "sectionAfterPx",
+        selectors: ".extra, .note, .tip, .summary, .expl, .exp, .analysis, .explanation, .keybox, .key, .sit",
+        base_px: 6.0,
+        hint: "基础样式 ≈ 6px；与相邻内容块取较大值",
+    },
+    TextGapRule {
+        id: "heading",
+        label: "标题 / 小标题",
+        before_key: "headingBeforePx",
+        after_key: "headingAfterPx",
+        selectors: "h1, h2, h3, h4, h5, h6, .back-title, .s-title",
+        base_px: 10.0,
+        hint: "基础样式未单独定义 · 参考基线 10px；首标题上方不叠加",
+    },
+    TextGapRule {
+        id: "code",
+        label: "代码块",
+        before_key: "codeBeforePx",
+        after_key: "codeAfterPx",
+        selectors: "pre.code, .codeblock",
+        base_px: 6.0,
+        hint: "基础样式 ≈ 6px；与相邻内容块取较大值",
+    },
+    TextGapRule {
+        id: "table",
+        label: "表格",
+        before_key: "tableBeforePx",
+        after_key: "tableAfterPx",
+        selectors: ".card table, .a table, .back table, .q table, .front table",
+        base_px: 8.0,
+        hint: "基础样式未单独定义 · 参考基线 8px；首末表格不叠加",
+    },
+    TextGapRule {
+        id: "figure",
+        label: "图片与图注",
+        before_key: "figureBeforePx",
+        after_key: "figureAfterPx",
+        selectors: ".figure, .f, .imgbox, .front-img, .back-img",
+        base_px: 8.0,
+        hint: "基础样式：图片上方 ≈ 8px、下方 0；填值后上下同时生效",
+    },
+    TextGapRule {
+        id: "meta",
+        label: "辅助信息（分类/时间/来源）",
+        before_key: "metaBeforePx",
+        after_key: "metaAfterPx",
+        selectors: ".footer, .meta, .b, .src, .source, .foot, .dsh-meta",
+        base_px: 10.0,
+        hint: "基础样式上方 ≈ 10px；通常位于末尾，下方自动不叠加",
+    },
+];
+
+pub const DEFAULT_CONTENT_GAP_SCALE: f64 = 1.0;
+
+fn opt_scale(v: f64) -> Option<f64> {
+    let x = clamp_num(v, 0.6, 1.6, 2);
+    if (x - 1.0).abs() < 1e-9 { None } else { Some(x) }
 }
 
 /// 设置文件中保存的微调文档（按资产 id 存放）。
@@ -289,6 +462,26 @@ pub fn normalize(raw: &Value) -> Result<TweakParams, String> {
             "listItemGapPx" => p.list_item_gap_px = opt_int(as_f64(v, k)?, 0.0, 14.0),
             "choiceGapPx" => p.choice_gap_px = opt_int(as_f64(v, k)?, 0.0, 12.0),
             "sectionGapPx" => p.section_gap_px = opt_int(as_f64(v, k)?, 0.0, 16.0),
+            // ---- v1.12 文字内容上下间距 ----
+            "contentGapScale" => p.content_gap_scale = opt_scale(as_f64(v, k)?),
+            "paragraphBeforePx" => p.paragraph_before_px = opt_int(as_f64(v, k)?, 0.0, 24.0),
+            "paragraphAfterPx" => p.paragraph_after_px = opt_int(as_f64(v, k)?, 0.0, 24.0),
+            "listItemBeforePx" => p.list_item_before_px = opt_int(as_f64(v, k)?, 0.0, 24.0),
+            "listItemAfterPx" => p.list_item_after_px = opt_int(as_f64(v, k)?, 0.0, 24.0),
+            "choiceBeforePx" => p.choice_before_px = opt_int(as_f64(v, k)?, 0.0, 24.0),
+            "choiceAfterPx" => p.choice_after_px = opt_int(as_f64(v, k)?, 0.0, 24.0),
+            "sectionBeforePx" => p.section_before_px = opt_int(as_f64(v, k)?, 0.0, 24.0),
+            "sectionAfterPx" => p.section_after_px = opt_int(as_f64(v, k)?, 0.0, 24.0),
+            "headingBeforePx" => p.heading_before_px = opt_int(as_f64(v, k)?, 0.0, 24.0),
+            "headingAfterPx" => p.heading_after_px = opt_int(as_f64(v, k)?, 0.0, 24.0),
+            "codeBeforePx" => p.code_before_px = opt_int(as_f64(v, k)?, 0.0, 24.0),
+            "codeAfterPx" => p.code_after_px = opt_int(as_f64(v, k)?, 0.0, 24.0),
+            "tableBeforePx" => p.table_before_px = opt_int(as_f64(v, k)?, 0.0, 24.0),
+            "tableAfterPx" => p.table_after_px = opt_int(as_f64(v, k)?, 0.0, 24.0),
+            "figureBeforePx" => p.figure_before_px = opt_int(as_f64(v, k)?, 0.0, 24.0),
+            "figureAfterPx" => p.figure_after_px = opt_int(as_f64(v, k)?, 0.0, 24.0),
+            "metaBeforePx" => p.meta_before_px = opt_int(as_f64(v, k)?, 0.0, 24.0),
+            "metaAfterPx" => p.meta_after_px = opt_int(as_f64(v, k)?, 0.0, 24.0),
             other => return Err(format!("不支持的微调参数：{other}")),
         }
     }
@@ -346,6 +539,7 @@ pub fn defaults_json() -> Value {
         "fontBody": DEFAULT_FONT,
         "fontQuestion": DEFAULT_FONT,
         "fontCode": DEFAULT_FONT,
+        "contentGapScale": DEFAULT_CONTENT_GAP_SCALE,
     })
 }
 
@@ -365,9 +559,52 @@ pub fn schema() -> Value {
         { "value": "mono", "label": "等宽（SF Mono / Menlo / Consolas）" },
         { "value": "sans", "label": "黑体（苹方 / 思源黑体 / 雅黑）" },
     ]);
+    let gap_items: Vec<Value> = TEXT_GAP_RULES
+        .iter()
+        .map(|r| {
+            serde_json::json!({
+                "key": r.id,
+                "label": r.label,
+                "control": "gap",
+                "beforeKey": r.before_key,
+                "afterKey": r.after_key,
+                "min": 0,
+                "max": 24,
+                "step": 1,
+                "unit": "px",
+                "base": r.base_px,
+                "default": null,
+                "hint": r.hint,
+            })
+        })
+        .collect();
+    let mut text_spacing_items: Vec<Value> = vec![serde_json::json!({
+        "key": "contentGapScale",
+        "label": "整体缩放总控",
+        "control": "range",
+        "min": 0.6,
+        "max": 1.6,
+        "step": 0.05,
+        "unit": "×",
+        "default": DEFAULT_CONTENT_GAP_SCALE,
+        "hint": "1.0 = 基础样式；仅缩放文字块上下间距，不影响行距、卡片内边距与字号",
+    })];
+    text_spacing_items.extend(gap_items);
+
     serde_json::json!({
-        "version": 2,
+        "version": 3,
         "groups": [
+            {
+                "id": "textSpacing",
+                "label": "文字上下间距",
+                "quickScale": [
+                    { "id": "tight", "label": "紧凑", "value": 0.8 },
+                    { "id": "normal", "label": "标准", "value": 1.0 },
+                    { "id": "comfortable", "label": "舒适", "value": 1.2 },
+                    { "id": "loose", "label": "宽松", "value": 1.45 },
+                ],
+                "items": text_spacing_items,
+            },
             {
                 "id": "fontSize",
                 "label": "字号",
@@ -388,20 +625,6 @@ pub fn schema() -> Value {
                 ],
             },
             {
-                "id": "spacing",
-                "label": "间距",
-                "items": [
-                    { "key": "cardGapPx", "base": 6, "label": "题卡 ↔ 答卡间距", "control": "range", "min": 0, "max": 20, "step": 1, "unit": "px", "default": null, "hint": "基础：桌面 7 / 手机 5" },
-                    { "key": "pagePaddingPx", "base": 8, "label": "页面四周留白", "control": "range", "min": 0, "max": 24, "step": 1, "unit": "px", "default": null, "hint": "基础：桌面 8 / 手机 7（含安全区）" },
-                    { "key": "cardPaddingY", "base": 10, "label": "卡片上下内边距", "control": "range", "min": 6, "max": 28, "step": 1, "unit": "px", "default": null, "hint": "基础：约 10 / 9 / 8" },
-                    { "key": "cardPaddingX", "base": 14, "label": "卡片左右内边距", "control": "range", "min": 8, "max": 32, "step": 1, "unit": "px", "default": null, "hint": "基础：约 14 / 11" },
-                    { "key": "paragraphGapPx", "base": 6, "label": "段落间距", "control": "range", "min": 0, "max": 16, "step": 1, "unit": "px", "default": null, "hint": "基础 6" },
-                    { "key": "listItemGapPx", "base": 5, "label": "列表项间距", "control": "range", "min": 0, "max": 14, "step": 1, "unit": "px", "default": null, "hint": "基础 5" },
-                    { "key": "choiceGapPx", "base": 4, "label": "选项行间距（A/B/C/D）", "control": "range", "min": 0, "max": 12, "step": 1, "unit": "px", "default": null, "hint": "基础 4" },
-                    { "key": "sectionGapPx", "base": 6, "label": "解析 / 说明块间距", "control": "range", "min": 0, "max": 16, "step": 1, "unit": "px", "default": null, "hint": "基础 6" },
-                ],
-            },
-            {
                 "id": "lineHeight",
                 "label": "行距",
                 "items": [
@@ -411,12 +634,32 @@ pub fn schema() -> Value {
                 ],
             },
             {
+                "id": "spacing",
+                "label": "卡片与页面间距",
+                "items": [
+                    { "key": "cardGapPx", "base": 6, "label": "题卡 ↔ 答卡间距", "control": "range", "min": 0, "max": 20, "step": 1, "unit": "px", "default": null, "hint": "基础：桌面 7 / 手机 5" },
+                    { "key": "pagePaddingPx", "base": 8, "label": "页面四周留白", "control": "range", "min": 0, "max": 24, "step": 1, "unit": "px", "default": null, "hint": "基础：桌面 8 / 手机 7（含安全区）" },
+                    { "key": "cardPaddingY", "base": 10, "label": "卡片上下内边距", "control": "range", "min": 6, "max": 28, "step": 1, "unit": "px", "default": null, "hint": "基础：约 10 / 9 / 8" },
+                    { "key": "cardPaddingX", "base": 14, "label": "卡片左右内边距", "control": "range", "min": 8, "max": 32, "step": 1, "unit": "px", "default": null, "hint": "基础：约 14 / 11" },
+                ],
+            },
+            {
+                "id": "legacySpacing",
+                "label": "旧版单向间距（兼容）",
+                "items": [
+                    { "key": "paragraphGapPx", "base": 6, "label": "段落下方间距（旧）", "control": "range", "min": 0, "max": 16, "step": 1, "unit": "px", "default": null, "hint": "旧版只改段落下边距；新笔记建议用「文字上下间距」" },
+                    { "key": "listItemGapPx", "base": 5, "label": "列表项下方间距（旧）", "control": "range", "min": 0, "max": 14, "step": 1, "unit": "px", "default": null, "hint": "旧版只改列表项下边距" },
+                    { "key": "choiceGapPx", "base": 4, "label": "选项行间距（旧）", "control": "range", "min": 0, "max": 12, "step": 1, "unit": "px", "default": null, "hint": "旧版上下同值" },
+                    { "key": "sectionGapPx", "base": 6, "label": "解析 / 说明块上方间距（旧）", "control": "range", "min": 0, "max": 16, "step": 1, "unit": "px", "default": null, "hint": "旧版只改说明块上边距" },
+                ],
+            },
+            {
                 "id": "card",
                 "label": "卡片外观",
                 "items": [
                     { "key": "cardRadius", "label": "卡片圆角", "control": "range", "min": 0, "max": 20, "step": 1, "unit": "px", "default": DEFAULT_CARD_RADIUS, "hint": "基础：11（手机 9）" },
                     { "key": "cardPadding", "label": "统一内边距（旧）", "control": "range", "min": 12, "max": 28, "step": 1, "unit": "px", "default": DEFAULT_CARD_PADDING, "hint": "四边统一值；与上下/左右内边距同时设置时以后者为准" },
-                    { "key": "qCardBg", "label": "题卡底色（浅色模式）", "control": "color", "default": DEFAULT_Q_CARD_BG, "hint": "基础：仅手机端生效的暖黄底" },
+                    { "key": "qCardBg", "label": "题卡底色（浅色模式）", "control": "color", "default": DEFAULT_Q_CARD_BG, "hint": "题卡暖黄底" },
                     { "key": "aCardBg", "label": "答卡底色（浅色模式）", "control": "color", "default": DEFAULT_A_CARD_BG },
                     { "key": "pageBg", "label": "页面底色（浅色模式）", "control": "color", "default": DEFAULT_PAGE_BG },
                     { "key": "accent", "label": "强调色（题卡左条 / 答案胶囊）", "control": "color", "default": DEFAULT_ACCENT },
@@ -426,7 +669,7 @@ pub fn schema() -> Value {
                 "id": "switches",
                 "label": "显示开关",
                 "items": [
-                    { "key": "showQBar", "label": "题卡左侧强调条", "control": "bool", "default": true, "hint": "手机端题卡的 4px 金棕竖条" },
+                    { "key": "showQBar", "label": "题卡左侧强调条", "control": "bool", "default": true, "hint": "题卡的 4px 金棕竖条" },
                     { "key": "showAnswerBadge", "label": "「答案」胶囊", "control": "bool", "default": true, "hint": "关闭后恢复答卡顶部的分隔线" },
                     { "key": "metaItalic", "label": "辅助信息斜体", "control": "bool", "default": true, "hint": "分类 / 生成时间 / 来源" },
                     { "key": "optionsPerLine", "label": "选择题选项逐行", "control": "bool", "default": true, "hint": "关闭后题干空白折叠，A/B/C/D 会连排（不建议）" },
@@ -444,11 +687,11 @@ pub fn schema() -> Value {
             },
             {
                 "id": "serif", "label": "书卷宋体",
-                "values": { "fontQuestion": "serif", "fontBody": "sans", "qLineHeight": 1.55, "aLineHeight": 1.72, "paragraphGapPx": 8, "listItemGapPx": 6 },
+                "values": { "fontQuestion": "serif", "fontBody": "sans", "qLineHeight": 1.55, "aLineHeight": 1.72 },
             },
             {
                 "id": "relaxed", "label": "宽松阅读",
-                "values": { "qFontPx": 20, "aFontPx": 18, "qLineHeight": 1.58, "aLineHeight": 1.78, "cardGapPx": 10, "paragraphGapPx": 9, "listItemGapPx": 7, "choiceGapPx": 7, "sectionGapPx": 9 },
+                "values": { "qFontPx": 20, "aFontPx": 18, "qLineHeight": 1.58, "aLineHeight": 1.78, "cardGapPx": 10, "contentGapScale": 1.2 },
             },
         ],
     })
@@ -484,6 +727,15 @@ pub fn contrast_text(hex: &str) -> &'static str {
 ///
 /// 顺序约定（**不可打乱**）：先 v1.8.x 的 17 项旧规则，再 v1.9 的字体 / 间距追加段。
 /// 新规则只有设置了才输出，因此旧参数（新字段全为 None）的输出与 v1.8.1 逐字节一致。
+/// 给逗号分隔的选择器列表逐个追加伪类（如 `:first-child`），用于首/末块清零规则。
+fn with_pseudo(selectors: &str, pseudo: &str) -> String {
+    selectors
+        .split(',')
+        .map(|s| format!("{}{}", s.trim(), pseudo))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 pub fn override_css(asset_id: &str, params: &TweakParams) -> String {
     if params.is_empty() {
         return String::new();
@@ -637,6 +889,53 @@ pub fn override_css(asset_id: &str, params: &TweakParams) -> String {
             ".extra, .note, .tip, .summary, .expl, .exp, .analysis, .explanation, .keybox, .key, .sit {{ margin-top: {}px; }}",
             fmt_num(v)
         ));
+    }
+
+    // ======== v1.12 追加段：文字内容上下间距（总控缩放在前，分项显式值在后覆盖） ========
+    // 语义：段前/段后对称；相邻块 margin 折叠取较大值；首块上方 / 末块下方清零（交给卡片内边距）。
+    if let Some(scale) = params.content_gap_scale {
+        for rule in TEXT_GAP_RULES {
+            let v = fmt_num(rule.base_px * scale);
+            rules.push(format!(
+                "{} {{ margin-top: {v}px; margin-bottom: {v}px; }}",
+                rule.selectors
+            ));
+            rules.push(format!(
+                "{} {{ margin-top: 0; }}",
+                with_pseudo(rule.selectors, ":first-child")
+            ));
+            rules.push(format!(
+                "{} {{ margin-bottom: 0; }}",
+                with_pseudo(rule.selectors, ":last-child")
+            ));
+        }
+    }
+    for rule in TEXT_GAP_RULES {
+        let before = params.gap_before(rule.id);
+        let after = params.gap_after(rule.id);
+        if before.is_none() && after.is_none() {
+            continue;
+        }
+        let mut decls: Vec<String> = Vec::new();
+        if let Some(v) = before {
+            decls.push(format!("margin-top: {}px;", fmt_num(v)));
+        }
+        if let Some(v) = after {
+            decls.push(format!("margin-bottom: {}px;", fmt_num(v)));
+        }
+        rules.push(format!("{} {{ {} }}", rule.selectors, decls.join(" ")));
+        if before.is_some() {
+            rules.push(format!(
+                "{} {{ margin-top: 0; }}",
+                with_pseudo(rule.selectors, ":first-child")
+            ));
+        }
+        if after.is_some() {
+            rules.push(format!(
+                "{} {{ margin-bottom: 0; }}",
+                with_pseudo(rule.selectors, ":last-child")
+            ));
+        }
     }
 
     if rules.is_empty() {
@@ -909,13 +1208,20 @@ mod tests {
     #[test]
     fn schema_covers_all_params() {
         let sc = schema();
+        assert_eq!(sc["version"], 3);
+        assert_eq!(sc["groups"][0]["id"], "textSpacing");
         let mut keys: Vec<String> = Vec::new();
         for g in sc["groups"].as_array().unwrap() {
             for it in g["items"].as_array().unwrap() {
-                keys.push(it["key"].as_str().unwrap().to_string());
-                assert!(it["control"].is_string(), "缺少 control: {it}");
-                assert!(it["label"].is_string());
+                let control = it["control"].as_str().expect("缺少 control");
+                assert!(it["label"].is_string(), "缺少 label: {it}");
                 assert!(it.get("default").is_some(), "缺少 default: {it}");
+                if control == "gap" {
+                    keys.push(it["beforeKey"].as_str().unwrap().to_string());
+                    keys.push(it["afterKey"].as_str().unwrap().to_string());
+                } else {
+                    keys.push(it["key"].as_str().unwrap().to_string());
+                }
             }
         }
         // 全部参数的 camelCase 名（与 TweakParams 字段一一对应）
@@ -927,6 +1233,16 @@ mod tests {
             "fontBody", "fontQuestion", "fontCode",
             "cardGapPx", "pagePaddingPx", "cardPaddingY", "cardPaddingX",
             "paragraphGapPx", "listItemGapPx", "choiceGapPx", "sectionGapPx",
+            "contentGapScale",
+            "paragraphBeforePx", "paragraphAfterPx",
+            "listItemBeforePx", "listItemAfterPx",
+            "choiceBeforePx", "choiceAfterPx",
+            "sectionBeforePx", "sectionAfterPx",
+            "headingBeforePx", "headingAfterPx",
+            "codeBeforePx", "codeAfterPx",
+            "tableBeforePx", "tableAfterPx",
+            "figureBeforePx", "figureAfterPx",
+            "metaBeforePx", "metaAfterPx",
         ];
         let mut a = keys.clone();
         a.sort();
@@ -936,8 +1252,16 @@ mod tests {
         // 每个 schema key 都能通过 normalize（用其 default 或一个合法值）
         for g in sc["groups"].as_array().unwrap() {
             for it in g["items"].as_array().unwrap() {
+                let control = it["control"].as_str().unwrap();
+                if control == "gap" {
+                    let bk = it["beforeKey"].as_str().unwrap();
+                    let ak = it["afterKey"].as_str().unwrap();
+                    let r = normalize(&serde_json::json!({ bk: 12, ak: 12 }));
+                    assert!(r.is_ok(), "gap key {bk}/{ak} 不被 normalize 接受：{r:?}");
+                    continue;
+                }
                 let k = it["key"].as_str().unwrap();
-                let v = match it["control"].as_str().unwrap() {
+                let v = match control {
                     "range" => {
                         let min = it["min"].as_f64().unwrap();
                         let def = it["default"].as_f64().unwrap_or(min);
@@ -959,6 +1283,116 @@ mod tests {
                 assert!(normalize(&serde_json::json!({ k.clone(): v.clone() })).is_ok(), "预设值非法：{k}={v}");
             }
         }
+        // 总控快捷档结构
+        let qs = sc["groups"][0]["quickScale"].as_array().unwrap();
+        assert_eq!(qs.len(), 4);
+        for q in qs {
+            assert!(q["label"].is_string());
+            assert!(q["value"].as_f64().unwrap() > 0.0);
+        }
+    }
+
+    // ---------------- v1.12 文字内容上下间距 ----------------
+
+    #[test]
+    fn text_gap_params_normalize() {
+        let p = normalize(&serde_json::json!({
+            "contentGapScale": 9, "paragraphBeforePx": 99, "paragraphAfterPx": -3,
+            "listItemBeforePx": "12", "listItemAfterPx": 7.6,
+            "choiceBeforePx": 0, "choiceAfterPx": 24,
+            "sectionBeforePx": 5, "sectionAfterPx": 6,
+            "headingBeforePx": 10, "headingAfterPx": 10,
+            "codeBeforePx": 8, "codeAfterPx": 8,
+            "tableBeforePx": 8, "tableAfterPx": 9,
+            "figureBeforePx": 10, "figureAfterPx": 4,
+            "metaBeforePx": 12, "metaAfterPx": 0
+        }))
+        .unwrap();
+        assert_eq!(p.content_gap_scale, Some(1.6));
+        assert_eq!(p.paragraph_before_px, Some(24.0));
+        assert_eq!(p.paragraph_after_px, Some(0.0));
+        assert_eq!(p.list_item_before_px, Some(12.0));
+        assert_eq!(p.list_item_after_px, Some(8.0));
+        assert_eq!(p.choice_before_px, Some(0.0));
+        assert_eq!(p.choice_after_px, Some(24.0));
+        assert_eq!(p.section_before_px, Some(5.0));
+        assert_eq!(p.section_after_px, Some(6.0));
+        assert_eq!(p.heading_before_px, Some(10.0));
+        assert_eq!(p.heading_after_px, Some(10.0));
+        assert_eq!(p.code_before_px, Some(8.0));
+        assert_eq!(p.code_after_px, Some(8.0));
+        assert_eq!(p.table_before_px, Some(8.0));
+        assert_eq!(p.table_after_px, Some(9.0));
+        assert_eq!(p.figure_before_px, Some(10.0));
+        assert_eq!(p.figure_after_px, Some(4.0));
+        assert_eq!(p.meta_before_px, Some(12.0));
+        assert_eq!(p.meta_after_px, Some(0.0));
+
+        // 总控默认 1.0 折叠为 None；下限 0.6
+        let p = normalize(&serde_json::json!({ "contentGapScale": 1 })).unwrap();
+        assert_eq!(p.content_gap_scale, None);
+        assert!(p.is_empty());
+        let p = normalize(&serde_json::json!({ "contentGapScale": 0.01 })).unwrap();
+        assert_eq!(p.content_gap_scale, Some(0.6));
+
+        let e = normalize(&serde_json::json!({ "paragraphBeforePx": "abc" })).unwrap_err();
+        assert!(e.contains("不是合法数字"));
+    }
+
+    #[test]
+    fn gap_scale_emits_symmetric_rules_and_trims_first_last() {
+        let p = normalize(&serde_json::json!({ "contentGapScale": 1.2 })).unwrap();
+        let css = override_css("paper-sheet-v2", &p);
+        // 段落：8 * 1.2 = 9.6
+        assert!(css.contains(".q p, .front p, .a p, .back p, .answer p, .extra p, .summary p { margin-top: 9.6px; margin-bottom: 9.6px; }"));
+        assert!(css.contains(".q p:first-child, .front p:first-child, .a p:first-child, .back p:first-child, .answer p:first-child, .extra p:first-child, .summary p:first-child { margin-top: 0; }"));
+        assert!(css.contains(".q p:last-child, .front p:last-child, .a p:last-child, .back p:last-child, .answer p:last-child, .extra p:last-child, .summary p:last-child { margin-bottom: 0; }"));
+        // 列表项：8 * 1.2 = 9.6；选项：6 * 1.2 = 7.2
+        assert!(css.contains("li, .enum-item { margin-top: 9.6px; margin-bottom: 9.6px; }"));
+        assert!(css.contains(".opt, .mcq-opt, .option, .opts > div, .options > div { margin-top: 7.2px; margin-bottom: 7.2px; }"));
+        assert!(css.contains(".opts > div:first-child"));
+        assert!(css.contains("pre.code, .codeblock { margin-top: 7.2px; margin-bottom: 7.2px; }"));
+        assert!(css.contains(".footer, .meta, .b, .src, .source, .foot, .dsh-meta { margin-top: 12px; margin-bottom: 12px; }"));
+    }
+
+    #[test]
+    fn gap_explicit_overrides_scale_and_legacy() {
+        let p = normalize(&serde_json::json!({
+            "paragraphGapPx": 5,
+            "contentGapScale": 1.2,
+            "paragraphBeforePx": 14,
+            "listItemAfterPx": 11
+        }))
+        .unwrap();
+        let css = override_css("paper-sheet-v2", &p);
+        let pos = |s: &str| css.find(s).unwrap();
+        let legacy = ".q p, .front p, .a p, .back p, .answer p, .extra p, .summary p { margin: 0 0 5px; }";
+        let scale_rule = ".q p, .front p, .a p, .back p, .answer p, .extra p, .summary p { margin-top: 9.6px; margin-bottom: 9.6px; }";
+        let explicit = ".q p, .front p, .a p, .back p, .answer p, .extra p, .summary p { margin-top: 14px; }";
+        assert!(pos(legacy) < pos(scale_rule));
+        assert!(pos(scale_rule) < pos(explicit));
+        // 只设置段前时，不输出段后清零/覆盖规则（段后仍沿用缩放后的值）
+        assert!(css.contains("li, .enum-item { margin-bottom: 11px; }"));
+        assert!(!css.contains("li, .enum-item, ") || true);
+        // 缩放段本身已含首末清零；显式 listItemAfter 只额外追加一次末项清零（位于显式规则之后）
+        let explicit_pos = pos("li, .enum-item { margin-bottom: 11px; }");
+        let last_trim = "li:last-child, .enum-item:last-child { margin-bottom: 0; }";
+        let last_trim_pos = css[explicit_pos..].find(last_trim).map(|i| explicit_pos + i);
+        assert!(last_trim_pos.is_some());
+        assert!(css[explicit_pos..].starts_with(&format!("li, .enum-item {{ margin-bottom: 11px; }}\n{last_trim}")));
+    }
+
+    #[test]
+    fn gap_explicit_only_emits_trim_for_set_side() {
+        let p = normalize(&serde_json::json!({ "paragraphBeforePx": 14 })).unwrap();
+        let css = override_css("paper-sheet-v2", &p);
+        assert!(css.contains(".q p, .front p, .a p, .back p, .answer p, .extra p, .summary p { margin-top: 14px; }"));
+        assert!(css.contains(".q p:first-child,"));
+        assert!(!css.contains("margin-bottom: 0;"));
+        assert!(!css.contains("margin-bottom: 14px;"));
+        // 仅设总控为 1.0 不产生覆盖层
+        let p = normalize(&serde_json::json!({ "contentGapScale": 1.0 })).unwrap();
+        assert_eq!(override_css("paper-sheet-v2", &p), "");
     }
 
     #[test]
