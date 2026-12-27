@@ -893,6 +893,7 @@ body{
 .save-profile-row{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--text-2);padding:4px 0 2px;cursor:pointer}
 .save-hint{margin-left:auto;font-size:10px;color:var(--text-3);background:rgba(120,130,145,.09);padding:1px 6px;border-radius:5px}
 .tp-conn-msg{font-size:11px;color:var(--text-2);margin:5px 0;line-height:1.5;word-break:break-word}
+.tp-default-hint{font-size:10.5px;color:#1c8a3e;margin:4px 0 2px;line-height:1.45}
 
 @media (max-width:1200px){
   .sync-three-grid{grid-template-columns:1fr}

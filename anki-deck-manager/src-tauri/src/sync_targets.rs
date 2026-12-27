@@ -342,6 +342,7 @@ fn public_profile(p: &ThirdPartyProfile) -> Value {
     let host_label = extract_host_port(&p.url)
         .map(|(h, port)| format!("{h}:{port}"))
         .unwrap_or_else(|| p.url.clone());
+    let builtin = crate::builtin_sync::builtin_for(&p.url, &p.username);
     json!({
         "id": p.id,
         "name": if p.name.trim().is_empty() { host_label } else { p.name.clone() },
@@ -351,15 +352,36 @@ fn public_profile(p: &ThirdPartyProfile) -> Value {
         "profile": p.profile,
         "updated_at": p.updated_at,
         "password_saved": false,
+        "builtin": builtin.is_some(),
+        "is_preferred": builtin.map(|b| b.preferred).unwrap_or(false),
+        "has_default_password": crate::builtin_sync::has_default_password(&p.url, &p.username),
     })
 }
 
 fn third_party_public_list() -> Vec<Value> {
-    crate::anki::load_settings()
-        .third_party_profiles
-        .iter()
-        .map(public_profile)
-        .collect()
+    let mut list: Vec<ThirdPartyProfile> = crate::anki::load_settings().third_party_profiles;
+    // 内置默认首选项（节点小宝）排最前，其余保持原顺序
+    list.sort_by_key(|p| {
+        let is_preferred = crate::builtin_sync::builtin_for(&p.url, &p.username)
+            .map(|b| b.preferred)
+            .unwrap_or(false);
+        if is_preferred { 0 } else { 1 }
+    });
+    list.iter().map(public_profile).collect()
+}
+
+/// 解析三方自建服务密码：用户手输优先；为空且 URL + 账号匹配内置默认时用内置默认密码。
+pub(crate) fn resolve_third_party_password(url: &str, username: &str, input_password: &str) -> Result<String, String> {
+    if !input_password.is_empty() {
+        return Ok(input_password.to_string());
+    }
+    if let Some(pw) = crate::builtin_sync::default_password_for(url, username) {
+        return Ok(pw.to_string());
+    }
+    if crate::builtin_sync::builtin_for(url, username).is_some() {
+        return Err("该服务为内置默认配置，但当前安装包未内置默认同步密码，请手动输入同步密码".into());
+    }
+    Err("请填写三方自建服务的同步密码（密码不会被保存，仅用于本次登录换取同步凭证）".into())
 }
 
 fn upsert_third_party(input: ThirdPartyInput, fallback_username: &str, fallback_profile: &str) -> Result<Value, String> {
@@ -429,6 +451,8 @@ fn upsert_third_party(input: ThirdPartyInput, fallback_username: &str, fallback_
 
 /// 汇总三类服务的统一状态，供 sync_server_status 返回。
 pub(crate) async fn build_overview() -> Result<Value, String> {
+    // 兜底：若启动后设置被外部清空/升级后首次打开，确保内置默认配置已补齐
+    let _ = crate::builtin_sync::ensure_builtin_profiles();
     let local_base = tokio::task::spawn_blocking(crate::sync_server::local_status_blocking)
         .await
         .map_err(|e| format!("读取本机服务状态任务异常：{e}"))??;
@@ -555,6 +579,10 @@ pub(crate) async fn build_overview() -> Result<Value, String> {
         m.insert("service_state".into(), json!(service_state));
         m.insert("ankiweb_state".into(), ankiweb_state);
         m.insert("third_party_profiles".into(), Value::Array(third_party_public_list()));
+        m.insert(
+            "default_third_party_profile_id".into(),
+            json!(crate::builtin_sync::preferred_profile_id(&saved)),
+        );
         m.insert("profile_names".into(), json!(profile_names));
         m.insert("active_profile".into(), json!(active_profile));
         m.insert("helper_ok".into(), json!(helper_error.is_none()));
@@ -647,10 +675,11 @@ pub(crate) async fn switch_target(input: SwitchTargetInput) -> Result<Value, Str
             if username.is_empty() {
                 return Err("请填写三方自建服务的同步账号".into());
             }
-            let password = input.password.clone().unwrap_or_default();
-            if password.is_empty() {
-                return Err("请填写三方自建服务的同步密码（密码不会被保存，仅用于本次登录换取同步凭证）".into());
-            }
+            let password = resolve_third_party_password(
+                &url,
+                &username,
+                &input.password.clone().unwrap_or_default(),
+            )?;
             let profile_arg = input.profile.clone().unwrap_or_default();
             let profile_for_save = profile_arg.clone();
             let uname_for_save = username.clone();
@@ -861,8 +890,14 @@ pub(crate) async fn third_party_test_cmd(
 ) -> Result<Value, String> {
     let norm = normalize_url(&url)?;
     let (alive, latency_ms, msg) = probe_health(&norm, Duration::from_secs(8)).await;
-    let pw = password.unwrap_or_default();
+    let mut pw = password.unwrap_or_default();
     let user = username.unwrap_or_default().trim().to_string();
+    // 密码留空且匹配内置默认配置时，Rust 侧自动使用内置默认密码参与登录验证（不返回给前端）
+    if pw.is_empty() && !user.is_empty() {
+        if let Some(def) = crate::builtin_sync::default_password_for(&norm, &user) {
+            pw = def.to_string();
+        }
+    }
     let mut result = json!({
         "ok": alive,
         "url": norm,
@@ -1116,5 +1151,21 @@ mod tests {
         assert_eq!(v["stdin"].as_str(), Some("secret-pw-123"));
         let argv_str = serde_json::to_string(&v["argv"]).unwrap();
         assert!(!argv_str.contains("secret-pw-123"));
+    }
+
+    #[test]
+    fn resolve_password_prefers_input_and_uses_builtin_only_for_builtin_targets() {
+        assert!(resolve_third_party_password("http://10.0.0.1:27701/", "alice", "").is_err());
+        assert_eq!(
+            resolve_third_party_password("http://100.66.1.2:27701/", "843184317@qq.com", "typed-pw").unwrap(),
+            "typed-pw"
+        );
+        if crate::builtin_sync::has_builtin_password() {
+            let pw = resolve_third_party_password("http://100.66.1.2:27701/", "843184317@qq.com", "").unwrap();
+            assert!(!pw.is_empty());
+            assert!(resolve_third_party_password("http://10.0.0.1:27701/", "843184317@qq.com", "").is_err());
+        } else {
+            assert!(resolve_third_party_password("http://100.66.1.2:27701/", "843184317@qq.com", "").is_err());
+        }
     }
 }

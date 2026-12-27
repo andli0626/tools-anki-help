@@ -248,6 +248,9 @@ pub(crate) struct AppSettings {
     /// 笔记样式：样式备份保留份数（1–20，默认 5）
     #[serde(default = "default_style_backup_keep")]
     pub(crate) style_backup_keep_count: u32,
+    /// 三方自建服务内置默认配置是否已补齐过一次（老设置文件缺省为 false，启动后补齐并置 true）
+    #[serde(default)]
+    pub(crate) builtin_sync_defaults_seeded: bool,
 }
 
 fn default_style_backup_keep() -> u32 {
@@ -290,7 +293,7 @@ pub(crate) fn load_settings() -> AppSettings {
     let parsed = fs::read_to_string(settings_path())
         .ok()
         .and_then(|s| serde_json::from_str::<AppSettings>(&s).ok());
-    let (days, keep_count, backup_dir, third_party, style_default, style_tweaks, style_keep) =
+    let (days, keep_count, backup_dir, third_party, style_default, style_tweaks, style_keep, builtin_seeded) =
         match parsed {
             Some(s) => (
                 s.retention_days,
@@ -304,6 +307,7 @@ pub(crate) fn load_settings() -> AppSettings {
                     .filter(|v| !v.is_empty()),
                 s.style_tweaks,
                 s.style_backup_keep_count,
+                s.builtin_sync_defaults_seeded,
             ),
             None => (
                 DEFAULT_RETENTION_DAYS,
@@ -313,9 +317,10 @@ pub(crate) fn load_settings() -> AppSettings {
                 None,
                 std::collections::BTreeMap::new(),
                 DEFAULT_STYLE_BACKUP_KEEP,
+                false,
             ),
         };
-    AppSettings {
+    let out = AppSettings {
         retention_days: days.clamp(MIN_RETENTION_DAYS, MAX_RETENTION_DAYS),
         backup_keep_count: keep_count.clamp(MIN_BACKUP_KEEP, MAX_BACKUP_KEEP),
         backup_dir,
@@ -323,7 +328,9 @@ pub(crate) fn load_settings() -> AppSettings {
         default_style_asset_id: style_default,
         style_tweaks,
         style_backup_keep_count: style_keep.clamp(MIN_STYLE_BACKUP_KEEP, MAX_STYLE_BACKUP_KEEP),
-    }
+        builtin_sync_defaults_seeded: builtin_seeded,
+    };
+    out
 }
 
 pub(crate) fn save_settings(settings: &AppSettings) -> Result<(), String> {

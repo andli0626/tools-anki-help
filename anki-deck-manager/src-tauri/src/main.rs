@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod anki;
+mod builtin_sync;
 mod classify;
 mod collection;
 mod optimize;
@@ -9,6 +10,10 @@ mod sync_server;
 mod sync_targets;
 
 fn main() {
+    // 首次安装 / 老版本升级：补齐三方自建内置默认配置并写回 settings.json（只执行一次）
+    if let Err(e) = builtin_sync::ensure_builtin_profiles() {
+        eprintln!("补齐三方自建默认配置失败：{e}");
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
