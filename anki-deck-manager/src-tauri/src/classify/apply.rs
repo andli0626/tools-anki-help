@@ -681,6 +681,21 @@ async fn execute_inner(app: Option<&AppHandle>, req: ExecuteRequest) -> Result<R
         );
     }
 
+    // 执行完全成功且校验通过后，把本轮结果写入分类台账：
+    // 迁移的笔记记为目标牌组（下次默认跳过），规则明确保留的笔记记为当前牌组。
+    let mut ledger_note: Option<String> = None;
+    if status == "success" && verify.as_ref().map(|v| v.ok).unwrap_or(false) {
+        match super::ledger::apply_marks(&run_id, &job.ledger_marks) {
+            Ok(n) => {
+                ledger_note = Some(format!("台账已记录 {n} 条（下次扫描默认跳过已明确分类的笔记）"));
+            }
+            Err(e) => {
+                // 台账写入失败不影响迁移结果与校验，只记录提示
+                ledger_note = Some(format!("台账写入失败（不影响迁移结果）：{e}"));
+            }
+        }
+    }
+
     let (sync_ok, sync_error) = try_sync(req.sync_after && status == "success").await;
 
     let mut record = RunRecord {
@@ -750,6 +765,10 @@ async fn execute_inner(app: Option<&AppHandle>, req: ExecuteRequest) -> Result<R
     if let Some(v) = &record.verify_summary {
         log_result.push_str(" · ");
         log_result.push_str(v);
+    }
+    if let Some(n) = &ledger_note {
+        log_result.push_str(" · ");
+        log_result.push_str(n);
     }
     crate::anki::write_log(LOG_ACTION, &scope, done as i64, &log_result);
     emit_refresh(app);
@@ -889,6 +908,8 @@ async fn rollback_inner(
         rec.rolled_back = true;
         rec.rolled_back_at = Some(now);
         save_history(&list)?;
+        // 清掉本次运行写入的台账记录，回滚后的笔记下次会重新参与匹配（手动基线不受影响）
+        let _ = super::ledger::delete_run(run_id);
         let rb = serde_json::json!({
             "run_id": run_id,
             "at": now_iso(),

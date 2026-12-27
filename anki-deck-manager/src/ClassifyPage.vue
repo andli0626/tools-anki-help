@@ -41,6 +41,10 @@ const unlisteners = []
 // 页面折叠与展示状态
 const showRules = ref(false)
 const showProtected = ref(false)
+const showLedger = ref(false)
+const reclassifyHistory = ref(false)
+const ledgerStats = ref(null)
+const ledgerBusy = ref(false)
 const showDetail = ref(false)
 const historyExpanded = ref(false)
 const previewRef = ref(null)
@@ -73,6 +77,11 @@ const effectiveDecks = computed(() => (scopeMode.value === 'all' ? allDecks.valu
 const effectiveIncludeChildren = computed(() => (scopeMode.value === 'all' ? true : includeChildren.value))
 const activeRuleCount = computed(() => (ruleSet.value?.rules || []).filter(r => r.enabled !== false).length)
 const protectedPrefixes = computed(() => ruleSet.value?.defaults?.protected_deck_prefixes || [])
+const ledgerSummary = computed(() => {
+  const st = ledgerStats.value
+  if (!st || !st.total) return '台账为空（可点「记录当前分类为手动基线」，或执行一次迁移后自动记录）'
+  return `台账 ${fmt(st.total)} 条 · 手动基线 ${fmt(st.baseline)} · 规则迁移 ${fmt(st.rule_moved)} · 规则保留 ${fmt(st.rule_kept)}`
+})
 const scopeSummary = computed(() => {
   if (scopeMode.value === 'all') return `全部牌组 · ${fmt(allDeckCount.value)} 个牌组 · ${fmt(allCardsTotal.value)} 张卡片`
   return `自选范围 · ${fmt(selectedCount.value)} 个源牌组${includeChildren.value ? '（含子牌组）' : '（仅直属）'}`
@@ -85,6 +94,7 @@ const previewKey = computed(() => {
     decks: [...effectiveDecks.value].sort(),
     include_children: effectiveIncludeChildren.value,
     rule_set: ruleSet.value,
+    reclassify_history: reclassifyHistory.value,
   })
 })
 const previewStale = computed(() => !!preview.value && previewKey.value !== previewKeyAt.value)
@@ -184,6 +194,7 @@ async function loadRuleSets(selectId = '') {
   const list = await invoke('classify_rule_sets')
   ruleSets.value = list
   let target = selectId ? list.find(r => r.id === selectId) : null
+  if (!target) target = list.find(r => r.id === 'builtin-v2')
   if (!target) target = list.find(r => r.name.includes('示例')) || list[0]
   if (target) {
     applyRuleSet(target)
@@ -205,11 +216,26 @@ function applyRuleSet(rs) {
 async function loadHistory() {
   historyList.value = await invoke('classify_history')
 }
+async function loadConfig() {
+  try {
+    const cfg = await invoke('classify_config_get')
+    reclassifyHistory.value = !!cfg?.reclassify_history
+  } catch (_) {
+    reclassifyHistory.value = false
+  }
+}
+async function loadLedgerStats() {
+  try {
+    ledgerStats.value = await invoke('classify_ledger_stats')
+  } catch (e) {
+    ledgerStats.value = null
+  }
+}
 async function init() {
   loading.value = true
   err.value = ''
   try {
-    await Promise.all([loadDecks(), loadRuleSets(), loadHistory()])
+    await Promise.all([loadDecks(), loadRuleSets(), loadHistory(), loadConfig(), loadLedgerStats()])
   } catch (e) {
     err.value = String(e)
   } finally {
@@ -423,6 +449,58 @@ function onProtectedInput(e) {
   markDirty()
 }
 
+// ---------------- 历史笔记 / 分类台账 ----------------
+async function onReclassifyHistoryChange(checked) {
+  reclassifyHistory.value = !!checked
+  try {
+    const saved = await invoke('classify_config_set', { config: { reclassify_history: reclassifyHistory.value } })
+    reclassifyHistory.value = !!saved?.reclassify_history
+    message.info(reclassifyHistory.value
+      ? '已开启：重新分类历史笔记（忽略分类台账，范围内全部笔记重新参与匹配）'
+      : '已关闭：已明确分类的笔记将按分类台账默认跳过')
+  } catch (e) {
+    message.error(String(e))
+  }
+}
+async function snapshotBaseline() {
+  const ok = await askConfirm({
+    title: '记录当前分类为手动基线',
+    message: '将读取当前 Anki 集合（临时快照，不改任何笔记），把所有有卡笔记此刻所在的牌组写入分类台账（覆盖旧台账）。\n\n之后扫描时，这些笔记只要牌组未变就会默认跳过；需要重新评估时可开启「重新分类历史笔记」。',
+    confirmText: '记录基线',
+    danger: false,
+  })
+  if (!ok) return
+  ledgerBusy.value = true
+  try {
+    const st = await invoke('classify_ledger_snapshot_baseline')
+    ledgerStats.value = st
+    message.success(`已记录 ${fmt(st.total)} 条笔记为手动基线`)
+  } catch (e) {
+    message.error(String(e))
+  } finally {
+    ledgerBusy.value = false
+  }
+}
+async function clearLedger() {
+  const ok = await askConfirm({
+    title: '清空分类台账',
+    message: '清空后不会修改任何笔记；只是让所有笔记在下次扫描时重新参与规则匹配。',
+    confirmText: '清空台账',
+    danger: true,
+  })
+  if (!ok) return
+  ledgerBusy.value = true
+  try {
+    await invoke('classify_ledger_clear')
+    await loadLedgerStats()
+    message.success('分类台账已清空')
+  } catch (e) {
+    message.error(String(e))
+  } finally {
+    ledgerBusy.value = false
+  }
+}
+
 // ---------------- 牌组选择 ----------------
 function toggleDeck(full) {
   const s = new Set(selectedDecks.value)
@@ -467,13 +545,14 @@ async function runPreview() {
         decks: effectiveDecks.value,
         include_children: effectiveIncludeChildren.value,
         rule_set: ruleSet.value,
+        reclassify_history: reclassifyHistory.value,
       },
     })
     preview.value = res
     previewKeyAt.value = previewKey.value
     rowFilter.value = { target_deck: '', rule_id: '', keyword: '' }
     await loadRows(1)
-    message.success(`扫描完成：扫描 ${fmt(res.scanned_notes)} 条笔记，拟迁移 ${fmt(res.to_move_notes)} 条`)
+    message.success(`扫描完成：扫描 ${fmt(res.scanned_notes)} 条笔记${res.ledger_skipped_notes ? `（台账跳过 ${fmt(res.ledger_skipped_notes)} 条）` : ''}，拟迁移 ${fmt(res.to_move_notes)} 条`)
     await nextTick()
     previewRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   } catch (e) {
@@ -591,7 +670,7 @@ async function doExecute() {
     previewKeyAt.value = ''
     rowPage.value = { total: 0, page: 1, page_size: 50, rows: [] }
     showDetail.value = false
-    await Promise.all([loadHistory(), loadDecks()])
+    await Promise.all([loadHistory(), loadDecks(), loadLedgerStats()])
     emit('changed')
   } catch (e) {
     err.value = String(e)
@@ -640,7 +719,7 @@ async function doRollback(run) {
     if (res.failed_cards === 0 && !res.error) message.success(res.summary)
     else message.error(res.error || res.summary)
     verifyResult.value = null
-    await loadHistory()
+    await Promise.all([loadHistory(), loadLedgerStats()])
     emit('changed')
   } catch (e) {
     message.error(String(e))
@@ -720,6 +799,15 @@ onUnmounted(() => {
               <button class="seg-btn" :class="{ on: scopeMode === 'custom' }" :disabled="isBusy" @click="setScopeMode('custom')">自选范围</button>
             </div>
             <span class="scope-desc">{{ scopeSummary }}</span>
+          </div>
+
+          <div class="scope-row">
+            <span class="row-label">历史笔记</span>
+            <label class="chk-inline" :title="reclassifyHistory ? '忽略分类台账，范围内全部笔记重新参与匹配（较慢）' : '已明确分类且牌组未变的笔记按分类台账默认跳过（更快）'">
+              <input type="checkbox" :checked="reclassifyHistory" :disabled="isBusy || ledgerBusy" @change="onReclassifyHistoryChange($event.target.checked)" />
+              重新分类历史笔记（忽略台账）
+            </label>
+            <span class="scope-desc">{{ reclassifyHistory ? '本次范围内全部笔记重新匹配' : `已明确分类默认跳过 · 台账 ${fmt(ledgerStats?.total || 0)} 条` }}</span>
           </div>
 
           <div class="steps">
@@ -815,7 +903,7 @@ onUnmounted(() => {
         <div class="kpi">
           <div class="kpi-lb">扫描笔记</div>
           <div class="kpi-no">{{ fmt(preview.scanned_notes) }}</div>
-          <div class="kpi-sub">{{ fmt(preview.scanned_cards) }} 张卡片</div>
+          <div class="kpi-sub">{{ fmt(preview.scanned_cards) }} 张卡片 · 台账跳过 {{ fmt(preview.ledger_skipped_notes) }} 条</div>
         </div>
         <div class="kpi move">
           <div class="kpi-lb">拟迁移</div>
@@ -825,7 +913,7 @@ onUnmounted(() => {
         <div class="kpi">
           <div class="kpi-lb">原位保留</div>
           <div class="kpi-no">{{ fmt(preview.kept_notes) }}</div>
-          <div class="kpi-sub">规则保留 {{ fmt(preview.kept_by_rule_notes) }} · 同牌组 {{ fmt(preview.kept_same_deck_notes) }}</div>
+          <div class="kpi-sub">规则保留 {{ fmt(preview.kept_by_rule_notes) }} · 同牌组 {{ fmt(preview.kept_same_deck_notes) }} · 子树不降级 {{ fmt(preview.kept_subtree_notes) }} · 台账跳过 {{ fmt(preview.ledger_skipped_notes) }}</div>
         </div>
         <div class="kpi">
           <div class="kpi-lb">未命中 / 异常</div>
@@ -975,6 +1063,27 @@ onUnmounted(() => {
       </div>
     </section>
 
+    <!-- 分类台账 -->
+    <section class="glass compact-card ledger-card">
+      <div class="compact-row">
+        <div class="compact-left">
+          <span class="mini-shield ledger">账</span>
+          <div>
+            <b>分类台账</b>
+            <span class="muted small">{{ ledgerSummary }}{{ ledgerStats?.updated_at ? ` · 最近更新 ${ledgerStats.updated_at}` : '' }}</span>
+          </div>
+        </div>
+        <div class="ledger-actions">
+          <button class="btn small ghost" :disabled="isBusy || ledgerBusy" @click="snapshotBaseline">{{ ledgerBusy ? '处理中…' : '记录当前分类为手动基线' }}</button>
+          <button class="btn small ghost" :disabled="isBusy || ledgerBusy || !ledgerStats?.total" @click="clearLedger">清空台账</button>
+          <button class="btn small ghost" @click="showLedger = !showLedger">{{ showLedger ? '收起' : '说明' }}</button>
+        </div>
+      </div>
+      <div v-if="showLedger" class="protect-edit">
+        <div class="note info" style="margin-top:0"><span>ℹ</span><span>「已明确分类的笔记默认跳过」依据分类台账：执行成功且校验通过后，本轮迁移的笔记（记为目标牌组）与规则明确保留的笔记（保留规则 / 已在目标牌组 / 位于目标子树不降级）自动入账；也可以点「记录当前分类为手动基线」把当前全部笔记所在牌组入账。台账里记录且牌组未变的笔记，扫描时直接跳过不解析不匹配；牌组被外部改动或删除的笔记会自动重新参与匹配。需要重新评估历史笔记时，勾选上方「重新分类历史笔记（忽略台账）」。回滚某次运行会自动清掉该次写入的台账记录（手动基线不受影响）。</span></div>
+      </div>
+    </section>
+
     <!-- 规则方案（折叠） -->
     <section class="panel glass rules-panel">
       <div class="panel-head">
@@ -1007,7 +1116,7 @@ onUnmounted(() => {
           <button class="btn small" @click="importRuleSet">导入</button>
           <button class="btn small" :disabled="!ruleSet" @click="exportRuleSet">导出</button>
           <button class="btn small danger-soft" :disabled="!ruleSet" @click="deleteRuleSet">删除</button>
-          <span class="muted small">按顺序匹配，首条命中生效；未命中默认原位保留；不会自动新建牌组</span>
+          <span class="muted small">按顺序匹配，首条命中生效；未命中默认原位保留；不把笔记上提到目标子树的上级牌组；不会自动新建牌组</span>
         </div>
         <div class="rules-wrap">
           <table class="table rules-table">
@@ -1218,7 +1327,7 @@ onUnmounted(() => {
             </label>
           </div>
 
-          <div class="note tip"><span>ℹ</span><span>分类前缀来自笔记正文里的「分类：…」；正则使用 Rust regex，不支持环视/反向引用。</span></div>
+          <div class="note tip"><span>ℹ</span><span>分类前缀来自笔记正文里的「分类：…」（或字段名为「分类」的字段）；同一规则内多个条件为「且」关系，需要「或」请写进同一个正则的 <code class="mono">(a|b)</code>；正则使用 Rust regex：<code class="mono">\A</code> 锚定题干行开头、<code class="mono">(?i:…)</code> 局部忽略大小写，不支持环视/反向引用。</span></div>
           <div v-if="ruleEditor.err" class="note danger" style="margin-top:8px"><span>✕</span><span>{{ ruleEditor.err }}</span></div>
         </div>
         <div class="modal-ft">
@@ -1369,6 +1478,8 @@ onUnmounted(() => {
 .compact-left .muted{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:min(720px,70vw)}
 .mini-shield{width:24px;height:24px;border-radius:8px;display:inline-flex;align-items:center;justify-content:center;background:rgba(48,209,88,.12);color:#1c8a3e;font-size:calc(10px * var(--fs-scale, 1));font-weight:700;flex:none}
 .protect-edit{margin-top:10px;padding-top:10px;border-top:1px solid var(--border)}
+.mini-shield.ledger{background:rgba(10,132,255,.12);color:#0057c2}
+.ledger-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end}
 .protect-box{border:1px solid var(--border);border-radius:11px;padding:12px;background:rgba(255,255,255,.4)}
 .field{display:flex;flex-direction:column;gap:4px;min-width:0}
 .field>span{font-size:calc(11px * var(--fs-scale, 1));color:var(--text-3)}

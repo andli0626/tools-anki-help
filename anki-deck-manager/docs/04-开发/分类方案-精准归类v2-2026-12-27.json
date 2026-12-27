@@ -1,0 +1,162 @@
+{
+  "schema_version": 1,
+  "id": "v2-sample-calibrated",
+  "name": "精准归类 v2（抽样校准）",
+  "description": "经随机抽样校准的归类方案：保护已归属专题牌组；按「视频→生图→写作→Skills→Harness→提示词→智能体」顺序匹配；匹配锚定题干行（\\A[^\\n]*?）以避开答案正文与「分类/生成/来源」元信息尾部；去掉裸词并加排除项。",
+  "defaults": {
+    "protected_deck_prefixes": [
+      "AI智能体",
+      "管团队::AI工具",
+      "管团队::AI Native",
+      "管个人::一人公司::AI视频",
+      "管个人::一人公司::AI生图",
+      "管个人::一人公司::AI写作",
+      "管个人::一人公司::AI建模",
+      "关注项目",
+      "业务专家",
+      "解决方案",
+      "管个人::NAS"
+    ],
+    "keep_unmatched": false
+  },
+  "rules": [
+    {
+      "id": "v2-keep-basic",
+      "name": "保留：AI 基础名词",
+      "enabled": true,
+      "target_deck": "__keep__",
+      "match": {
+        "deck_regex": "",
+        "category_regex": "^(AI 基础名词|大模型通识|常用大模型|大模型模态|大模型能力)",
+        "question_regex": "",
+        "text_regex": "",
+        "exclude_regex": "",
+        "note_type_regex": "",
+        "tags_any": [],
+        "tags_all": []
+      },
+      "note": "基础概念留在原牌组"
+    },
+    {
+      "id": "v2-video",
+      "name": "AI 视频 / 短剧 / 漫剧 / 数字人口播",
+      "enabled": true,
+      "target_deck": "管个人::一人公司::AI视频",
+      "match": {
+        "deck_regex": "",
+        "category_regex": "",
+        "question_regex": "\\A[^\\n]*?(?:AI\\s*视频|视频生成|图生视频|文生视频|首尾帧|AI\\s*短剧|短剧|漫剧|分镜|剪映|Seedance|可灵|Runway|Sora|Veo|数字人(?:视频|口播|直播|形象))",
+        "text_regex": "",
+        "exclude_regex": "短剧辅助|刷短剧|短剧广告|AI 数字人支撑|Architecture\\s*Runway",
+        "note_type_regex": "",
+        "tags_any": [],
+        "tags_all": []
+      },
+      "note": "去掉裸 AI数字人/即梦/TTS/配音/字幕；排除短剧辅助App、刷短剧等非专题语境"
+    },
+    {
+      "id": "v2-image",
+      "name": "AI 生图 / 配图 / 海报",
+      "enabled": true,
+      "target_deck": "管个人::一人公司::AI生图",
+      "match": {
+        "deck_regex": "",
+        "category_regex": "",
+        "question_regex": "\\A[^\\n]*?(?:AI\\s*生图|文生图|图生图|Midjourney|Stable\\s*Diffusion|SDXL|Nano\\s*Banana|Seedream|GPT\\s*Image|DALL-?E|ComfyUI|生图提示词|出图提示词|海报提示词|海报配图|生图流水线)",
+        "text_regex": "",
+        "exclude_regex": "Midjourney\\s*(?:这|的)?(?:个)?公司|公司甚至只有",
+        "note_type_regex": "",
+        "tags_any": [],
+        "tags_all": []
+      },
+      "note": "排除把 Midjourney 当公司规模案例的题"
+    },
+    {
+      "id": "v2-writing",
+      "name": "AI 写作 / 公文 / 文案",
+      "enabled": true,
+      "target_deck": "管个人::一人公司::AI写作",
+      "match": {
+        "deck_regex": "",
+        "category_regex": "",
+        "question_regex": "\\A[^\\n]*?(?:AI\\s*写作|写作实操|公文写作|公文(?:起草|生成|模板|格式)|去\\s*AI\\s*味|(?:[^互联内]|^)网文|小说写作|爆款文案|公众号(?:写作|文案|爆文)|文案(?:写作|生成|改写)|讲话稿(?:怎么写|写作|结构|模板)|述职报告(?:怎么|写作|结构|模板))",
+        "text_regex": "",
+        "exclude_regex": "AI写作课|小说写作课",
+        "note_type_regex": "",
+        "tags_any": [],
+        "tags_all": []
+      },
+      "note": "去掉裸 述职报告/讲话稿/小说/润色/扩写，修「内网文档/互联网文化」被 网文 误命中"
+    },
+    {
+      "id": "v2-skill",
+      "name": "Skills / 技能包",
+      "enabled": true,
+      "target_deck": "AI智能体::02-Skills",
+      "match": {
+        "deck_regex": "",
+        "category_regex": "",
+        "question_regex": "\\A[^\\n]*?(?:SOUL\\.md|SKILL\\.md|(?:Claude|Agent|Codex|Cursor|TRAE|OpenCode)\\s*Skills?|技能包(?:[^含括]|$)|技能(?:装配|设计|开发|体系|复用|编排|编写|沉淀|目录)|渐进式披露|Superpowers)",
+        "text_regex": "",
+        "exclude_regex": "",
+        "note_type_regex": "",
+        "tags_any": [],
+        "tags_all": []
+      },
+      "note": "技能包 不再命中「技能包含」；新增 按需加载"
+    },
+    {
+      "id": "v2-harness",
+      "name": "Harness / 上下文工程",
+      "enabled": true,
+      "target_deck": "AI智能体::03-Harness",
+      "match": {
+        "deck_regex": "",
+        "category_regex": "",
+        "question_regex": "\\A[^\\n]*?(?:(?i:harness)|上下文工程|Context\\s*Engineering|上下文压缩|上下文管理|上下文溢出|提示词缓存|Prompt\\s*Cach|记忆文件|context\\s*rot|CLAUDE\\.md|AGENTS\\.md)",
+        "text_regex": "",
+        "exclude_regex": "工具还是工作台|该选谁|Agent\\s*选型",
+        "note_type_regex": "",
+        "tags_any": [],
+        "tags_all": []
+      },
+      "note": "harness 用局部不区分大小写；去掉裸 上下文窗口（模型规格题不再误入）；补 CLAUDE.md/AGENTS.md"
+    },
+    {
+      "id": "v2-prompt",
+      "name": "提示词工程",
+      "enabled": true,
+      "target_deck": "AI智能体::01-提示词",
+      "match": {
+        "deck_regex": "",
+        "category_regex": "",
+        "question_regex": "\\A[^\\n]*?(?:提示词工程(?:[^师]|$)|Prompt\\s*Engineering|系统提示词|System\\s*Prompt|提示词模板|提示词框架|结构化提示词|提示词(?:设计|写法|编写|优化|技巧|公式)|Few-?shot|少样本提示|思维链(?:提示|模板|示例)|(?:角色设定|角色扮演|人设).{0,10}(?:提示词|Prompt)|(?:提示词|Prompt).{0,10}(?:角色设定|角色扮演|人设))",
+        "text_regex": "",
+        "exclude_regex": "",
+        "note_type_regex": "",
+        "tags_any": [],
+        "tags_all": []
+      },
+      "note": "提示词工程 不再命中「提示词工程师」；角色设定仅在题干出现才算"
+    },
+    {
+      "id": "v2-agent",
+      "name": "智能体 / MCP / 多智能体 / Agent 工作流",
+      "enabled": true,
+      "target_deck": "AI智能体::04-智能体",
+      "match": {
+        "deck_regex": "",
+        "category_regex": "",
+        "question_regex": "\\A[^\\n]*?(?:智能体(?:[^系]|$)|(?:^|[^A-Za-z])Agent(?:[^A-Za-z]|$)|MCP|模型上下文协议|多\\s*Agent|Subagent|子代理|子智能体|数字员工|工具调用|Tool\\s*(?:Calling|Use)|Function\\s*Calling|ReAct|ReACT|Dify|Coze|(?:^|[^缝])扣子|n8n|LangChain|LangGraph|AutoGen|CrewAI|MetaGPT|OpenHands|A2A|(?:AI|Agent|LLM|大模型|RAG)[^\\n]{0,6}工作流|工作流[^\\n]{0,6}(?:Agent|智能体|LLM|大模型|Dify|Coze|n8n|编排))",
+        "text_regex": "",
+        "exclude_regex": "(?i:User-?Agent|UserAgent|getAllAgent|JavaAgent|Agentic\\s*Mode|AgentUsers)",
+        "note_type_regex": "",
+        "tags_any": [],
+        "tags_all": []
+      },
+      "note": "去掉裸 工作流 与 Agent 子串；工作流需带 AI 语境"
+    }
+  ],
+  "created_at": "2026-12-27 22:00:00",
+  "updated_at": "2026-12-27 22:20:00"
+}

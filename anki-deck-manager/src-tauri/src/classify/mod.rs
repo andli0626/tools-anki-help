@@ -10,6 +10,7 @@
 
 pub(crate) mod apply;
 pub(crate) mod engine;
+pub(crate) mod ledger;
 pub(crate) mod rules;
 
 use serde::{Deserialize, Serialize};
@@ -25,7 +26,7 @@ pub(crate) fn now_stamp() -> String {
     chrono::Local::now().format("%Y%m%d-%H%M%S").to_string()
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct RuleDefaults {
     /// 保护牌组前缀：命中这些前缀的笔记不参与迁移（如 ["管个人::一人公司"]）
     #[serde(default)]
@@ -33,6 +34,15 @@ pub struct RuleDefaults {
     /// 未命中规则时原位保留（固定为 true，仅作为方案元信息）
     #[serde(default = "default_true")]
     pub keep_unmatched: bool,
+}
+
+impl Default for RuleDefaults {
+    fn default() -> Self {
+        Self {
+            protected_deck_prefixes: Vec::new(),
+            keep_unmatched: true,
+        }
+    }
 }
 
 fn default_true() -> bool {
@@ -115,6 +125,32 @@ pub struct PreviewRequest {
     #[serde(default)]
     pub include_children: bool,
     pub rule_set: RuleSet,
+    /// 重新分类历史笔记：开启后忽略分类台账，范围内全部笔记重新参与匹配（默认 false）
+    #[serde(default)]
+    pub reclassify_history: bool,
+}
+
+/// 分类台账的跳过/写入配置（持久化到 classify/config.json）。
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct ClassifyConfig {
+    /// 是否重新分类历史笔记：true = 忽略分类台账全量重跑；false = 已明确分类的笔记默认跳过
+    #[serde(default)]
+    pub reclassify_history: bool,
+}
+
+impl Default for ClassifyConfig {
+    fn default() -> Self {
+        Self { reclassify_history: false }
+    }
+}
+
+/// 执行成功后写入分类台账的一条记录。
+#[derive(Clone, Debug)]
+pub(crate) struct LedgerMark {
+    pub nid: i64,
+    pub deck: String,
+    /// baseline / rule_moved / rule_kept
+    pub kind: &'static str,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -146,6 +182,12 @@ pub struct PreviewSummary {
     pub kept_notes: usize,
     pub kept_by_rule_notes: usize,
     pub kept_same_deck_notes: usize,
+    /// 目标牌组是当前牌组的上级（当前牌组位于目标子树内）→ 不降级，原位保留
+    pub kept_subtree_notes: usize,
+    /// 命中分类台账（已明确分类且牌组未变）而默认跳过的笔记
+    pub ledger_skipped_notes: usize,
+    /// 本次预览是否开启了「重新分类历史笔记」
+    pub reclassify_history: bool,
     pub protected_notes: usize,
     pub unmatched_notes: usize,
     pub invalid_target_notes: usize,
@@ -330,4 +372,32 @@ pub async fn classify_rollback(
 #[tauri::command]
 pub fn classify_history() -> Result<Vec<RunRecord>, String> {
     apply::history()
+}
+
+#[tauri::command]
+pub fn classify_ledger_stats() -> Result<ledger::LedgerStats, String> {
+    ledger::stats()
+}
+
+/// 把所有有卡笔记的当前牌组记录为手动基线（覆盖旧台账）。
+#[tauri::command]
+pub async fn classify_ledger_snapshot_baseline() -> Result<ledger::LedgerStats, String> {
+    tauri::async_runtime::spawn_blocking(ledger::snapshot_baseline)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn classify_ledger_clear() -> Result<(), String> {
+    ledger::clear()
+}
+
+#[tauri::command]
+pub fn classify_config_get() -> Result<ClassifyConfig, String> {
+    rules::load_config()
+}
+
+#[tauri::command]
+pub fn classify_config_set(config: ClassifyConfig) -> Result<ClassifyConfig, String> {
+    rules::save_config(config)
 }

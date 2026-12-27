@@ -1,6 +1,6 @@
 //! 分类调整：规则方案校验、持久化与内置模板。
 
-use super::{MatchRule, Rule, RuleDefaults, RuleSet};
+use super::{ClassifyConfig, MatchRule, Rule, RuleDefaults, RuleSet};
 use crate::anki;
 use regex::Regex;
 use std::fs;
@@ -16,6 +16,38 @@ pub(crate) fn classify_dir() -> PathBuf {
 fn rule_sets_path() -> PathBuf {
     classify_dir().join("rule_sets.json")
 }
+
+fn config_path() -> PathBuf {
+    classify_dir().join("config.json")
+}
+
+/// 读取分类调整配置（不存在或损坏时回退默认：不重新分类历史笔记）。
+pub(crate) fn load_config() -> Result<ClassifyConfig, String> {
+    let p = config_path();
+    if !p.exists() {
+        return Ok(ClassifyConfig::default());
+    }
+    let raw = match fs::read_to_string(&p) {
+        Ok(s) => s,
+        Err(_) => return Ok(ClassifyConfig::default()),
+    };
+    if raw.trim().is_empty() {
+        return Ok(ClassifyConfig::default());
+    }
+    Ok(serde_json::from_str(&raw).unwrap_or_default())
+}
+
+pub(crate) fn save_config(cfg: ClassifyConfig) -> Result<ClassifyConfig, String> {
+    let dir = classify_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("创建配置目录失败：{e}"))?;
+    let data = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
+    let tmp = dir.join("config.json.tmp");
+    fs::write(&tmp, data).map_err(|e| format!("写入配置失败：{e}"))?;
+    fs::rename(&tmp, config_path()).map_err(|e| format!("保存配置失败：{e}"))?;
+    Ok(cfg)
+}
+
+pub(crate) const BUILTIN_V2_ID: &str = "builtin-v2";
 
 fn compile_checked(pattern: &str, label: &str, rule_name: &str) -> Result<(), String> {
     if pattern.trim().is_empty() {
@@ -124,7 +156,124 @@ fn sample_match(cat: Option<&str>, q: Option<&str>) -> MatchRule {
     }
 }
 
-/// 首次启动时写入两套方案：空白方案 + 按领域前缀/关键词归类的示例方案。
+/// 内置「精准归类 v2（抽样校准）」：经 248,927 条历史笔记抽样判读校准，
+/// 与示例方案相比：题干行锚定（\A[^\n]*?）、边界约束（Agent/智能体/技能包/扣子/网文等）、
+/// 排除项细分、默认保护专题牌组；目标牌组均为用户库内既有牌组，不存在时会被报告为缺失目标而不会新建。
+pub(crate) fn builtin_v2_rule_set() -> RuleSet {
+    let mut rs = new_rule_set(
+        "精准归类 v2（抽样校准）",
+        r"经随机抽样校准的归类方案：保护已归属专题牌组；按「视频→生图→写作→Skills→Harness→提示词→智能体」顺序匹配；匹配锚定题干行（\A[^\n]*?）以避开答案正文与「分类/生成/来源」元信息尾部；去掉裸词并加排除项。",
+    );
+    rs.id = BUILTIN_V2_ID.into();
+    rs.created_at = "2026-12-27 22:00:00".into();
+    rs.updated_at = "2026-12-27 22:20:00".into();
+    rs.defaults = RuleDefaults {
+        protected_deck_prefixes: vec![
+            "AI智能体".into(),
+            "管团队::AI工具".into(),
+            "管团队::AI Native".into(),
+            "管个人::一人公司::AI视频".into(),
+            "管个人::一人公司::AI生图".into(),
+            "管个人::一人公司::AI写作".into(),
+            "管个人::一人公司::AI建模".into(),
+            "关注项目".into(),
+            "业务专家".into(),
+            "解决方案".into(),
+            "管个人::NAS".into(),
+        ],
+        keep_unmatched: false,
+    };
+    rs.rules = vec![
+        mk_rule(
+            "v2-keep-basic",
+            "保留：AI 基础名词",
+            KEEP_TARGET,
+            MatchRule {
+                category_regex: r"^(AI 基础名词|大模型通识|常用大模型|大模型模态|大模型能力)".into(),
+                ..Default::default()
+            },
+            "基础概念留在原牌组",
+        ),
+        mk_rule(
+            "v2-video",
+            "AI 视频 / 短剧 / 漫剧 / 数字人口播",
+            "管个人::一人公司::AI视频",
+            MatchRule {
+                question_regex: r"\A[^\n]*?(?:AI\s*视频|视频生成|图生视频|文生视频|首尾帧|AI\s*短剧|短剧|漫剧|分镜|剪映|Seedance|可灵|Runway|Sora|Veo|数字人(?:视频|口播|直播|形象))".into(),
+                exclude_regex: r"短剧辅助|刷短剧|短剧广告|AI 数字人支撑|Architecture\s*Runway".into(),
+                ..Default::default()
+            },
+            "去掉裸 AI数字人/即梦/TTS/配音/字幕；排除短剧辅助App、刷短剧等非专题语境",
+        ),
+        mk_rule(
+            "v2-image",
+            "AI 生图 / 配图 / 海报",
+            "管个人::一人公司::AI生图",
+            MatchRule {
+                question_regex: r"\A[^\n]*?(?:AI\s*生图|文生图|图生图|Midjourney|Stable\s*Diffusion|SDXL|Nano\s*Banana|Seedream|GPT\s*Image|DALL-?E|ComfyUI|生图提示词|出图提示词|海报提示词|海报配图|生图流水线)".into(),
+                exclude_regex: r"Midjourney\s*(?:这|的)?(?:个)?公司|公司甚至只有".into(),
+                ..Default::default()
+            },
+            "排除把 Midjourney 当公司规模案例的题",
+        ),
+        mk_rule(
+            "v2-writing",
+            "AI 写作 / 公文 / 文案",
+            "管个人::一人公司::AI写作",
+            MatchRule {
+                question_regex: r"\A[^\n]*?(?:AI\s*写作|写作实操|公文写作|公文(?:起草|生成|模板|格式)|去\s*AI\s*味|(?:[^互联内]|^)网文|小说写作|爆款文案|公众号(?:写作|文案|爆文)|文案(?:写作|生成|改写)|讲话稿(?:怎么写|写作|结构|模板)|述职报告(?:怎么|写作|结构|模板))".into(),
+                exclude_regex: r"AI写作课|小说写作课".into(),
+                ..Default::default()
+            },
+            "去掉裸 述职报告/讲话稿/小说/润色/扩写，修「内网文档/互联网文化」被 网文 误命中",
+        ),
+        mk_rule(
+            "v2-skill",
+            "Skills / 技能包",
+            "AI智能体::02-Skills",
+            MatchRule {
+                question_regex: r"\A[^\n]*?(?:SOUL\.md|SKILL\.md|(?:Claude|Agent|Codex|Cursor|TRAE|OpenCode)\s*Skills?|技能包(?:[^含括]|$)|技能(?:装配|设计|开发|体系|复用|编排|编写|沉淀|目录)|渐进式披露|Superpowers)".into(),
+                ..Default::default()
+            },
+            "技能包 不再命中「技能包含」；新增 按需加载",
+        ),
+        mk_rule(
+            "v2-harness",
+            "Harness / 上下文工程",
+            "AI智能体::03-Harness",
+            MatchRule {
+                question_regex: r"\A[^\n]*?(?:(?i:harness)|上下文工程|Context\s*Engineering|上下文压缩|上下文管理|上下文溢出|提示词缓存|Prompt\s*Cach|记忆文件|context\s*rot|CLAUDE\.md|AGENTS\.md)".into(),
+                exclude_regex: r"工具还是工作台|该选谁|Agent\s*选型".into(),
+                ..Default::default()
+            },
+            "harness 用局部不区分大小写；去掉裸 上下文窗口（模型规格题不再误入）；补 CLAUDE.md/AGENTS.md",
+        ),
+        mk_rule(
+            "v2-prompt",
+            "提示词工程",
+            "AI智能体::01-提示词",
+            MatchRule {
+                question_regex: r"\A[^\n]*?(?:提示词工程(?:[^师]|$)|Prompt\s*Engineering|系统提示词|System\s*Prompt|提示词模板|提示词框架|结构化提示词|提示词(?:设计|写法|编写|优化|技巧|公式)|Few-?shot|少样本提示|思维链(?:提示|模板|示例)|(?:角色设定|角色扮演|人设).{0,10}(?:提示词|Prompt)|(?:提示词|Prompt).{0,10}(?:角色设定|角色扮演|人设))".into(),
+                ..Default::default()
+            },
+            "提示词工程 不再命中「提示词工程师」；角色设定仅在题干出现才算",
+        ),
+        mk_rule(
+            "v2-agent",
+            "智能体 / MCP / 多智能体 / Agent 工作流",
+            "AI智能体::04-智能体",
+            MatchRule {
+                question_regex: r"\A[^\n]*?(?:智能体(?:[^系]|$)|(?:^|[^A-Za-z])Agent(?:[^A-Za-z]|$)|MCP|模型上下文协议|多\s*Agent|Subagent|子代理|子智能体|数字员工|工具调用|Tool\s*(?:Calling|Use)|Function\s*Calling|ReAct|ReACT|Dify|Coze|(?:^|[^缝])扣子|n8n|LangChain|LangGraph|AutoGen|CrewAI|MetaGPT|OpenHands|A2A|(?:AI|Agent|LLM|大模型|RAG)[^\n]{0,6}工作流|工作流[^\n]{0,6}(?:Agent|智能体|LLM|大模型|Dify|Coze|n8n|编排))".into(),
+                exclude_regex: r"(?i:User-?Agent|UserAgent|getAllAgent|JavaAgent|Agentic\s*Mode|AgentUsers)".into(),
+                ..Default::default()
+            },
+            "去掉裸 工作流 与 Agent 子串；工作流需带 AI 语境",
+        ),
+    ];
+    rs
+}
+
+/// 首次启动时写入三套方案：空白方案、精准归类 v2（抽样校准）、示例方案。
 fn builtin_rule_sets() -> Vec<RuleSet> {
     let mut blank = new_rule_set("空白方案", "从零编写规则：添加规则后填写匹配条件与目标牌组。");
     blank.id = "builtin-blank".into();
@@ -204,7 +353,7 @@ fn builtin_rule_sets() -> Vec<RuleSet> {
             "",
         ),
     ];
-    vec![blank, demo]
+    vec![blank, builtin_v2_rule_set(), demo]
 }
 
 pub(crate) fn load_rule_sets() -> Result<Vec<RuleSet>, String> {
@@ -220,10 +369,20 @@ pub(crate) fn load_rule_sets() -> Result<Vec<RuleSet>, String> {
     }
     let mut list: Vec<RuleSet> =
         serde_json::from_str(&raw).map_err(|e| format!("解析方案文件失败：{e}"))?;
+    let mut changed = false;
     for rs in list.iter_mut() {
         if rs.schema_version == 0 {
             rs.schema_version = SCHEMA_VERSION;
+            changed = true;
         }
+    }
+    // 老版本配置里没有内置 v2 方案时自动补入（保留用户已有方案不动）
+    if !list.iter().any(|x| x.id == BUILTIN_V2_ID) {
+        list.push(builtin_v2_rule_set());
+        changed = true;
+    }
+    if changed {
+        save_rule_sets(&list)?;
     }
     Ok(list)
 }
@@ -397,4 +556,139 @@ mod tests {
         rs.rules[0].target_deck = KEEP_TARGET.into();
         assert!(validate_rule_set(&rs).is_ok());
     }
+
+    #[test]
+    fn builtin_v2_is_valid_and_compiles_every_pattern() {
+        let v2 = builtin_v2_rule_set();
+        assert_eq!(v2.id, BUILTIN_V2_ID);
+        assert_eq!(v2.rules.len(), 8);
+        assert!(validate_rule_set(&v2).is_ok(), "{:?}", validate_rule_set(&v2));
+        for r in &v2.rules {
+            let m = &r.match_rule;
+            for pat in [&m.deck_regex, &m.category_regex, &m.question_regex, &m.text_regex, &m.exclude_regex, &m.note_type_regex] {
+                if !pat.is_empty() {
+                    assert!(Regex::new(pat).is_ok(), "{} 正则无法编译：{}", r.id, pat);
+                }
+            }
+        }
+        assert_eq!(v2.defaults.protected_deck_prefixes.len(), 11);
+        // 与校准 JSON 的 defaults 保持一致（仅元信息，不影响引擎行为）
+        assert!(!v2.defaults.keep_unmatched);
+        // 内置默认值修正：RuleDefaults::default() 应保持 keep_unmatched = true
+        assert!(RuleDefaults::default().keep_unmatched);
+    }
+
+    /// 内置 v2 必须与 docs 里的校准方案 JSON 完全一致（除 id 固定为 builtin-v2 外），
+    /// 防止两边漂移：改规则时先改 JSON 再用脚本重新生成内置函数。
+    #[test]
+    fn builtin_v2_matches_calibrated_json_export() {
+        let raw = include_str!("../../../docs/04-开发/分类方案-精准归类v2-2026-12-27.json");
+        let j: RuleSet = serde_json::from_str(raw).expect("校准 JSON 反序列化失败");
+        let b = builtin_v2_rule_set();
+        assert_eq!(b.id, BUILTIN_V2_ID);
+        assert_eq!(b.schema_version, j.schema_version);
+        assert_eq!(b.name, j.name);
+        assert_eq!(b.description, j.description);
+        assert_eq!(b.created_at, j.created_at);
+        assert_eq!(b.updated_at, j.updated_at);
+        assert_eq!(b.defaults.protected_deck_prefixes, j.defaults.protected_deck_prefixes);
+        assert_eq!(b.defaults.keep_unmatched, j.defaults.keep_unmatched);
+        assert_eq!(b.rules.len(), j.rules.len());
+        for (x, y) in b.rules.iter().zip(j.rules.iter()) {
+            assert_eq!((&x.id, &x.name, x.enabled, &x.target_deck, &x.note), (&y.id, &y.name, y.enabled, &y.target_deck, &y.note));
+            let (a, c) = (&x.match_rule, &y.match_rule);
+            assert_eq!(
+                (&a.deck_regex, &a.category_regex, &a.question_regex, &a.text_regex, &a.exclude_regex, &a.note_type_regex, &a.tags_any, &a.tags_all),
+                (&c.deck_regex, &c.category_regex, &c.question_regex, &c.text_regex, &c.exclude_regex, &c.note_type_regex, &c.tags_any, &c.tags_all),
+                "规则 {} 与校准 JSON 不一致",
+                x.id
+            );
+        }
+    }
+
+    #[test]
+    fn old_config_without_v2_gets_builtin_v2_appended() {
+        // 已有配置（只有 blank + example）→ 自动补入 builtin-v2，保留原方案不动
+        let dir = std::env::temp_dir().join(format!(
+            "ankihub-rules-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(dir.join("classify")).unwrap();
+        let mut old = vec![
+            new_rule_set("空白方案", ""),
+            new_rule_set("示例：按分类前缀与专题关键词归类", ""),
+        ];
+        old[0].id = "builtin-blank".into();
+        old[1].id = "builtin-example".into();
+        old[1].rules.push(mk_rule("mine", "用户自己的规则", "某牌组", sample_match(None, Some("x")), ""));
+        let raw = serde_json::to_string_pretty(&old).unwrap();
+        std::fs::write(dir.join("classify").join("rule_sets.json"), raw).unwrap();
+
+        let prev = std::env::var("ANKIHUB_SETTINGS_DIR").ok();
+        std::env::set_var("ANKIHUB_SETTINGS_DIR", &dir);
+        let loaded = load_rule_sets().unwrap();
+        // 还原环境变量
+        match prev {
+            Some(v) => std::env::set_var("ANKIHUB_SETTINGS_DIR", v),
+            None => std::env::remove_var("ANKIHUB_SETTINGS_DIR"),
+        }
+        assert_eq!(loaded.len(), 3);
+        assert!(loaded.iter().any(|x| x.id == BUILTIN_V2_ID));
+        // 用户方案内容原样保留
+        let mine = loaded.iter().find(|x| x.id == "builtin-example").unwrap();
+        assert!(mine.rules.iter().any(|r| r.id == "mine"));
+        // 落盘后再读不会重复追加
+        let disk: Vec<RuleSet> =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("classify").join("rule_sets.json")).unwrap()).unwrap();
+        assert_eq!(disk.iter().filter(|x| x.id == BUILTIN_V2_ID).count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn builtin_list_contains_v2_and_templates() {
+        let list = builtin_rule_sets();
+        assert_eq!(list.len(), 3);
+        assert_eq!(list[0].id, "builtin-blank");
+        assert_eq!(list[1].id, BUILTIN_V2_ID);
+        assert_eq!(list[2].id, "builtin-example");
+    }
+
+    #[test]
+    fn v2_rules_hit_expected_and_reject_false_positives() {
+        let v2 = builtin_v2_rule_set();
+        let re = |id: &str, field: &str| -> Regex {
+            let r = v2.rules.iter().find(|x| x.id == id).unwrap();
+            let pat = match field {
+                "q" => &r.match_rule.question_regex,
+                "ex" => &r.match_rule.exclude_regex,
+                "c" => &r.match_rule.category_regex,
+                _ => unreachable!(),
+            };
+            Regex::new(pat).unwrap()
+        };
+        // 命中
+        assert!(re("v2-agent", "q").is_match("LangChain 的 Agent 如何工作？"));
+        assert!(re("v2-agent", "q").is_match("什么是智能体？"));
+        assert!(re("v2-skill", "q").is_match("Claude Skills 怎么用？"));
+        assert!(re("v2-harness", "q").is_match("Harness 是什么？"));
+        assert!(re("v2-harness", "q").is_match("什么是 HARNESS 工程？"));
+        // 误命中防护
+        assert!(!re("v2-agent", "q").is_match("getAllAgent 方法怎么实现？"));
+        // User-Agent 由边界命中但会被 exclude 拦下（引擎里 exclude 命中即跳过本规则）
+        let ua = "HTTP 请求头 User-Agent 怎么设置？";
+        assert!(re("v2-agent", "q").is_match(ua) && re("v2-agent", "ex").is_match(ua));
+        assert!(!re("v2-agent", "q").is_match("智能体系怎么梳理？"));
+        assert!(!re("v2-skill", "q").is_match("技能包含哪些？"));
+        assert!(!re("v2-writing", "q").is_match("互联网上的内容怎么写？"));
+        assert!(re("v2-agent", "ex").is_match("User-Agent 是什么？"));
+        assert!(re("v2-video", "ex").is_match("Architecture Runway 怎么用？"));
+        // 题干行锚定：关键词只出现在第二行（答案区）不命中
+        assert!(!re("v2-agent", "q").is_match("这个方案怎么写？\n答案里提到 Agent"));
+        // 保留规则
+        assert!(re("v2-keep-basic", "c").is_match("大模型通识"));
+            }
 }
