@@ -16,8 +16,7 @@ use std::time::{Duration, Instant};
 const HELPER_SOURCE: &str = include_str!("../scripts/anki_sync_client_ctl.py");
 const HELPER_ENV: &str = "ANKIHUB_HELPER_SCRIPT";
 const ANKI_PY_ENV: &str = "ANKIHUB_ANKI_PYTHON";
-const ANKI_CONNECT_ADDR: &str = "127.0.0.1:8765";
-const ANKI_CONNECT_WAIT: Duration = Duration::from_secs(45);
+const ANKI_CONNECT_WAIT: Duration = Duration::from_secs(60);
 
 #[derive(Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
@@ -634,10 +633,11 @@ async fn do_switch_sync(detail: &Value, reopened: bool, ac_ready: bool) -> Value
         });
     }
     if !ac_ready {
+        let addr = crate::anki::ankiconnect_connect_addr();
         let msg = if reopened {
-            format!("Anki 已打开，但 45 秒内 AnkiConnect（{ANKI_CONNECT_ADDR}）未就绪，请稍后点「同步到当前服务」")
+            format!("Anki 已打开，但 {} 秒内 AnkiConnect（{addr}）未就绪，请稍后点「同步到当前服务」", ANKI_CONNECT_WAIT.as_secs())
         } else {
-            format!("当前平台未能自动打开 Anki，或 AnkiConnect（{ANKI_CONNECT_ADDR}）未就绪。请手动打开 Anki 后点「同步到当前服务」")
+            format!("当前平台未能自动打开 Anki，或 AnkiConnect（{addr}）未就绪。请手动打开 Anki 后点「同步到当前服务」")
         };
         return json!({
             "ok": false, "skipped": true, "code": "ankiconnect_not_ready",
@@ -840,7 +840,8 @@ pub(crate) async fn sync_now_current() -> Result<Value, String> {
 
     if !port_ready {
         let msg = format!(
-            "AnkiConnect（{ANKI_CONNECT_ADDR}）未就绪{}，请先打开 Anki 并确认已安装/启用 AnkiConnect 后重试",
+            "AnkiConnect（{}）未就绪{}，请先打开 Anki 并确认已安装/启用 AnkiConnect 后重试",
+            crate::anki::ankiconnect_connect_addr(),
             if anki_running { "" } else { "（已尝试自动打开 Anki）" }
         );
         crate::anki::write_log("同步到当前服务", &label, 1, "失败：AnkiConnect 未就绪");

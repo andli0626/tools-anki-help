@@ -8,22 +8,70 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
-const ENDPOINT: &str = "http://127.0.0.1:8765";
+/// 读取 AnkiConnect 插件配置中的监听地址/端口。
+/// 用户或其它工具可能把 AnkiConnect 端口从默认 8765 改成别的值（如 18768），
+/// 硬编码 8765 会导致 Windows / macOS 上所有依赖 AnkiConnect 的功能都连不上。
+fn parse_ankiconnect_addr(config_text: &str) -> Option<(String, u16)> {
+    let v: Value = serde_json::from_str(config_text).ok()?;
+    let host = v
+        .get("webBindAddress")
+        .and_then(|x| x.as_str())
+        .unwrap_or("127.0.0.1")
+        .trim()
+        .to_string();
+    let port = v
+        .get("webBindPort")
+        .and_then(|x| {
+            x.as_u64()
+                .map(|p| p as u16)
+                .or_else(|| x.as_str().and_then(|s| s.trim().parse::<u16>().ok()))
+        })
+        .unwrap_or(8765);
+    Some((host, port))
+}
+
+/// 当前生效的 AnkiConnect 连接地址（host, port），依次读取 Anki2/addons21/2055492159/config.json，失败回退 127.0.0.1:8765。
+pub(crate) fn ankiconnect_addr() -> (String, u16) {
+    let parsed = dirs::data_dir()
+        .map(|d| d.join("Anki2").join("addons21").join("2055492159").join("config.json"))
+        .and_then(|p| fs::read_to_string(p).ok())
+        .and_then(|text| parse_ankiconnect_addr(&text));
+    let (mut host, port) = parsed.unwrap_or_else(|| ("127.0.0.1".into(), 8765));
+    if host.is_empty() || host == "0.0.0.0" || host == "::" || host.eq_ignore_ascii_case("localhost") {
+        host = "127.0.0.1".into();
+    }
+    (host, port)
+}
+
+/// 用于 TCP 探测的 `host:port` 形式。
+pub(crate) fn ankiconnect_connect_addr() -> String {
+    let (host, port) = ankiconnect_addr();
+    if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
+}
+
+/// AnkiConnect HTTP 端点；环境变量 `ANKIHUB_ANKICONNECT_URL` 可覆盖（测试用）。
+pub(crate) fn ankiconnect_endpoint() -> String {
+    std::env::var("ANKIHUB_ANKICONNECT_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("http://{}", ankiconnect_connect_addr()))
+}
 
 pub(crate) async fn ac(action: &str, params: Value) -> Result<Value, String> {
     let client = reqwest::Client::new();
     let body = json!({ "action": action, "version": 6, "params": params });
-    let endpoint = std::env::var("ANKIHUB_ANKICONNECT_URL")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| ENDPOINT.to_string());
+    let endpoint = ankiconnect_endpoint();
     let resp = client
-        .post(endpoint)
+        .post(&endpoint)
         .json(&body)
         .timeout(Duration::from_secs(30))
         .send()
         .await
-        .map_err(|e| format!("无法连接 AnkiConnect（127.0.0.1:8765）：{e}"))?;
+        .map_err(|e| format!("无法连接 AnkiConnect（{endpoint}）：{e}"))?;
     let v: Value = resp
         .json()
         .await
@@ -352,13 +400,14 @@ pub(crate) fn save_settings(settings: &AppSettings) -> Result<(), String> {
 /// 长超时 600s，集合忙碌自动重试；不自动选择全量上传/下载方向。
 pub(crate) async fn sync_via_ankiconnect() -> Result<Value, String> {
     let client = reqwest::Client::new();
+    let endpoint = ankiconnect_endpoint();
     let start = std::time::Instant::now();
     let mut attempt = 0usize;
     loop {
         attempt += 1;
         let body = json!({ "action": "sync", "version": 6, "params": {} });
         let send = client
-            .post(ENDPOINT)
+            .post(&endpoint)
             .json(&body)
             .timeout(Duration::from_secs(600))
             .send()
@@ -829,7 +878,7 @@ pub(crate) fn copy_collection_files(src: &Path, dir: &Path) -> Result<(), String
 
 fn anki_running() -> bool {
     use std::net::TcpStream;
-    "127.0.0.1:8765"
+    ankiconnect_connect_addr()
         .parse()
         .ok()
         .and_then(|addr| TcpStream::connect_timeout(&addr, Duration::from_millis(400)).ok())
@@ -2111,5 +2160,27 @@ mod tests {
         assert!(left.contains("新操作"));
         assert!(left.contains("not-json"));
         let _ = fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod ankiconnect_config_tests {
+    use super::parse_ankiconnect_addr;
+
+    #[test]
+    fn reads_custom_ankiconnect_port_and_defaults() {
+        assert_eq!(
+            parse_ankiconnect_addr(r#"{"webBindAddress":"127.0.0.1","webBindPort":18768}"#),
+            Some(("127.0.0.1".to_string(), 18768))
+        );
+        assert_eq!(
+            parse_ankiconnect_addr(r#"{"webBindPort":"18769"}"#),
+            Some(("127.0.0.1".to_string(), 18769))
+        );
+        assert_eq!(
+            parse_ankiconnect_addr(r#"{"apiKey":null}"#),
+            Some(("127.0.0.1".to_string(), 8765))
+        );
+        assert_eq!(parse_ankiconnect_addr("not json"), None);
     }
 }

@@ -22,8 +22,6 @@ const TOGGLE_REL: &str = "bin/anki-sync-toggle.sh";
 const ONE_CLICK_REL: &str = "bin/anki-oneclick-sync.sh";
 const LOG_REL: &str = "logs/server.log";
 const DATA_REL: &str = "data";
-/// AnkiConnect 监听地址；开启后自动同步前先等它就绪。
-const ANKI_CONNECT_ADDR: &str = "127.0.0.1:8765";
 /// 等 AnkiConnect 就绪的上限（Anki 冷启动 + 插件加载实测数秒到十几秒）。
 pub(crate) const ANKI_CONNECT_WAIT: Duration = Duration::from_secs(45);
 const ANKI_CONNECT_POLL: Duration = Duration::from_millis(500);
@@ -483,7 +481,8 @@ fn wait_port(addr: &str, timeout: Duration) -> bool {
 }
 
 pub(crate) fn wait_ankiconnect_ready(timeout: Duration) -> bool {
-    wait_port(ANKI_CONNECT_ADDR, timeout)
+    // 按 AnkiConnect 插件配置的地址/端口探测（用户可改端口，不能写死 8765）
+    wait_port(&crate::anki::ankiconnect_connect_addr(), timeout)
 }
 
 /// 执行一次一键同步脚本，返回 `(是否成功, 退出码, 去掉终端颜色码后的输出尾部)`。
@@ -560,7 +559,7 @@ fn enable_with_auto_sync() -> Result<Value, String> {
         let msg = format!(
             "Anki 已打开，但 {} 秒内 AnkiConnect（{}）未就绪，请稍后点「立即同步」",
             ANKI_CONNECT_WAIT.as_secs(),
-            ANKI_CONNECT_ADDR
+            crate::anki::ankiconnect_connect_addr()
         );
         crate::anki::write_log("一键同步", "自建同步", 1, &format!("失败：{}", truncate(&msg, 120)));
         json!({

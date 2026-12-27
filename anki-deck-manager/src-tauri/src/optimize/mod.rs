@@ -102,25 +102,90 @@ fn unix_anki_pids() -> Vec<u32> {
     pids
 }
 
+/// 判断进程可执行路径是否属于 Anki。
+/// Windows 版 Anki 采用启动器结构：`anki.exe` 只是外壳，真正运行界面和持有集合的是
+/// `%LOCALAPPDATA%\AnkiProgramFiles\...\pythonw.exe`（命令行含 `aqt.run`）。
+/// 只结束 `anki.exe` 会留下 pythonw 孤儿进程，集合仍被占用，导致同步配置切换报
+/// “Anki already open, or media currently syncing.”。
+fn is_anki_process_path(path_lower: &str) -> bool {
+    path_lower.contains("\\ankiprogramfiles\\")
+        || path_lower.contains("\\programs\\anki\\")
+}
+
 #[cfg(target_os = "windows")]
 fn windows_anki_pids() -> Vec<u32> {
+    #[repr(C)]
+    struct ProcessEntry32W {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_process_id: u32,
+        th32_default_heap_id: usize,
+        th32_module_id: u32,
+        cnt_threads: u32,
+        th32_parent_process_id: u32,
+        pc_pri_class_base: i32,
+        dw_flags: u32,
+        sz_exe_file: [u16; 260],
+    }
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn CreateToolhelp32Snapshot(dwflags: u32, th32processid: u32) -> isize;
+        fn Process32FirstW(hsnapshot: isize, lppe: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(hsnapshot: isize, lppe: *mut ProcessEntry32W) -> i32;
+        fn OpenProcess(dwdesiredaccess: u32, binherithandle: i32, dwprocessid: u32) -> isize;
+        fn QueryFullProcessImageNameW(
+            hprocess: isize,
+            dwflags: u32,
+            lpexename: *mut u16,
+            lpdwsize: *mut u32,
+        ) -> i32;
+        fn CloseHandle(hobject: isize) -> i32;
+    }
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const INVALID_HANDLE_VALUE: isize = -1;
+
     let mut pids = Vec::new();
-    for image in ["anki.exe", "anki-console.exe"] {
-        let filter = format!("IMAGENAME eq {image}");
-        let mut cmd = std::process::Command::new("tasklist");
-        crate::winproc::hide_console(&mut cmd);
-        let Ok(out) = cmd.args(["/FI", &filter, "/NH", "/FO", "CSV"]).output() else {
-            continue;
-        };
-        let text = String::from_utf8_lossy(&out.stdout);
-        for line in text.lines() {
-            let cols: Vec<&str> = line.split("\",\"").collect();
-            if cols.len() >= 2 && cols[0].trim_matches('"').eq_ignore_ascii_case(image) {
-                if let Ok(pid) = cols[1].trim_matches('"').parse::<u32>() {
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE || snap == 0 {
+            return pids;
+        }
+        let mut entry: ProcessEntry32W = std::mem::zeroed();
+        entry.dw_size = std::mem::size_of::<ProcessEntry32W>() as u32;
+        if Process32FirstW(snap, &mut entry) != 0 {
+            loop {
+                let len = entry
+                    .sz_exe_file
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(entry.sz_exe_file.len());
+                let exe = String::from_utf16_lossy(&entry.sz_exe_file[..len]).to_ascii_lowercase();
+                let pid = entry.th32_process_id;
+                if exe == "anki.exe" || exe == "anki-console.exe" {
                     pids.push(pid);
+                } else if exe == "pythonw.exe" || exe == "python.exe" {
+                    // 用完整可执行路径识别 Anki 自带 Python，避免误杀其它 Python 进程
+                    let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+                    if handle != 0 {
+                        let mut buf = vec![0u16; 1024];
+                        let mut size = buf.len() as u32;
+                        if QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut size) != 0 {
+                            let path = String::from_utf16_lossy(&buf[..size as usize])
+                                .to_ascii_lowercase();
+                            if is_anki_process_path(&path) {
+                                pids.push(pid);
+                            }
+                        }
+                        CloseHandle(handle);
+                    }
+                }
+                if Process32NextW(snap, &mut entry) == 0 {
+                    break;
                 }
             }
         }
+        CloseHandle(snap);
     }
     pids
 }
@@ -142,7 +207,7 @@ pub fn anki_pids() -> Vec<u32> {
 
 fn port_open() -> bool {
     use std::net::TcpStream;
-    "127.0.0.1:8765"
+    crate::anki::ankiconnect_connect_addr()
         .parse()
         .ok()
         .and_then(|addr| TcpStream::connect_timeout(&addr, Duration::from_millis(400)).ok())
@@ -197,20 +262,22 @@ pub(crate) fn close_anki() -> Result<bool, String> {
 #[cfg(target_os = "windows")]
 pub(crate) fn close_anki() -> Result<bool, String> {
     use std::process::Stdio;
-    if anki_pids().is_empty() && !port_open() {
+    let initial = anki_pids();
+    if initial.is_empty() && !port_open() {
         return Ok(false);
     }
-    // 先请求正常退出：taskkill 不带 /F 会给 GUI 窗口发关闭消息，让 Anki 自己落盘
-    for image in ["anki.exe", "anki-console.exe"] {
+    // 先按 PID 请求正常退出（含 Anki 实际的 pythonw 主进程；taskkill 不带 /F 会给 GUI 窗口发关闭消息，让 Anki 自己落盘）
+    for pid in &initial {
         let mut cmd = std::process::Command::new("taskkill");
         crate::winproc::hide_console(&mut cmd);
         let _ = cmd
-            .args(["/IM", image])
+            .args(["/PID", &pid.to_string()])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
     }
-    for _ in 0..30 {
+    // Anki 退出时要落盘大集合，实测 300MB+ 集合可能耗时 10 秒以上，给足 20 秒再强杀
+    for _ in 0..40 {
         if anki_pids().is_empty() && !port_open() {
             return Ok(true);
         }
@@ -1197,3 +1264,21 @@ pub fn open_collection_dir() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod win_path_tests {
+    use super::is_anki_process_path;
+
+    #[test]
+    fn detects_anki_python_and_launcher_paths() {
+        assert!(is_anki_process_path(
+            r"c:\users\administrator\appdata\local\ankiprogramfiles\python\cpython-3.13.5-windows-x86_64-none\pythonw.exe"
+        ));
+        assert!(is_anki_process_path(
+            r"c:\users\administrator\appdata\local\programs\anki\anki.exe"
+        ));
+        assert!(!is_anki_process_path(
+            r"c:\users\administrator\appdata\local\programs\python\python313\pythonw.exe"
+        ));
+        assert!(!is_anki_process_path(r"c:\windows\system32\python.exe"));
+    }
+}
