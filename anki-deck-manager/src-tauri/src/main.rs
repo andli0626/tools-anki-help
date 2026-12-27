@@ -4,6 +4,7 @@ mod anki;
 mod classify;
 mod collection;
 mod optimize;
+mod styles;
 mod sync_server;
 mod sync_targets;
 
@@ -61,6 +62,21 @@ fn main() {
             optimize::optimize_export_media_csv,
             optimize::optimize_dedupe_media,
             optimize::open_collection_dir,
+            styles::commands::style_catalog,
+            styles::commands::style_set_default_asset,
+            styles::commands::style_read_css,
+            styles::commands::style_get_tweak,
+            styles::commands::style_set_tweak,
+            styles::commands::style_reset_tweak,
+            styles::commands::style_inventory,
+            styles::commands::style_simulate,
+            styles::commands::style_real_card_sample,
+            styles::commands::style_apply,
+            styles::commands::style_backups,
+            styles::commands::style_rollback_preview,
+            styles::commands::style_rollback,
+            styles::commands::style_set_keep_count,
+            styles::commands::style_tweak_fingerprint,
             sync_server::sync_server_status,
             sync_server::sync_server_enable,
             sync_server::sync_server_disable,

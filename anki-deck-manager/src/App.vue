@@ -12,6 +12,7 @@ import { message, dialog } from './ui'
 import OptimizePage from './OptimizePage.vue'
 import SyncServerPage from './SyncServerPage.vue'
 import ClassifyPage from './ClassifyPage.vue'
+import StylesPage from './StylesPage.vue'
 import { useAutoSyncAfterManage } from './syncSettings.js'
 
 const appWin = getCurrentWindow()
@@ -173,6 +174,7 @@ const NAV = [
   { k: 'delete', n: '牌组删除', i: '⌫' },
   { k: 'rename', n: '牌组命名', i: '✎' },
   { k: 'optimize', n: '体检压缩', i: '✚' },
+  { k: 'styles', n: '笔记样式', i: '◈' },
   { k: 'logs', n: '备份与日志', i: '⤓' },
   { k: 'selfsync', n: '同步服务', i: '⟳' },
   { k: 'settings', n: '设置', i: '⚙' },
@@ -1971,6 +1973,11 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
       <!-- 体检压缩 -->
       <template v-else-if="view === 'optimize'">
         <OptimizePage @changed="refreshDecks" />
+      </template>
+
+      <!-- 笔记样式 -->
+      <template v-else-if="view === 'styles'">
+        <StylesPage @changed="refreshDecks" />
       </template>
 
       <!-- 自建同步 -->
