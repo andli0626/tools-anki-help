@@ -200,7 +200,7 @@ fn find_anki_python() -> Result<PathBuf, String> {
         }
     }
     Err(format!(
-        "找不到 Anki 自带 Python（请确认已安装桌面版 Anki；macOS 默认路径为 ~/Library/Application Support/AnkiProgramFiles/.venv/bin/python，也可用环境变量 {ANKI_PY_ENV} 指定）"
+        "找不到 Anki 自带 Python（请确认已安装桌面版 Anki；macOS 默认路径为 ~/Library/Application Support/AnkiProgramFiles/.venv/bin/python，Windows 默认路径为 %LOCALAPPDATA%\\AnkiProgramFiles\\.venv\\Scripts\\python.exe，也可用环境变量 {ANKI_PY_ENV} 指定）"
     ))
 }
 
@@ -266,6 +266,10 @@ pub(crate) fn run_helper(args: &[String], password: Option<&str>) -> Result<Valu
     full.extend_from_slice(&args[1..]);
     let mut cmd = Command::new(&python);
     cmd.args(&full)
+        // Windows 下 Python 管道默认按系统代码页（如 GBK）编码输出，Rust 侧按 UTF-8 解析会乱码；
+        // 统一要求辅助脚本用 UTF-8 输出（脚本内部也会 reconfigure stdout/stderr）。
+        .env("PYTHONIOENCODING", "utf-8")
+        .env("PYTHONUTF8", "1")
         .stdin(if password.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -593,7 +597,7 @@ pub(crate) async fn build_overview() -> Result<Value, String> {
 
 // ---------------------------------------------------------------- 写操作
 
-/// 关闭 Anki 以便安全改写 prefs21.db；返回原本是否在运行。非 macOS 若 Anki 在跑则报错提示手动退出。
+/// 关闭 Anki 以便安全改写 prefs21.db；返回原本是否在运行。macOS / Windows 会自动退出 Anki，其他平台若在跑则报错提示手动退出。
 fn close_anki_for_switch() -> Result<bool, String> {
     let was_running = crate::optimize::is_anki_running();
     if was_running {
@@ -606,7 +610,7 @@ fn close_anki_for_switch() -> Result<bool, String> {
 }
 
 fn reopen_and_wait_anki(was_running: bool) -> (bool, bool) {
-    // 三类目标切换后统一打开 Anki，方便立即管理与同步；非 macOS 若原本在运行也尝试重开
+    // 三类目标切换后统一打开 Anki，方便立即管理与同步；macOS / Windows 若原本在运行会重新打开
     let launched = crate::optimize::reopen_anki() || was_running;
     let ready = if launched {
         crate::sync_server::wait_ankiconnect_ready(crate::sync_server::ANKI_CONNECT_WAIT)

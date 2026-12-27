@@ -195,7 +195,44 @@ pub(crate) fn close_anki() -> Result<bool, String> {
     Err("Anki 没有在预期时间内退出，请手动退出后重试".into())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+pub(crate) fn close_anki() -> Result<bool, String> {
+    use std::process::Stdio;
+    if anki_pids().is_empty() && !port_open() {
+        return Ok(false);
+    }
+    // 先请求正常退出：taskkill 不带 /F 会给 GUI 窗口发关闭消息，让 Anki 自己落盘
+    for image in ["anki.exe", "anki-console.exe"] {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/IM", image])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    for _ in 0..30 {
+        if anki_pids().is_empty() && !port_open() {
+            return Ok(true);
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    // 仍未退出则强制结束（与 macOS 分支的 SIGTERM → SIGKILL 兜底一致）
+    for pid in anki_pids() {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/F"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    for _ in 0..10 {
+        if anki_pids().is_empty() && !port_open() {
+            return Ok(true);
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    Err("Anki 没有在预期时间内退出，请手动退出后重试".into())
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub(crate) fn close_anki() -> Result<bool, String> {
     if anki_pids().is_empty() {
         return Ok(false);
@@ -212,7 +249,26 @@ pub(crate) fn reopen_anki() -> bool {
         .unwrap_or(false)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
+pub(crate) fn reopen_anki() -> bool {
+    // Windows 默认安装位置：%LOCALAPPDATA%\Programs\Anki\anki.exe
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(la) = std::env::var("LOCALAPPDATA") {
+        candidates.push(PathBuf::from(&la).join("Programs").join("Anki").join("anki.exe"));
+        candidates.push(PathBuf::from(&la).join("AnkiProgramFiles").join("anki.exe"));
+    }
+    if let Ok(pf) = std::env::var("PROGRAMFILES") {
+        candidates.push(PathBuf::from(&pf).join("Anki").join("anki.exe"));
+    }
+    for exe in candidates {
+        if exe.is_file() {
+            return std::process::Command::new(&exe).spawn().is_ok();
+        }
+    }
+    false
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub(crate) fn reopen_anki() -> bool {
     false
 }

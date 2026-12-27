@@ -42,14 +42,28 @@ def anki2_dir() -> Path:
     if env:
         return Path(env).expanduser()
     home = Path.home()
-    for cand in (
-        home / "Library" / "Application Support" / "Anki2",
-        home / ".local" / "share" / "Anki2",
-        home / "AppData" / "Roaming" / "Anki2",
-    ):
+    if sys.platform == "darwin":
+        primary = home / "Library" / "Application Support" / "Anki2"
+        others = [home / ".local" / "share" / "Anki2"]
+    elif sys.platform.startswith("win"):
+        appdata = (os.environ.get("APPDATA") or "").strip()
+        primary = (Path(appdata) if appdata else home / "AppData" / "Roaming") / "Anki2"
+        others = []
+    else:
+        xdg = (os.environ.get("XDG_DATA_HOME") or "").strip()
+        primary = (Path(xdg).expanduser() if xdg else home / ".local" / "share") / "Anki2"
+        others = []
+    candidates = [primary, *others]
+    # 必须优先选真正含 prefs21.db 的目录：Windows 上若用户目录误建了
+    # `~/Library/Application Support/Anki2`（例如被旧版本的 macOS 路径写出来），
+    # 不能因为该目录存在就误选它而报 prefs_missing。
+    for cand in candidates:
+        if (cand / "prefs21.db").is_file():
+            return cand
+    for cand in candidates:
         if cand.is_dir():
             return cand
-    return home / "Library" / "Application Support" / "Anki2"
+    return primary
 
 
 def prefs_path() -> Path:
@@ -60,7 +74,15 @@ def default_state_file() -> Path:
     env = (os.environ.get("ANKIHUB_SYNC_STATE_FILE") or "").strip()
     if env:
         return Path(env).expanduser()
-    cfg = Path.home() / "Library" / "Application Support" / "AnkiHub"
+    home = Path.home()
+    if sys.platform.startswith("win"):
+        appdata = (os.environ.get("APPDATA") or "").strip()
+        cfg = (Path(appdata) if appdata else home / "AppData" / "Roaming") / "AnkiHub"
+    elif sys.platform == "darwin":
+        cfg = home / "Library" / "Application Support" / "AnkiHub"
+    else:
+        xdg = (os.environ.get("XDG_CONFIG_HOME") or "").strip()
+        cfg = (Path(xdg).expanduser() if xdg else home / ".config") / "AnkiHub"
     return cfg / "sync_client_state.json"
 
 
@@ -537,7 +559,17 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
+def force_utf8_stdio() -> None:
+    """Windows 管道默认按系统代码页编码，统一改成 UTF-8，避免 Rust 侧按 UTF-8 读取出现乱码。"""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+
 def main() -> int:
+    force_utf8_stdio()
     args = build_parser().parse_args()
     try:
         if args.cmd == "status":
