@@ -3,6 +3,9 @@ import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { message } from './ui'
+import StylePreviewFrame from './components/StylePreviewFrame.vue'
+import TweakModal from './components/TweakModal.vue'
+import { STYLE_SAMPLES, STYLE_SAMPLE_MAP, buildPreviewDoc, stripStyles } from './styleSamples'
 
 const emit = defineEmits(['changed'])
 
@@ -23,8 +26,11 @@ const sample = ref(null)
 const sampleErr = ref('')
 const sampleLoading = ref(false)
 const previewTab = ref('real')
-const mockType = ref('qa')
-const mockBeforeCss = ref('')
+const mockType = ref('qa') // qa / mcq / judge / cloze / code / all
+const mockBase = ref('current') // current（库内当前样式）/ v1 / standard
+const previewWidth = ref(390) // 390 | 768
+const previewNight = ref(false)
+const baseCssCache = ref({ 'paper-sheet-compact-v1': '', 'paper-sheet-standard': '' })
 
 const applying = ref(false)
 const applyErr = ref('')
@@ -34,7 +40,7 @@ const showConfirm = ref(false)
 const riskChecked = ref(false)
 const syncAfter = ref(true)
 
-const tweak = ref({ open: false, assetId: '', params: {}, savedParams: {}, updatedAt: null, saving: false, dirty: false, err: '', rendered: null })
+const tweak = ref({ open: false, assetId: '', asset: null, view: null })
 const backupsData = ref({ keepCount: 5, minKeep: 1, maxKeep: 20, backups: [] })
 const keepEdit = ref(5)
 const savingKeep = ref(false)
@@ -118,12 +124,7 @@ async function init(silent = false) {
     deckList.value = flatten(tree || [])
     if (!activeAssetId.value) activeAssetId.value = effectiveDefault.value
     await loadInventory()
-    if (!mockBeforeCss.value) {
-      try {
-        const r = await invoke('style_read_css', { assetId: 'paper-sheet-compact-v1', params: {} })
-        mockBeforeCss.value = r.css
-      } catch (_) { /* ignore */ }
-    }
+    await loadAltBase()
     await refreshSim()
     await refreshSample()
   } catch (e) {
@@ -205,210 +206,107 @@ async function setDefault(id) {
   } catch (e) { message.error(String(e)) }
 }
 
-// ---------------------------------------------------------------- 微调
-
-const tweakGroups = [
-  {
-    label: '字号',
-    items: [
-      { k: 'qFontPx', label: '题干字号', min: 16, max: 26, step: 0.5, unit: 'px' },
-      { k: 'aFontPx', label: '答案字号', min: 14, max: 24, step: 0.5, unit: 'px' },
-      { k: 'codeFontPx', label: '代码字号', min: 11, max: 15, step: 0.5, unit: 'px' },
-      { k: 'metaFontPx', label: '辅助信息字号', min: 10, max: 14, step: 0.5, unit: 'px' },
-    ],
-  },
-  {
-    label: '行距',
-    items: [
-      { k: 'qLineHeight', label: '题干行距', min: 1.25, max: 1.8, step: 0.01 },
-      { k: 'aLineHeight', label: '答案行距', min: 1.4, max: 2.0, step: 0.01 },
-      { k: 'codeLineHeight', label: '代码行距', min: 1.4, max: 1.9, step: 0.01 },
-    ],
-  },
-  {
-    label: '卡片外观',
-    items: [
-      { k: 'cardRadius', label: '卡片圆角', min: 0, max: 20, step: 1, unit: 'px' },
-      { k: 'cardPadding', label: '卡片内边距', min: 12, max: 28, step: 1, unit: 'px' },
-      { k: 'qCardBg', label: '题卡底色（浅色模式）', type: 'color' },
-      { k: 'aCardBg', label: '答卡底色（浅色模式）', type: 'color' },
-      { k: 'pageBg', label: '页面底色（浅色模式）', type: 'color' },
-      { k: 'accent', label: '强调色（题卡左条 / 答案胶囊）', type: 'color' },
-    ],
-  },
-  {
-    label: '显示开关',
-    items: [
-      { k: 'showQBar', label: '题卡左侧强调条', type: 'bool', hint: '手机端题卡的 4px 金棕竖条' },
-      { k: 'showAnswerBadge', label: '「答案」胶囊', type: 'bool', hint: '关闭后恢复答卡顶部的分隔线' },
-      { k: 'metaItalic', label: '辅助信息斜体', type: 'bool', hint: '分类 / 生成时间 / 来源' },
-      { k: 'optionsPerLine', label: '选择题选项逐行', type: 'bool', hint: '关闭后题干空白折叠，A/B/C/D 会连排（不建议）' },
-    ],
-  },
-]
-
-const tweakPresets = {
-  compact: {
-    label: '小屏更紧凑',
-    values: { qFontPx: 18, aFontPx: 16, codeFontPx: 12, metaFontPx: 11, qLineHeight: 1.42, aLineHeight: 1.6, codeLineHeight: 1.5, cardRadius: 10, cardPadding: 13 },
-  },
-  large: {
-    label: '大屏更大字',
-    values: { qFontPx: 22, aFontPx: 19, codeFontPx: 14, metaFontPx: 13, qLineHeight: 1.55, aLineHeight: 1.75, codeLineHeight: 1.62, cardRadius: 14, cardPadding: 18 },
-  },
-}
+// ---------------------------------------------------------------- 微调（弹窗在 components/TweakModal.vue）
 
 async function openTweak(asset) {
   try {
     const view = await invoke('style_get_tweak', { assetId: asset.id })
-    tweak.value = {
-      open: true,
-      assetId: asset.id,
-      params: { ...view.defaults, ...(view.params || {}) },
-      savedParams: { ...(view.params || {}) },
-      defaults: view.defaults,
-      updatedAt: view.updatedAt,
-      saving: false,
-      dirty: false,
-      err: '',
-      rendered: view.rendered,
-    }
+    tweak.value = { open: true, assetId: asset.id, asset, view }
   } catch (e) { message.error(String(e)) }
 }
+function closeTweak() {
+  tweak.value = { ...tweak.value, open: false }
+}
 
-function applyPreset(key) {
-  const p = tweakPresets[key]
-  if (!p) return
-  for (const [k, v] of Object.entries(p.values)) {
-    if (k in tweak.value.params) tweak.value.params[k] = v
+async function onTweakSaved({ view, customized }) {
+  const id = tweak.value.assetId
+  catalog.value = {
+    ...catalog.value,
+    tweaks: {
+      ...catalog.value.tweaks,
+      [id]: { params: view.params || {}, updatedAt: view.updatedAt, customized },
+    },
   }
-  tweak.value.dirty = true
-}
-
-function resetTweakForm() {
-  tweak.value.params = { ...tweak.value.defaults }
-  tweak.value.dirty = true
-}
-
-async function saveTweak() {
-  const t = tweak.value
-  t.saving = true
-  t.err = ''
-  try {
-    const payload = {}
-    for (const [k, v] of Object.entries(t.params)) {
-      if (v !== t.defaults[k]) payload[k] = v
-    }
-    const view = await invoke('style_set_tweak', { assetId: t.assetId, params: payload })
-    const customized = Object.keys(view.params || {}).length > 0
-    catalog.value = {
-      ...catalog.value,
-      tweaks: {
-        ...catalog.value.tweaks,
-        [t.assetId]: { params: view.params || {}, updatedAt: view.updatedAt, customized },
-      },
-    }
-    t.open = false
-    message.success(customized ? '微调已保存（尚未写入 Anki，替换后生效）' : '参数均为默认值，微调已清空')
-    if (t.assetId === activeAssetId.value) {
-      await refreshSim()
-      await refreshSample()
-    }
-  } catch (e) {
-    t.err = String(e)
-  } finally {
-    t.saving = false
+  tweak.value = { ...tweak.value, open: false }
+  message.success(customized ? '微调已保存（尚未写入 Anki，替换后生效）' : '参数均为默认值，微调已清空')
+  if (id === activeAssetId.value) {
+    await refreshSim()
+    await refreshSample()
   }
 }
 
-async function resetTweak() {
-  const t = tweak.value
-  t.saving = true
-  t.err = ''
-  try {
-    await invoke('style_reset_tweak', { assetId: t.assetId })
-    const nextTweaks = { ...catalog.value.tweaks }
-    delete nextTweaks[t.assetId]
-    catalog.value = { ...catalog.value, tweaks: nextTweaks }
-    t.params = { ...t.defaults }
-    t.savedParams = {}
-    t.updatedAt = null
-    t.open = false
-    message.success('已恢复默认参数')
-    if (t.assetId === activeAssetId.value) {
-      await refreshSim()
-      await refreshSample()
-    }
-  } catch (e) {
-    t.err = String(e)
-  } finally {
-    t.saving = false
+async function onTweakReset() {
+  const id = tweak.value.assetId
+  const nextTweaks = { ...catalog.value.tweaks }
+  delete nextTweaks[id]
+  catalog.value = { ...catalog.value, tweaks: nextTweaks }
+  tweak.value = { ...tweak.value, open: false }
+  message.success('已恢复默认参数')
+  if (id === activeAssetId.value) {
+    await refreshSim()
+    await refreshSample()
   }
 }
 
 function tweakSummary(assetId) {
   const t = tweaks.value[assetId]
   if (!t || !t.params) return ''
-  return Object.entries(t.params).map(([k, v]) => `${k}=${v}`).join(' · ')
+  const items = (catalog.value.tweakSchema?.groups || []).flatMap(g => g.items || [])
+  const map = Object.fromEntries(items.map(i => [i.key, i]))
+  return Object.entries(t.params).map(([k, v]) => {
+    const it = map[k]
+    if (!it) return `${k}=${v}`
+    if (it.control === 'select') {
+      const o = (it.options || []).find(x => x.value === v)
+      return `${it.label}=${o ? o.label : v}`
+    }
+    if (it.control === 'bool') return `${it.label}=${v ? '开启' : '关闭'}`
+    return `${it.label}=${v}${it.unit || ''}`
+  }).join(' · ')
 }
 
 // ---------------------------------------------------------------- 预览（手机 iframe）
 
-function buildDoc(css, bodyHtml) {
-  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${css || ''}</style></head><body class="card" style="margin:0">${bodyHtml}</body></html>`
+async function loadAltBase() {
+  for (const id of ['paper-sheet-compact-v1', 'paper-sheet-standard']) {
+    if (baseCssCache.value[id]) continue
+    try {
+      const r = await invoke('style_read_css', { assetId: id, params: {} })
+      baseCssCache.value = { ...baseCssCache.value, [id]: r.css }
+    } catch (_) { /* ignore */ }
+  }
 }
-function stripStyles(html) {
-  return String(html || '').replace(/<style[\s\S]*?<\/style>/gi, '')
-}
+
 const realBeforeDoc = computed(() => {
   const s = sample.value
   if (!s) return ''
-  return buildDoc(s.beforeCss || '', stripStyles(s.answer))
+  return buildPreviewDoc(s.beforeCss || '', stripStyles(s.answer))
 })
 const realAfterDoc = computed(() => {
   const s = sample.value
   if (!s) return ''
-  return buildDoc(s.css || '', stripStyles(s.answer))
+  return buildPreviewDoc(s.css || '', stripStyles(s.answer))
 })
 
-const mockSamples = {
-  qa: {
-    label: '问答题',
-    body: `<div class="sheet"><div class="typetag type-qa">问答题</div><div class="q">软件质量的定义是什么，度量质量的基础是什么？</div></div><div class="sheet"><div class="a"><ul><li>质量是产品或者服务满足明确和隐含需求能力的性能特性的总体</li><li>软件需求是度量软件质量的基础，不满足需求的软件就不具备质量</li><li>只满足明确定义的需求而忽略隐含需求，质量也得不到保证</li></ul></div><div class="meta"><span class="b">分类：质量概念　生成：2026-12-15 15:23</span><br><span class="src">来源：08_软件项目质量计划.md §第8章 软件项目质量计划 &gt; 软件质量概述</span></div></div>`,
-  },
-  mcq: {
-    label: '单选题',
-    body: `<div class="sheet"><div class="typetag type-mcq">单选题</div><div class="q">以下哪种 HTTP 状态码表示“资源未找到”？
-A. 200 OK
-B. 301 Moved Permanently
-C. 404 Not Found
-D. 500 Internal Server Error</div></div><div class="sheet"><div class="a"><div class="verdict">答案：C</div><p style="margin-top:6px">404 表示服务器找不到请求的资源；200 成功、301 永久重定向、500 服务器内部错误。</p></div><div class="meta">分类：HTTP 基础　生成：2026-12-26 10:02<br>来源：notes/http.md §状态码</div></div>`,
-  },
-  judge: {
-    label: '判断题',
-    body: `<div class="sheet"><div class="typetag type-judge">判断题</div><div class="q">SD-JWT VC 中，持有者绑定可以通过 cnf 声明实现。</div></div><div class="sheet"><div class="a"><div class="verdict">答案：正确</div><p style="margin-top:6px">SD-JWT VC 使用 cnf（confirmation）声明携带持有者公钥，实现密钥绑定。</p></div><div class="meta">分类：凭证技术　生成：2026-12-26 11:20</div></div>`,
-  },
-  cloze: {
-    label: '填空题',
-    body: `<div class="sheet"><div class="typetag type-cloze">填空题</div><div class="q">Anki 中用于强制全量同步的字段是 {{c1::scm}}，它代表集合的 {{c2::schema modification time}}。</div></div><div class="sheet"><div class="a">Anki 中用于强制全量同步的字段是 <span class="cloze">scm</span>，它代表集合的 <span class="cloze">schema modification time</span>。</div><div class="meta">分类：Anki 同步　来源：anki-db.md</div></div>`,
-  },
-  code: {
-    label: '代码题',
-    body: `<div class="sheet"><div class="typetag type-code">代码题</div><div class="q">下面 Rust 代码中，写入样式失败后最多重试几次？</div><pre class="code"><code><span class="cl">for attempt in 0..2 {</span>
-<span class="cl">    match update_model_css(&amp;p.name, &amp;css).await {</span>
-<span class="cl">        Ok(()) =&gt; break,</span>
-<span class="cl">        Err(e) =&gt; last_err = e,</span>
-<span class="cl">    }</span>
-<span class="cl">}</span></code></pre></div><div class="sheet"><div class="a"><p>共尝试 <b>2</b> 次（首次 + 1 次重试，重试前等待 250ms）。</p></div><div class="meta">分类：代码解读　生成：2026-12-27 12:00</div></div>`,
-  },
-}
-const mockTypes = Object.keys(mockSamples).map(k => ({ k, label: mockSamples[k].label }))
+const mockTypes = [...STYLE_SAMPLES.map(s => ({ k: s.id, label: s.label })), { k: 'all', label: '全部题型' }]
+const curMockSample = computed(() => STYLE_SAMPLE_MAP[mockType.value] || STYLE_SAMPLES[0])
 
-function mockDoc(css) {
-  return buildDoc(css, mockSamples[mockType.value].body)
-}
-const mockBeforeDoc = computed(() => mockDoc(mockBeforeCss.value))
-const mockAfterDoc = computed(() => mockDoc(sim.value?.targetCss || ''))
+// 「替换前」基准 CSS：库内当前样式（盘点中占比最大的 paper-sheet CSS）/ 上一代紧凑 v1 / 标准版
+const mockBeforeCss = computed(() => {
+  if (mockBase.value === 'v1') return baseCssCache.value['paper-sheet-compact-v1'] || ''
+  if (mockBase.value === 'standard') return baseCssCache.value['paper-sheet-standard'] || ''
+  return sim.value?.currentFamilyCss || baseCssCache.value['paper-sheet-compact-v1'] || ''
+})
+const mockBaseLabel = computed(() => {
+  if (mockBase.value === 'v1') return '上一代紧凑版 v1（回退用）'
+  if (mockBase.value === 'standard') return '标准版（宽屏）'
+  const s = sim.value
+  if (s?.currentFamilyNotes > 0) return `库内当前样式 · ${s.currentFamilyFp === 'other' ? '自定义/旧版 CSS' : s.currentFamilyFp}（${fmt(s.currentFamilyTypes)} 个类型 / ${fmt(s.currentFamilyNotes)} 条笔记）`
+  return '库内当前样式'
+})
+const mockPairScale = computed(() => Math.min(1, 392 / previewWidth.value))
+const mockPairHeight = computed(() => (previewWidth.value >= 700 ? 780 : 640))
+const mockAllScale = 0.62
 
 // ---------------------------------------------------------------- 执行替换
 
@@ -813,19 +711,57 @@ onUnmounted(() => {
         </div>
 
         <div v-else>
-          <div class="mock-tabs">
-            <button v-for="t in mockTypes" :key="t.k" class="btn small" :class="{ primary: mockType === t.k }" @click="mockType = t.k">{{ t.label }}</button>
-          </div>
-          <div class="pair-grid">
-            <div class="phone-col">
-              <div class="phone-hd"><span class="tag outline">替换前（示意）</span><span class="muted small">上一代紧凑版样式</span></div>
-              <iframe class="phone-frame" sandbox="allow-scripts" :srcdoc="mockBeforeDoc"></iframe>
+          <div class="mock-toolbar">
+            <div class="mock-tabs">
+              <button v-for="t in mockTypes" :key="t.k" class="btn small" :class="{ primary: mockType === t.k }" @click="mockType = t.k">{{ t.label }}</button>
             </div>
-            <div class="phone-col">
-              <div class="phone-hd"><span class="tag green">替换后</span><span class="muted small">{{ activeAsset?.shortName }} · md5 {{ sim.targetMd5.slice(0, 8) }}<template v-if="sim.tweakOverridden"> · 含微调</template></span></div>
-              <iframe class="phone-frame" sandbox="allow-scripts" :srcdoc="mockAfterDoc"></iframe>
+            <div class="mock-opts">
+              <label class="opt-l">替换前（基准）
+                <select class="sel" v-model="mockBase">
+                  <option value="current">库内当前样式（默认）</option>
+                  <option value="v1">上一代紧凑版 v1</option>
+                  <option value="standard">标准版（宽屏）</option>
+                </select>
+              </label>
+              <label class="opt-l">宽度
+                <select class="sel" v-model.number="previewWidth">
+                  <option :value="390">手机 390</option>
+                  <option :value="768">桌面 768</option>
+                </select>
+              </label>
+              <label class="chk-inline"><input type="checkbox" v-model="previewNight" /><span>夜间</span></label>
             </div>
           </div>
+
+          <template v-if="mockType !== 'all'">
+            <div class="pair-grid">
+              <div class="phone-col">
+                <div class="phone-hd"><span class="tag outline">替换前（示意）</span><span class="muted small">{{ mockBaseLabel }}</span></div>
+                <StylePreviewFrame :css="mockBeforeCss" :body="curMockSample.body" :width="previewWidth" :height="mockPairHeight" :scale="mockPairScale" :night="previewNight" />
+              </div>
+              <div class="phone-col">
+                <div class="phone-hd"><span class="tag green">替换后</span><span class="muted small">{{ activeAsset?.shortName }} · md5 {{ sim.targetMd5.slice(0, 8) }}<template v-if="sim.tweakOverridden"> · 含微调</template></span></div>
+                <StylePreviewFrame :css="sim.targetCss || ''" :body="curMockSample.body" :width="previewWidth" :height="mockPairHeight" :scale="mockPairScale" :night="previewNight" />
+              </div>
+            </div>
+            <div class="mock-tip">该题型最能看出：{{ curMockSample.highlights.join(' · ') }}</div>
+          </template>
+
+          <template v-else>
+            <div class="all-grid">
+              <div v-for="s in STYLE_SAMPLES" :key="s.id" class="all-row">
+                <div class="all-lbl">
+                  <b>{{ s.label }}</b>
+                  <span class="muted small">{{ s.highlights.join(' · ') }}</span>
+                </div>
+                <div class="all-frames">
+                  <div class="af"><span class="tag outline">替换前</span><StylePreviewFrame :css="mockBeforeCss" :body="s.body" :width="390" :height="480" :scale="mockAllScale" :night="previewNight" /></div>
+                  <div class="af"><span class="tag green">替换后</span><StylePreviewFrame :css="sim.targetCss || ''" :body="s.body" :width="390" :height="480" :scale="mockAllScale" :night="previewNight" /></div>
+                </div>
+              </div>
+            </div>
+            <div class="mock-tip">「全部题型」按手机 390 宽度缩略展示 5 类题型（问答 / 单选 / 判断 / 填空 / 代码）；上方「宽度」选择仅作用于单题型视图。</div>
+          </template>
           <div class="muted small" style="margin-top:6px">模拟数据仅用于演示题型样式（问答题 / 单选题 / 判断题 / 填空题 / 代码题），不代表库内真实笔记内容。</div>
         </div>
 
@@ -932,58 +868,16 @@ onUnmounted(() => {
       <div class="muted small" style="margin-top:8px">保留份数范围 {{ backupsData.minKeep }}–{{ backupsData.maxKeep }}（默认 5）；超出后自动删除最旧的样式备份，不影响 Anki 自带备份与其它备份。</div>
     </div>
 
-    <!-- 微调弹窗 -->
-    <div v-if="tweak.open" class="mask" @click.self="tweak.open = false">
-      <div class="glass modal tweak-modal">
-        <div class="modal-hd">
-          <h3>微调样式参数</h3>
-          <span class="tag warn" style="margin-left:8px">{{ assets.find(a => a.id === tweak.assetId)?.shortName }}</span>
-          <button class="x" @click="tweak.open = false">✕</button>
-        </div>
-        <div class="modal-body">
-          <div class="note info" style="margin-bottom:10px">
-            <span>ℹ</span>
-            <span>微调以「确定性覆盖层」追加在内置基础 CSS 末尾，不改基础 CSS；参数全部为默认时不产生覆盖层（与原始 v2 字节一致）；夜间模式自动保持深色卡片。</span>
-          </div>
-          <div class="preset-row">
-            <span class="muted small">快速预设：</span>
-            <button class="btn small" @click="applyPreset('compact')">小屏更紧凑</button>
-            <button class="btn small" @click="applyPreset('large')">大屏更大字</button>
-            <button class="btn small" @click="resetTweakForm">恢复默认</button>
-            <span class="muted small" style="margin-left:auto">{{ tweakSummary(tweak.assetId) || '当前使用默认参数' }}</span>
-          </div>
-          <div v-for="g in tweakGroups" :key="g.label" class="tweak-group">
-            <div class="sub-hd">{{ g.label }}</div>
-            <div class="tweak-rows">
-              <div v-for="it in g.items" :key="it.k" class="tweak-row">
-                <span class="tweak-label">{{ it.label }}</span>
-                <template v-if="it.type === 'bool'">
-                  <label class="chk-inline"><input type="checkbox" v-model="tweak.params[it.k]" @change="tweak.dirty = true" /><span>{{ tweak.params[it.k] ? '开启' : '关闭' }}</span></label>
-                  <span class="muted small tweak-hint">{{ it.hint || '' }}</span>
-                </template>
-                <template v-else-if="it.type === 'color'">
-                  <input type="color" class="color-input" v-model="tweak.params[it.k]" @input="tweak.dirty = true" />
-                  <span class="mono small">{{ tweak.params[it.k] }}</span>
-                  <span v-if="tweak.params[it.k] !== tweak.defaults[it.k]" class="tag outline">默认 {{ tweak.defaults[it.k] }}</span>
-                </template>
-                <template v-else>
-                  <input type="range" class="range" :min="it.min" :max="it.max" :step="it.step" v-model.number="tweak.params[it.k]" @input="tweak.dirty = true" />
-                  <span class="num-val mono">{{ fmtH(tweak.params[it.k]) }}{{ it.unit || '' }}</span>
-                  <span class="muted small range-lim">{{ it.min }}–{{ it.max }}</span>
-                </template>
-              </div>
-            </div>
-          </div>
-          <div v-if="tweak.err" class="note danger" style="margin-top:8px"><span>✕</span><span>{{ tweak.err }}</span></div>
-        </div>
-        <div class="modal-ft">
-          <button class="btn small" :disabled="tweak.saving" @click="resetTweak">重置已保存的微调</button>
-          <span style="flex:1"></span>
-          <button class="btn" @click="tweak.open = false">取消</button>
-          <button class="btn primary" :disabled="tweak.saving || !tweak.dirty" @click="saveTweak">{{ tweak.saving ? '保存中…' : '保存微调' }}</button>
-        </div>
-      </div>
-    </div>
+    <!-- 微调弹窗（左参数 / 右实时前后对比） -->
+    <TweakModal
+      v-if="tweak.open && tweak.view"
+      :key="tweak.assetId"
+      :asset="tweak.asset"
+      :view="tweak.view"
+      @close="closeTweak"
+      @saved="onTweakSaved"
+      @reset="onTweakReset"
+    />
 
     <!-- 替换确认弹窗 -->
     <div v-if="showConfirm && sim" class="mask" @click.self="showConfirm = false">
@@ -1200,6 +1094,16 @@ onUnmounted(() => {
 .confirm-grid>div{display:flex;flex-direction:column;gap:2px;min-width:0}
 .confirm-grid .k{font-size:11px;color:var(--text-3)}
 .confirm-grid b{font-weight:600;word-break:break-word}
+.mock-toolbar{display:flex;flex-direction:column;gap:8px;margin-bottom:10px}
+.mock-opts{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.opt-l{display:inline-flex;align-items:center;gap:6px;font-size:11.5px;color:var(--text-3)}
+.sel{height:28px;border:1px solid var(--border);border-radius:7px;padding:0 6px;font-size:12px;background:#fff;color:var(--text-1)}
+.mock-tip{font-size:11px;color:var(--text-3);margin-top:8px;line-height:1.6}
+.all-grid{display:flex;flex-direction:column;gap:10px}
+.all-row{display:flex;gap:12px;align-items:flex-start;border:1px solid var(--border);border-radius:12px;padding:10px 12px;background:rgba(255,255,255,.45)}
+.all-lbl{flex:0 0 120px;display:flex;flex-direction:column;gap:4px;font-size:12px;line-height:1.5}
+.all-frames{display:flex;gap:10px;flex-wrap:wrap}
+.af{display:flex;flex-direction:column;gap:4px;align-items:flex-start}
 @media (max-width:1100px){
   .asset-grid{grid-template-columns:1fr}
   .scope-grid,.pair-grid,.preview-cols{grid-template-columns:1fr}

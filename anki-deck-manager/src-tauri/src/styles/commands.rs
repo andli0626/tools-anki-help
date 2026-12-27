@@ -58,6 +58,8 @@ pub struct TweakView {
     defaults: Value,
     updated_at: Option<String>,
     rendered: RenderedCss,
+    /// 参数 schema（分组 / 控件 / 范围 / 默认 / 枚举），前端据此动态渲染控件与预设
+    schema: Value,
 }
 
 fn tweak_view(asset_id: &str) -> Result<TweakView, String> {
@@ -75,6 +77,7 @@ fn tweak_view(asset_id: &str) -> Result<TweakView, String> {
         defaults: tweak::defaults_json(),
         updated_at: doc.updated_at,
         rendered,
+        schema: tweak::schema(),
     })
 }
 
@@ -105,6 +108,7 @@ pub fn style_catalog() -> Result<Value, String> {
         "tweaks": tweaks,
         "keepCount": settings.style_backup_keep_count,
         "tweakDefaults": tweak::defaults_json(),
+        "tweakSchema": tweak::schema(),
     }))
 }
 
@@ -355,6 +359,30 @@ pub fn style_simulate(asset_id: String, params: Option<Value>, scope: Option<Sco
     let settings = anki::load_settings();
     let (eff, _) = effective_default(&settings);
 
+    // 「库内当前样式」基准：盘点中 paper-sheet 家族（有笔记）里按笔记数占比最大的 CSS 原文。
+    // 仅用于「模拟对比」的「替换前」参照，不参与替换决策。
+    let mut cur_map: HashMap<&'static str, (usize, i64, String)> = HashMap::new();
+    for t in &types {
+        if !detect::is_paper_family(&t.name, t.has_sheet_template) {
+            continue;
+        }
+        let notes = sc.totals_by_mid.get(&t.id).copied().unwrap_or(0);
+        if notes <= 0 {
+            continue;
+        }
+        let fp = detect::css_fingerprint(&t.css);
+        let e = cur_map.entry(fp).or_insert((0, 0, t.css.clone()));
+        e.0 += 1;
+        e.1 += notes;
+    }
+    let cur_best = cur_map
+        .into_iter()
+        .max_by(|a, b| a.1 .1.cmp(&b.1 .1).then(a.1 .0.cmp(&b.1 .0)));
+    let (cur_fp, cur_types, cur_notes, cur_css) = match cur_best {
+        Some((fp, (tc, nc, css))) => (fp, tc, nc, css),
+        None => ("other", 0usize, 0i64, String::new()),
+    };
+
     Ok(json!({
         "assetId": asset.id,
         "assetName": asset.name,
@@ -393,6 +421,11 @@ pub fn style_simulate(asset_id: String, params: Option<Value>, scope: Option<Sco
         "snapshotAt": snapshot_at,
         "defaultAssetId": eff,
         "keepCount": settings.style_backup_keep_count,
+        // 「库内当前样式」基准（模拟对比区的「替换前」参照之一）
+        "currentFamilyFp": cur_fp,
+        "currentFamilyTypes": cur_types,
+        "currentFamilyNotes": cur_notes,
+        "currentFamilyCss": cur_css,
     }))
 }
 
