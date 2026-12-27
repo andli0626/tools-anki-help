@@ -243,12 +243,12 @@ body{
 .release-notes{margin-top:10px;max-height:180px;overflow:auto;padding:10px 12px;border-radius:10px;
   background:rgba(0,0,0,.035);font-size:calc(11px * var(--fs-scale, 1));line-height:1.6;color:var(--text-2);white-space:pre-wrap}
 
-/* 状态设置：选择范围自适应窗口高度，右侧承载操作与执行 */
+/* 状态设置：选择范围自适应窗口高度，右侧承载操作；主按钮固定在底部执行坞 */
 .status-page{display:flex;flex-direction:column;height:100%;min-height:0}
-.status-grid{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 336px;gap:14px;align-items:stretch}
+.status-grid{flex:1 1 0;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 336px;grid-template-rows:minmax(0,1fr);gap:14px;align-items:stretch}
 .scope-card{display:flex;flex-direction:column;margin-bottom:0;min-height:0}
 /* height:0 + flex:1 让列表只占剩余高度并内部滚动，不随牌组数量把整页撑长 */
-.scope-card .scope-list{flex:1 1 0;height:0;min-height:320px;max-height:none}
+.scope-card .scope-list{flex:1 1 0;height:0;min-height:180px;max-height:none}
 .scope-tools{display:flex;flex-direction:column;gap:6px;margin-bottom:8px}
 .scope-tools .filter-row{margin:0}
 .scope-tools .filter-row .filter{min-width:0}
@@ -280,7 +280,7 @@ body{
 .sf-num{flex:none;font-size:calc(11px * var(--fs-scale, 1));color:var(--text-3)}
 .sf-num b{color:var(--text);font-variant-numeric:tabular-nums}
 .sf-clear{margin-left:auto;flex:none}
-.sf-chips{flex:1;min-width:0;display:flex;flex-wrap:nowrap;gap:6px;overflow-x:auto;overflow-y:hidden;padding-bottom:2px}
+.sf-chips{flex:1 1 0;width:0;min-width:0;display:flex;flex-wrap:nowrap;gap:6px;overflow-x:auto;overflow-y:hidden;padding-bottom:2px}
 .sel-chip{display:inline-flex;align-items:center;gap:5px;max-width:100%;flex:none;padding:3px 6px 3px 9px;border-radius:99px;
   background:rgba(10,132,255,.10);color:#0057c2;font-size:calc(11px * var(--fs-scale, 1));cursor:pointer;transition:background .12s}
 .sel-chip:hover{background:rgba(10,132,255,.18)}
@@ -288,17 +288,33 @@ body{
 .sel-chip i{font-style:normal;font-size:calc(12px * var(--fs-scale, 1));line-height:1;opacity:.6}
 .sel-chip:hover i{opacity:1}
 .sf-empty{font-size:calc(11px * var(--fs-scale, 1));color:var(--text-3)}
-.status-side{display:flex;flex-direction:column;gap:14px;min-width:0}
+.status-side{display:flex;flex-direction:column;gap:14px;min-width:0;min-height:0;overflow-y:auto;padding-right:2px}
 .status-side .card{margin-bottom:0}
 .status-side .ops{grid-template-columns:repeat(2,1fr)}
 .status-side .op{padding:11px}
 .status-side .kv-row{padding:6px 0}
 
+/* 底部常驻执行坞（状态设置 / 分组管理 / 牌组删除共用）：主按钮始终在视口内，不用滚到页面底部 */
+.exec-dock{position:sticky;bottom:6px;z-index:8;flex:none;display:flex;align-items:center;gap:14px;flex-wrap:wrap;
+  margin-top:12px;padding:10px 16px;border-radius:16px;
+  background:rgba(255,255,255,.86);border:1px solid rgba(255,255,255,.9);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.7),0 12px 30px -14px rgba(0,30,80,.38);
+  backdrop-filter:blur(24px) saturate(180%)}
+.exec-dock-info{flex:1 1 280px;min-width:0;display:flex;flex-direction:column;gap:2px}
+.exec-dock-info b{font-size:calc(13.5px * var(--fs-scale, 1));font-weight:600;line-height:1.4;word-break:break-word}
+.exec-dock-info .dock-arrow{color:var(--text-3);font-weight:400;margin:0 5px}
+.exec-dock-sub{font-size:calc(11.5px * var(--fs-scale, 1));color:var(--text-3);line-height:1.45}
+.exec-dock-ctl{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-left:auto}
+.exec-dock-batch{display:flex;align-items:center;gap:6px;font-size:calc(12px * var(--fs-scale, 1))}
+.exec-dock-batch .input{width:68px;min-height:32px;text-align:center;padding:4px 6px}
+.exec-dock .btn.exec-dock-btn{min-height:38px;padding:8px 22px;min-width:190px;font-size:calc(13.5px * var(--fs-scale, 1));font-weight:600}
+.exec-dock .btn.small{min-height:30px}
+
 /* 分组管理：与状态设置一致的放大选择区布局 */
 .group-page{display:flex;flex-direction:column;height:100%;min-height:0}
-.group-grid{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 336px;gap:14px;align-items:stretch}
+.group-grid{flex:1 1 0;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) 336px;grid-template-rows:minmax(0,1fr);gap:14px;align-items:stretch}
 .group-grid .scope-card{margin-bottom:0}
-.group-side{display:flex;flex-direction:column;gap:14px;min-width:0}
+.group-side{display:flex;flex-direction:column;gap:14px;min-width:0;min-height:0;overflow-y:auto;padding-right:2px}
 .group-side .card{margin-bottom:0}
 .group-side .kv-row{padding:6px 0}
 .type-row{flex:none;display:flex;align-items:center;gap:10px;margin-top:10px;padding-top:10px;border-top:1px solid var(--border);flex-wrap:wrap}
@@ -306,7 +322,8 @@ body{
 .type-row .seg button{padding:4px 9px}
 @media (max-width:1180px){
   .status-page,.group-page{height:auto;min-height:100%}
-  .status-grid,.group-grid{grid-template-columns:1fr;flex:none;min-height:0;align-items:start}
+  .status-grid,.group-grid{grid-template-columns:1fr;grid-template-rows:none;flex:none;min-height:0;align-items:start}
+  .status-side,.group-side{overflow:visible}
   .scope-card .scope-list{min-height:420px}
 }
 
@@ -1044,6 +1061,8 @@ body{font-size:calc(13px * var(--fs-scale,1));line-height:1.55;background:
   .font-grid{grid-template-columns:1fr}
 }
 @media (max-height:820px){
+  .status-page,.group-page{height:auto;min-height:100%}
+  .status-grid,.group-grid{flex:1 0 auto}
   .page-hd{margin-bottom:12px}
   .card{padding:14px 16px}
   .nav-grp{padding-top:5px}
@@ -1054,6 +1073,8 @@ body{font-size:calc(13px * var(--fs-scale,1));line-height:1.55;background:
   .conn .sub{display:none}
   .deckbox .side-foot{display:none}
   .exec-bar{padding:8px 14px}
+  .exec-dock{padding:8px 14px;gap:10px}
+  .exec-dock .btn.exec-dock-btn{min-height:34px;padding:6px 16px}
 }
 /* 字体缩放档位 */
 html[data-font-scale="lg"] .g4,html[data-font-scale="xl"] .g4{grid-template-columns:repeat(2,minmax(0,1fr))}
