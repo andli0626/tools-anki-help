@@ -774,7 +774,7 @@ onUnmounted(() => {
                 </div>
               </div>
             </div>
-            <div class="mock-tip">「全部题型」按手机 390 宽度缩略展示 5 类题型（问答 / 单选 / 判断 / 填空 / 代码）；上方「宽度」选择仅作用于单题型视图。</div>
+            <div class="mock-tip">「全部题型」按手机 390 宽度缩略展示 6 类样卡（问答 / 单选 / 判断 / 填空 / 代码 / 综合排版）；上方「宽度」选择仅作用于单题型视图。</div>
           </template>
           <div class="muted small" style="margin-top:6px">模拟数据仅用于演示题型样式（问答题 / 单选题 / 判断题 / 填空题 / 代码题），不代表库内真实笔记内容。</div>
         </div>

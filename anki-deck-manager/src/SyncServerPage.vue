@@ -8,6 +8,8 @@ import LocalServiceCard from './LocalServiceCard.vue'
 import ThirdPartyCard from './ThirdPartyCard.vue'
 
 const emit = defineEmits(['changed'])
+// embedded=true：作为「设置 → 同步服务」分区内嵌渲染，隐藏大标题，仅保留说明行与右侧操作区
+const props = defineProps({ embedded: { type: Boolean, default: false } })
 
 const status = ref(null)
 const loading = ref(false)
@@ -183,7 +185,7 @@ onMounted(() => refresh())
     <!-- 标准页头：标题 + 全局开关与刷新 -->
     <div class="page-hd sync-page-hd">
       <div>
-        <h1>同步服务</h1>
+        <h1 v-if="!props.embedded">同步服务</h1>
         <div class="desc">统一管理 Anki 的同步目标，连上服务后即可把本机修改同步回去</div>
       </div>
       <div class="right sync-hd-right">

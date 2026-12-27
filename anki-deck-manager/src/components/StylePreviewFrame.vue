@@ -15,6 +15,8 @@ const props = defineProps({
   height: { type: Number, default: 640 },
   scale: { type: Number, default: 1 },
   night: { type: Boolean, default: false },
+  // 是否允许在缩放后的 iframe 内滚动查看完整卡片（缩略总览保持不可交互）
+  interactive: { type: Boolean, default: false },
 })
 
 const ready = computed(() => !!props.css)
@@ -33,7 +35,7 @@ const frameStyle = computed(() => ({
   width: `${props.width}px`,
   height: `${props.height}px`,
   transform: props.scale !== 1 ? `scale(${props.scale})` : 'none',
-  pointerEvents: props.scale !== 1 ? 'none' : 'auto',
+  pointerEvents: (props.interactive || props.scale === 1) ? 'auto' : 'none',
 }))
 </script>
 
@@ -47,5 +49,5 @@ const frameStyle = computed(() => ({
 <style scoped>
 .spf-wrap{position:relative;overflow:hidden;border:1px solid var(--border);border-radius:14px;background:#fff;box-shadow:0 10px 26px -18px rgba(0,20,50,.45);flex:0 0 auto}
 .spf-frame{position:absolute;left:0;top:0;border:none;background:#fff;transform-origin:top left;display:block}
-.spf-empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:calc(11px * var(--fs-scale, 1));color:var(--text-3)}
+.spf-empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:calc(12px * var(--fs-scale, 1));color:var(--text-3)}
 </style>

@@ -19,17 +19,24 @@ import { useUiPrefs, setUiScale, stepUiScale, resetUiFont, SCALE_PRESETS, scaleT
 const uiFont = useUiPrefs()
 const showAa = ref(false)
 const logsTab = ref('cfg')
+// 侧栏只保留高频入口；体检压缩 / 同步服务 / 备份与日志 收进「设置」的一级 Tab
+const SETTINGS_TABS = ['general', 'optimize', 'sync', 'backup']
+const LEGACY_SETTINGS_TAB = { optimize: 'optimize', selfsync: 'sync', logs: 'backup' }
+const settingsTab = ref('general')
 const NAV_GROUPS = [
-  { t: '工作流', ks: ['overview', 'status', 'move', 'classify'] },
-  { t: '内容与牌组', ks: ['rename', 'delete', 'optimize', 'styles'] },
-  { t: '同步与数据', ks: ['selfsync', 'logs'] },
+  { t: '工作流', ks: ['overview', 'status', 'styles', 'move', 'classify'] },
+  { t: '内容与牌组', ks: ['rename', 'delete'] },
   { t: '系统', ks: ['settings'] },
 ]
 const navByKey = k => NAV.find(n => n.k === k) || { k, n: k, i: '' }
 
 const appWin = getCurrentWindow()
 
-const view = ref(new URLSearchParams(location.search).get('v') || 'overview')
+const initParams = new URLSearchParams(location.search)
+const initView = initParams.get('v') || 'overview'
+const view = ref(LEGACY_SETTINGS_TAB[initView] ? 'settings' : initView)
+if (LEGACY_SETTINGS_TAB[initView]) settingsTab.value = LEGACY_SETTINGS_TAB[initView]
+else if (initView === 'settings' && SETTINGS_TABS.includes(initParams.get('s'))) settingsTab.value = initParams.get('s')
 const decks = ref([])
 const open = ref(new Set())
 const selected = ref(new Set())
@@ -181,12 +188,13 @@ const RELEASES_URL = 'https://github.com/andli0626/tools-anki-help/releases'
 const NAV = [
   { k: 'overview', n: '概览', i: '◎' },
   { k: 'status', n: '状态设置', i: '⇅' },
+  { k: 'styles', n: '笔记样式', i: '◈' },
   { k: 'move', n: '分组管理', i: '⇄' },
   { k: 'classify', n: '分类调整', i: '⇉' },
-  { k: 'delete', n: '牌组删除', i: '⌫' },
   { k: 'rename', n: '牌组命名', i: '✎' },
+  { k: 'delete', n: '牌组删除', i: '⌫' },
+  // 以下三项不再出现在侧栏，仅保留定义供设置页分区与旧深链映射复用
   { k: 'optimize', n: '体检压缩', i: '✚' },
-  { k: 'styles', n: '笔记样式', i: '◈' },
   { k: 'logs', n: '备份与日志', i: '⤓' },
   { k: 'selfsync', n: '同步服务', i: '⟳' },
   { k: 'settings', n: '设置', i: '⚙' },
@@ -980,11 +988,28 @@ function setDelSelection(mode) {
   else if (mode === 'none') delSel.value = new Set()
   else delSel.value = new Set(decks.value.filter(d => !delSel.value.has(d.full)).map(d => d.full))
 }
-function go(k) {
-  showAa.value = false
-  view.value = k
-  if (k === 'logs') reloadLogsPage()
+function setSettingsTab(tab) {
+  if (!SETTINGS_TABS.includes(tab)) tab = 'general'
+  settingsTab.value = tab
+  if (tab === 'backup') reloadLogsPage()
 }
+function go(k, sub) {
+  showAa.value = false
+  if (LEGACY_SETTINGS_TAB[k]) {
+    view.value = 'settings'
+    settingsTab.value = LEGACY_SETTINGS_TAB[k]
+  } else {
+    view.value = k
+    if (k === 'settings') settingsTab.value = SETTINGS_TABS.includes(sub) ? sub : 'general'
+  }
+  if (view.value === 'settings' && settingsTab.value === 'backup') reloadLogsPage()
+}
+const settingsDesc = computed(() => ({
+  general: '界面字体与版本更新 · 更新包从 GitHub Releases 获取并校验签名',
+  optimize: '低频维护入口 · 体检压缩（侧栏不再单列）',
+  sync: '低频维护入口 · 同步服务（侧栏不再单列）',
+  backup: '低频维护入口 · 备份与日志（侧栏不再单列）',
+}[settingsTab.value] || '界面偏好与低频维护入口'))
 
 function confirm(title, content, danger = false) {
   return new Promise(resolve => {
@@ -1387,7 +1412,7 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
     <div class="t">AnkiHub</div>
     <div class="meta">
       <span class="pill"><span class="dot" :class="health.connected ? '' : (syncActive ? 'warn' : 'off')"></span>{{ health.connected ? `AnkiConnect v${health.api}` : (syncActive ? 'Anki 未连接' : '未连接') }}</span>
-      <span v-if="targetInfo" class="pill" :class="{ ok: isSelfHostedTarget }" :title="`当前同步目标：${targetInfo.display_url || targetShortLabel}，点击查看同步服务`" @click="go('selfsync')"><span class="dot" :class="{ warn: targetKind === 'other' }"></span>{{ targetShortLabel }}</span>
+      <span v-if="targetInfo" class="pill" :class="{ ok: isSelfHostedTarget }" :title="`当前同步目标：${targetInfo.display_url || targetShortLabel}，点击查看同步服务`" @click="go('settings', 'sync')"><span class="dot" :class="{ warn: targetKind === 'other' }"></span>{{ targetShortLabel }}</span>
       <span v-if="upd.downloading" class="pill upd" @click="go('settings')">更新下载 {{ updPercent }}%</span>
       <span v-else-if="upd.available" class="pill upd" @click="go('settings')">{{ upd.installed ? '待重启更新' : `发现 v${upd.version}` }}</span>
       <span class="pill aa-btn" title="界面字体缩放（⌘/Ctrl + + − 0）" @mousedown.stop @click.stop="showAa = !showAa">Aa</span>
@@ -1408,7 +1433,7 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
 
   <div class="shell">
     <aside class="sidebar">
-      <div class="glass conn clickable" :title="'查看同步服务（当前目标：' + (targetInfo?.display_url || targetShortLabel) + '）'" @click="selfsync && go('selfsync')">
+      <div class="glass conn clickable" :title="'查看同步服务（当前目标：' + (targetInfo?.display_url || targetShortLabel) + '）'" @click="go('settings', 'sync')">
         <div class="row">
           <span class="dot" :class="health.connected || syncActive ? '' : 'off'"></span>
           <span class="lbl">{{ health.connected ? '已连接' : (syncActive ? syncShortLabel : '未连接') }}</span>
@@ -1456,7 +1481,7 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
               <span class="sync-ico" :class="{ spin: syncingTarget }">⇅</span>{{ syncingTarget ? '同步服务中…' : '同步到当前服务' }}
             </button>
             <button class="btn" @click="doBackup">立即备份</button>
-            <button class="btn" @click="go('optimize')">体检压缩</button>
+            <button class="btn" @click="go('settings', 'optimize')">体检压缩</button>
             <button class="btn primary" @click="go('status')">一键处理（Easy）</button>
           </div>
         </div>
@@ -1520,7 +1545,7 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
                 <span class="v">
                   <span class="tag" :class="syncTagMeta.cls">{{ targetShortLabel }}</span>
                   <span style="font-size:calc(10.5px * var(--fs-scale, 1));margin-left:6px;color:var(--text-3)" :title="targetInfo?.display_url">{{ targetKind === 'local' ? syncAddr : '' }}</span>
-                  <span class="lnk" style="margin-left:8px;color:var(--primary);cursor:pointer" @click="go('selfsync')">管理 ›</span>
+                  <span class="lnk" style="margin-left:8px;color:var(--primary);cursor:pointer" @click="go('settings', 'sync')">管理 ›</span>
                 </span>
               </div>
               <div class="kv-row">
@@ -1541,7 +1566,7 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
         <div class="status-page">
           <div class="page-hd">
             <div><h1>状态设置</h1><div class="desc">选中牌组的新卡 / 今日到期复习卡 / 两者一起 → 标记简单、随机评分、重置为新卡或混合处理，写操作前自动整库备份</div></div>
-            <div class="right"><button class="btn" @click="go('logs')">操作日志</button></div>
+            <div class="right"><button class="btn" @click="go('settings', 'backup')">操作日志</button></div>
           </div>
 
           <div class="glass kindbar">
@@ -2011,25 +2036,39 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
         <ClassifyPage @changed="refreshDecks" />
       </template>
 
-      <!-- 体检压缩 -->
-      <template v-else-if="view === 'optimize'">
-        <OptimizePage @changed="refreshDecks" />
-      </template>
-
       <!-- 笔记样式 -->
       <template v-else-if="view === 'styles'">
         <StylesPage @changed="refreshDecks" />
       </template>
 
-      <!-- 自建同步 -->
-      <template v-else-if="view === 'selfsync'">
-        <SyncServerPage @changed="onSelfSyncChanged" />
-      </template>
-
-      <!-- 备份与日志 -->
-      <template v-else-if="view === 'logs'">
+      <!-- 设置 · 通用 / 体检压缩 / 同步服务 / 备份与日志 -->
+      <template v-else-if="view === 'settings'">
         <div class="page-hd">
-          <div><h1>备份与日志</h1><div class="desc">整库备份默认最多保留最近 {{ backupKeepSaved }} 份，超出自动删除较早备份；操作日志默认保留最近 {{ retentionSaved }} 天</div></div>
+          <div><h1>设置</h1><div class="desc">{{ settingsDesc }}</div></div>
+          <div v-if="settingsTab === 'general'" class="right">
+            <button class="btn" :disabled="upd.checking || upd.downloading" @click="checkAppUpdate()">
+              {{ upd.checking ? '检查中…' : '检查更新' }}
+            </button>
+          </div>
+        </div>
+
+        <div class="tabs m-tabs settings-tabs" role="tablist" aria-label="设置分区">
+          <button role="tab" class="tab" :class="{ on: settingsTab === 'general' }" :aria-selected="settingsTab === 'general'" @click="setSettingsTab('general')">通用</button>
+          <button role="tab" class="tab" :class="{ on: settingsTab === 'optimize' }" :aria-selected="settingsTab === 'optimize'" @click="setSettingsTab('optimize')">体检压缩</button>
+          <button role="tab" class="tab" :class="{ on: settingsTab === 'sync' }" :aria-selected="settingsTab === 'sync'" @click="setSettingsTab('sync')">同步服务</button>
+          <button role="tab" class="tab" :class="{ on: settingsTab === 'backup' }" :aria-selected="settingsTab === 'backup'" @click="setSettingsTab('backup')">备份与日志 <span class="tab-n">{{ backups.length }}</span></button>
+        </div>
+
+        <div class="tab-panels settings-panels">
+        <div v-if="settingsTab === 'optimize'" class="tab-panel settings-embed">
+          <OptimizePage embedded @changed="refreshDecks" />
+        </div>
+        <div v-else-if="settingsTab === 'sync'" class="tab-panel settings-embed">
+          <SyncServerPage embedded @changed="onSelfSyncChanged" />
+        </div>
+        <div v-else-if="settingsTab === 'backup'" class="tab-panel">
+        <div class="page-hd settings-subhd">
+          <div class="desc">整库备份默认最多保留最近 {{ backupKeepSaved }} 份，超出自动删除较早备份；操作日志默认保留最近 {{ retentionSaved }} 天</div>
           <div class="right">
             <button class="btn" @click="reloadLogsPage">刷新</button>
             <button class="btn" @click="doBackup">立即备份</button>
@@ -2138,18 +2177,8 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
         </div>
         </div>
         </div>
-      </template>
-      <!-- 设置 · 版本更新 -->
-      <template v-else-if="view === 'settings'">
-        <div class="page-hd">
-          <div><h1>设置</h1><div class="desc">版本更新与偏好设置 · 更新包从 GitHub Releases 获取并校验签名</div></div>
-          <div class="right">
-            <button class="btn" :disabled="upd.checking || upd.downloading" @click="checkAppUpdate()">
-              {{ upd.checking ? '检查中…' : '检查更新' }}
-            </button>
-          </div>
         </div>
-
+        <div v-else class="tab-panel">
         <div class="glass card font-card">
           <div class="card-head">
             <h3>界面字体</h3>
@@ -2270,6 +2299,8 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
             </div>
             <div class="muted" style="margin-top:12px;font-size:calc(10.5px * var(--fs-scale, 1));word-break:break-all">{{ RELEASES_URL }}</div>
           </div>
+        </div>
+        </div>
         </div>
       </template>
     </main>
