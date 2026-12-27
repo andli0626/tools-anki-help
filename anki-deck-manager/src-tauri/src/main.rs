@@ -1,12 +1,19 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod anki;
+mod builtin_sync;
+mod classify;
 mod collection;
 mod optimize;
+mod styles;
 mod sync_server;
 mod sync_targets;
 
 fn main() {
+    // 首次安装 / 老版本升级：补齐三方自建内置默认配置并写回 settings.json（只执行一次）
+    if let Err(e) = builtin_sync::ensure_builtin_profiles() {
+        eprintln!("补齐三方自建默认配置失败：{e}");
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
@@ -32,6 +39,21 @@ fn main() {
             anki::set_retention_days,
             anki::set_backup_keep_count,
             anki::clear_all_backups_and_logs,
+            classify::classify_rule_sets,
+            classify::classify_rule_set_save,
+            classify::classify_rule_set_delete,
+            classify::classify_rule_set_import,
+            classify::classify_rule_set_export,
+            classify::classify_rule_set_import_file,
+            classify::classify_rule_set_export_file,
+            classify::classify_preview,
+            classify::classify_job_rows,
+            classify::classify_export_plan,
+            classify::classify_execute,
+            classify::classify_cancel,
+            classify::classify_verify,
+            classify::classify_rollback,
+            classify::classify_history,
             optimize::optimize_report,
             optimize::optimize_anki_status,
             optimize::optimize_close_anki,
@@ -45,6 +67,21 @@ fn main() {
             optimize::optimize_export_media_csv,
             optimize::optimize_dedupe_media,
             optimize::open_collection_dir,
+            styles::commands::style_catalog,
+            styles::commands::style_set_default_asset,
+            styles::commands::style_read_css,
+            styles::commands::style_get_tweak,
+            styles::commands::style_set_tweak,
+            styles::commands::style_reset_tweak,
+            styles::commands::style_inventory,
+            styles::commands::style_simulate,
+            styles::commands::style_real_card_sample,
+            styles::commands::style_apply,
+            styles::commands::style_backups,
+            styles::commands::style_rollback_preview,
+            styles::commands::style_rollback,
+            styles::commands::style_set_keep_count,
+            styles::commands::style_tweak_fingerprint,
             sync_server::sync_server_status,
             sync_server::sync_server_enable,
             sync_server::sync_server_disable,

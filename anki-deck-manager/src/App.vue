@@ -11,7 +11,21 @@ import { open as openFolderDialog } from '@tauri-apps/plugin-dialog'
 import { message, dialog } from './ui'
 import OptimizePage from './OptimizePage.vue'
 import SyncServerPage from './SyncServerPage.vue'
+import ClassifyPage from './ClassifyPage.vue'
+import StylesPage from './StylesPage.vue'
 import { useAutoSyncAfterManage } from './syncSettings.js'
+import { useUiPrefs, setUiScale, stepUiScale, resetUiFont, SCALE_PRESETS, scaleText } from './uiPrefs'
+
+const uiFont = useUiPrefs()
+const showAa = ref(false)
+const logsTab = ref('cfg')
+const NAV_GROUPS = [
+  { t: '工作流', ks: ['overview', 'status', 'move', 'classify'] },
+  { t: '内容与牌组', ks: ['rename', 'delete', 'optimize', 'styles'] },
+  { t: '同步与数据', ks: ['selfsync', 'logs'] },
+  { t: '系统', ks: ['settings'] },
+]
+const navByKey = k => NAV.find(n => n.k === k) || { k, n: k, i: '' }
 
 const appWin = getCurrentWindow()
 
@@ -168,9 +182,11 @@ const NAV = [
   { k: 'overview', n: '概览', i: '◎' },
   { k: 'status', n: '状态设置', i: '⇅' },
   { k: 'move', n: '分组管理', i: '⇄' },
+  { k: 'classify', n: '分类调整', i: '⇉' },
   { k: 'delete', n: '牌组删除', i: '⌫' },
   { k: 'rename', n: '牌组命名', i: '✎' },
   { k: 'optimize', n: '体检压缩', i: '✚' },
+  { k: 'styles', n: '笔记样式', i: '◈' },
   { k: 'logs', n: '备份与日志', i: '⤓' },
   { k: 'selfsync', n: '同步服务', i: '⟳' },
   { k: 'settings', n: '设置', i: '⚙' },
@@ -608,9 +624,22 @@ async function syncDecks() {
 }
 
 function onKeydown(e) {
+  if (e.key === 'Escape' && showAa.value) { showAa.value = false; return }
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'r') {
     e.preventDefault()
     syncDecks()
+    return
+  }
+  if (!(e.metaKey || e.ctrlKey) || e.altKey) return
+  const tag = (e.target && e.target.tagName || '').toLowerCase()
+  if (tag === 'input' || tag === 'textarea' || tag === 'select' || (e.target && e.target.isContentEditable)) return
+  const k = e.key
+  if (k === '=' || k === '+') {
+    e.preventDefault(); stepUiScale(0.05)
+  } else if (k === '-' || k === '_') {
+    e.preventDefault(); stepUiScale(-0.05)
+  } else if (k === '0') {
+    e.preventDefault(); resetUiFont()
   }
 }
 
@@ -952,6 +981,7 @@ function setDelSelection(mode) {
   else delSel.value = new Set(decks.value.filter(d => !delSel.value.has(d.full)).map(d => d.full))
 }
 function go(k) {
+  showAa.value = false
   view.value = k
   if (k === 'logs') reloadLogsPage()
 }
@@ -1360,7 +1390,19 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
       <span v-if="targetInfo" class="pill" :class="{ ok: isSelfHostedTarget }" :title="`当前同步目标：${targetInfo.display_url || targetShortLabel}，点击查看同步服务`" @click="go('selfsync')"><span class="dot" :class="{ warn: targetKind === 'other' }"></span>{{ targetShortLabel }}</span>
       <span v-if="upd.downloading" class="pill upd" @click="go('settings')">更新下载 {{ updPercent }}%</span>
       <span v-else-if="upd.available" class="pill upd" @click="go('settings')">{{ upd.installed ? '待重启更新' : `发现 v${upd.version}` }}</span>
+      <span class="pill aa-btn" title="界面字体缩放（⌘/Ctrl + + − 0）" @mousedown.stop @click.stop="showAa = !showAa">Aa</span>
       <span class="ver" title="版本与更新设置" @click="go('settings')">v{{ appVersion }}</span>
+    </div>
+    <div v-if="showAa" class="aa-pop glass" @mousedown.stop @click.stop>
+      <div class="aa-head"><b>界面字体</b><span class="tag blue">{{ uiFont.mode === 'auto' ? '跟随分辨率推荐' : '自定义' }}</span></div>
+      <div class="aa-meta">检测到 {{ uiFont.screenW }} × {{ uiFont.screenH }}（{{ uiFont.dpr }}×）· 推荐基准 {{ uiFont.recommended }}px</div>
+      <div class="chips aa-chips">
+        <button v-for="p in SCALE_PRESETS" :key="p" class="chip" :class="{ on: Math.abs(uiFont.scale - p) < 0.001 }" @click="setUiScale(p)">
+          {{ p === 1 ? '标准 100%' : (p === 0.9 ? '小 90%' : p === 1.1 ? '大 110%' : p === 1.25 ? '特大 125%' : '超大 140%') }}
+        </button>
+      </div>
+      <div class="aa-slider"><input type="range" min="0.85" max="1.5" step="0.05" :value="uiFont.scale" @input="setUiScale(Number($event.target.value))" /><span class="num">{{ scaleText() }}</span></div>
+      <div class="aa-foot"><button class="btn small" @click="resetUiFont">恢复推荐</button><span class="muted small">仅影响 AnkiHub 界面文字</span></div>
     </div>
   </div>
 
@@ -1376,12 +1418,15 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
         <div class="sub">牌组 {{ deckCount }} 个 · 卡片 {{ fmt(stats.t) }} 张</div>
       </div>
 
-      <div class="glass nav">
-        <div v-for="n in NAV" :key="n.k" class="nav-item" :class="{ on: view === n.k }" @click="go(n.k)">
-          <span class="ico">{{ n.i }}</span><span>{{ n.n }}</span>
-          <span v-if="n.k === 'status'" class="cnt">{{ fmt(stats.n) }}</span>
-          <span v-else-if="n.k === 'delete'" class="cnt">{{ decks.length }}</span>
-        </div>
+      <div class="glass nav nav-grouped">
+        <template v-for="g in NAV_GROUPS" :key="g.t">
+          <div class="nav-grp">{{ g.t }}</div>
+          <div v-for="k in g.ks" :key="k" class="nav-item" :class="{ on: view === k }" @click="go(k)">
+            <span class="ico">{{ navByKey(k).i }}</span><span>{{ navByKey(k).n }}</span>
+            <span v-if="k === 'status'" class="cnt">{{ fmt(stats.n) }}</span>
+            <span v-else-if="k === 'delete'" class="cnt">{{ decks.length }}</span>
+          </div>
+        </template>
       </div>
 
       <div class="glass deckbox">
@@ -1459,7 +1504,7 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
                   <td class="num">{{ fmt(r.learn) }}</td>
                   <td class="num" :title="`复习卡共 ${fmt(r.due)} 张`">{{ fmt(r.due_today) }}</td>
                   <td class="num">{{ fmt(r.total) }}</td>
-                  <td><span class="bar"><i :style="{ width: Math.round(r.new / Math.max(1, r.total) * 100) + '%' }"></i></span> <span class="muted" style="font-size:10.5px">{{ Math.round(r.new / Math.max(1, r.total) * 100) }}%</span></td>
+                  <td><span class="bar"><i :style="{ width: Math.round(r.new / Math.max(1, r.total) * 100) + '%' }"></i></span> <span class="muted" style="font-size:calc(10.5px * var(--fs-scale, 1))">{{ Math.round(r.new / Math.max(1, r.total) * 100) }}%</span></td>
                   <td><button class="btn small" @click="useRename(r.full)">重命名</button></td>
                 </tr>
               </tbody>
@@ -1474,15 +1519,15 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
                 <span class="k">同步目标</span>
                 <span class="v">
                   <span class="tag" :class="syncTagMeta.cls">{{ targetShortLabel }}</span>
-                  <span style="font-size:10.5px;margin-left:6px;color:var(--text-3)" :title="targetInfo?.display_url">{{ targetKind === 'local' ? syncAddr : '' }}</span>
+                  <span style="font-size:calc(10.5px * var(--fs-scale, 1));margin-left:6px;color:var(--text-3)" :title="targetInfo?.display_url">{{ targetKind === 'local' ? syncAddr : '' }}</span>
                   <span class="lnk" style="margin-left:8px;color:var(--primary);cursor:pointer" @click="go('selfsync')">管理 ›</span>
                 </span>
               </div>
               <div class="kv-row">
                 <span class="k">管理后自动同步</span>
-                <span class="v"><label style="cursor:pointer;font-size:11px"><input type="checkbox" :checked="autoSyncAfterManage" @change="e => autoSyncState.set(e.target.checked)" /> 写操作后自动同步到当前目标</label></span>
+                <span class="v"><label style="cursor:pointer;font-size:calc(11px * var(--fs-scale, 1))"><input type="checkbox" :checked="autoSyncAfterManage" @change="e => autoSyncState.set(e.target.checked)" /> 写操作后自动同步到当前目标</label></span>
               </div>
-              <div class="kv-row"><span class="k">集合路径</span><span class="v" style="font-size:10.5px;word-break:break-all">{{ health.collection || '—' }}</span></div>
+              <div class="kv-row"><span class="k">集合路径</span><span class="v" style="font-size:calc(10.5px * var(--fs-scale, 1));word-break:break-all">{{ health.collection || '—' }}</span></div>
               <div class="kv-row"><span class="k">牌组 / 卡片</span><span class="v">{{ deckCount }} 个 / {{ fmt(stats.t) }} 张</span></div>
               <div class="kv-row"><span class="k">写操作前备份</span><span class="v"><span class="tag green">已开启</span></span></div>
             </div>
@@ -1601,9 +1646,9 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
                   <div class="kv-row"><span class="k">备份</span><span class="v"><span class="tag green">执行前自动</span></span></div>
                 </div>
                 <div style="display:flex;align-items:center;gap:8px;margin-top:12px">
-                  <span class="muted" style="font-size:11px">每批</span>
+                  <span class="muted" style="font-size:calc(11px * var(--fs-scale, 1))">每批</span>
                   <input class="input" style="width:72px" v-model.number="batch" type="number" min="1" max="500" />
-                  <span class="muted" style="font-size:11px">张</span>
+                  <span class="muted" style="font-size:calc(11px * var(--fs-scale, 1))">张</span>
                 </div>
                 <button class="btn primary" style="width:100%;margin-top:14px;height:34px" :disabled="!!(run && run.active) || pickedCount === 0" @click="doRunAction">
                   {{ opLabel }} {{ fmt(pickedCount) }} 张{{ kindShort === '张' ? '' : kindShort }}
@@ -1676,7 +1721,7 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
               </div>
 
               <div class="type-row">
-                <span class="muted" style="font-size:11px">卡片类型</span>
+                <span class="muted" style="font-size:calc(11px * var(--fs-scale, 1))">卡片类型</span>
                 <div class="seg">
                   <button :class="{ on: moveType === 'new' }" @click="moveType = 'new'">新卡 <b>{{ fmt(moveAgg.new) }}</b></button>
                   <button :class="{ on: moveType === 'learn' }" @click="moveType = 'learn'">学习中 <b>{{ fmt(moveAgg.learn) }}</b></button>
@@ -1901,7 +1946,7 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
             </tbody>
           </table>
           <div style="display:flex;align-items:center;gap:8px;margin-top:12px">
-            <span class="muted" style="font-size:11.5px">已选 <b>{{ delSel.size }}</b> 个牌组 · 连带 <b>{{ fmt(delCards) }}</b> 张卡片</span>
+            <span class="muted" style="font-size:calc(11.5px * var(--fs-scale, 1))">已选 <b>{{ delSel.size }}</b> 个牌组 · 连带 <b>{{ fmt(delCards) }}</b> 张卡片</span>
             <button class="btn small" style="margin-left:auto" :disabled="!decks.length" @click="setDelSelection('all')">全选 {{ decks.length }}</button>
             <button class="btn small" :disabled="!delSel.size" @click="setDelSelection('invert')">反选</button>
             <button class="btn small" :disabled="!delSel.size" @click="setDelSelection('none')">全不选</button>
@@ -1936,11 +1981,11 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
 
           <div class="glass card">
             <div class="card-head"><h3>重命名</h3><div class="right"><span class="tag outline">{{ renameMode === 'online' ? '在线迁移' : '离线改名' }}</span></div></div>
-            <div class="muted" style="font-size:11px;margin-bottom:4px">当前牌组</div>
+            <div class="muted" style="font-size:calc(11px * var(--fs-scale, 1));margin-bottom:4px">当前牌组</div>
             <input class="input" :value="renameDeck" readonly />
-            <div class="muted" style="font-size:11px;margin:12px 0 4px">新名称</div>
+            <div class="muted" style="font-size:calc(11px * var(--fs-scale, 1));margin:12px 0 4px">新名称</div>
             <input class="input" v-model="renameNew" placeholder="例如 全栈开发::03-开发" />
-            <div class="muted" style="font-size:10.5px;margin-top:6px">名字里的层级用 <b>::</b> 表达；含 :: 的新名称会同时移动子树。</div>
+            <div class="muted" style="font-size:calc(10.5px * var(--fs-scale, 1));margin-top:6px">名字里的层级用 <b>::</b> 表达；含 :: 的新名称会同时移动子树。</div>
 
             <div style="display:flex;gap:10px;margin-top:14px">
               <div class="op" :class="{ on: renameMode === 'online' }" style="flex:1" @click="renameMode = 'online'">
@@ -1961,9 +2006,19 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
         </div>
       </template>
 
+      <!-- 分类调整 -->
+      <template v-else-if="view === 'classify'">
+        <ClassifyPage @changed="refreshDecks" />
+      </template>
+
       <!-- 体检压缩 -->
       <template v-else-if="view === 'optimize'">
         <OptimizePage @changed="refreshDecks" />
+      </template>
+
+      <!-- 笔记样式 -->
+      <template v-else-if="view === 'styles'">
+        <StylesPage @changed="refreshDecks" />
       </template>
 
       <!-- 自建同步 -->
@@ -1982,6 +2037,13 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
           </div>
         </div>
 
+        <div class="tabs m-tabs" role="tablist" aria-label="备份与日志分区">
+          <button role="tab" class="tab" :class="{ on: logsTab === 'cfg' }" :aria-selected="logsTab === 'cfg'" @click="logsTab = 'cfg'">备份与清理</button>
+          <button role="tab" class="tab" :class="{ on: logsTab === 'bak' }" :aria-selected="logsTab === 'bak'" @click="logsTab = 'bak'">整库备份 <span class="tab-n">{{ backups.length }}</span></button>
+          <button role="tab" class="tab" :class="{ on: logsTab === 'log' }" :aria-selected="logsTab === 'log'" @click="logsTab = 'log'">操作日志 <span class="tab-n">{{ logs.length }}</span></button>
+        </div>
+        <div class="tab-panels">
+        <div v-show="logsTab === 'cfg'" class="tab-panel">
         <div class="glass card retention-card" style="margin-bottom:14px">
           <div class="card-head">
             <h3>备份目录</h3>
@@ -2007,9 +2069,9 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
             <div class="right"><span class="tag blue">备份保留 {{ backupKeepSaved }} 份</span></div>
           </div>
           <div class="retention-row">
-            <span class="muted" style="font-size:11.5px">备份最多保留</span>
+            <span class="muted" style="font-size:calc(11.5px * var(--fs-scale, 1))">备份最多保留</span>
             <input class="input retention-input" type="number" :min="backupKeepMin" :max="backupKeepMax" v-model.number="backupKeep" @keyup.enter="saveBackupKeep" />
-            <span class="muted" style="font-size:11.5px">份</span>
+            <span class="muted" style="font-size:calc(11.5px * var(--fs-scale, 1))">份</span>
             <div class="preset-days">
               <button v-for="n in [3, 5, 7, 10]" :key="n" class="btn small chip" :class="{ on: Number(backupKeep) === n }" @click="backupKeep = n">{{ n }} 份</button>
             </div>
@@ -2017,9 +2079,9 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
             <span class="retention-hint">默认 {{ backupKeepDefault }} 份 · 可设 {{ backupKeepMin }}–{{ backupKeepMax }} 份 · 超出后自动删除最早的备份</span>
           </div>
           <div class="retention-row" style="margin-top:10px">
-            <span class="muted" style="font-size:11.5px">操作日志保留</span>
+            <span class="muted" style="font-size:calc(11.5px * var(--fs-scale, 1))">操作日志保留</span>
             <input class="input retention-input" type="number" :min="retentionMin" :max="retentionMax" v-model.number="retentionDays" @keyup.enter="saveRetention" />
-            <span class="muted" style="font-size:11.5px">天</span>
+            <span class="muted" style="font-size:calc(11.5px * var(--fs-scale, 1))">天</span>
             <div class="preset-days">
               <button v-for="d in [3, 7, 14, 30]" :key="d" class="btn small chip" :class="{ on: Number(retentionDays) === d }" @click="retentionDays = d">{{ d }} 天</button>
             </div>
@@ -2028,7 +2090,9 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
           </div>
         </div>
 
-        <div class="glass card" style="margin-bottom:14px">
+        </div>
+        <div v-show="logsTab === 'bak'" class="tab-panel">
+        <div class="glass card">
           <div class="card-head">
             <h3>整库备份</h3>
             <span class="desc">{{ backupRoot || '备份目录' }} · 共 {{ backups.length }} 个 · 合计 {{ fmtBytes(backupTotal) }}</span>
@@ -2052,7 +2116,8 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
           </div>
           <div class="note info" style="margin-top:12px"><span>ⓘ</span><span>备份包含 collection.anki2 与 -wal / -shm；超出保留份数的较早备份会在下次备份或打开本页时自动删除，这里不会覆盖当前集合。</span></div>
         </div>
-
+        </div>
+        <div v-show="logsTab === 'log'" class="tab-panel">
         <div class="glass card">
           <div class="card-head"><h3>操作日志</h3><span class="desc">本地 JSONL · 最近 100 条 · 自动保留最近 {{ retentionSaved }} 天</span></div>
           <div class="table-scroll log-scroll">
@@ -2071,6 +2136,8 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
             </table>
           </div>
         </div>
+        </div>
+        </div>
       </template>
       <!-- 设置 · 版本更新 -->
       <template v-else-if="view === 'settings'">
@@ -2080,6 +2147,40 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
             <button class="btn" :disabled="upd.checking || upd.downloading" @click="checkAppUpdate()">
               {{ upd.checking ? '检查中…' : '检查更新' }}
             </button>
+          </div>
+        </div>
+
+        <div class="glass card font-card">
+          <div class="card-head">
+            <h3>界面字体</h3>
+            <span class="tag blue">{{ uiFont.mode === 'auto' ? '跟随分辨率推荐' : '自定义' }}</span>
+            <span class="desc">显示器 {{ uiFont.screenW }} × {{ uiFont.screenH }} · {{ uiFont.dpr }}× · 推荐基准 {{ uiFont.recommended }}px</span>
+            <div class="right"><span class="muted small">仅影响 AnkiHub 界面文字，不改 Anki 卡片样式</span></div>
+          </div>
+          <div class="font-grid">
+            <div class="font-ctl">
+              <div class="chips">
+                <button v-for="p in SCALE_PRESETS" :key="p" class="chip" :class="{ on: Math.abs(uiFont.scale - p) < 0.001 }" @click="setUiScale(p)">
+                  {{ p === 1 ? '标准 100% · 推荐' : (p === 0.9 ? '小 90%' : p === 1.1 ? '大 110%' : p === 1.25 ? '特大 125%' : '超大 140%') }}
+                </button>
+              </div>
+              <div class="font-slider">
+                <span class="muted small">精细调整 85%–150%</span>
+                <input type="range" min="0.85" max="1.5" step="0.05" :value="uiFont.scale" @input="setUiScale(Number($event.target.value))" />
+                <span class="readout num">{{ scaleText() }}</span>
+              </div>
+              <div class="font-actions">
+                <button class="btn small" @click="resetUiFont">恢复推荐</button>
+                <span class="muted small">快捷键 ⌘/Ctrl + + / − / 0，或点击顶栏「Aa」随时调整</span>
+              </div>
+            </div>
+            <div class="font-pv">
+              <div class="muted small" style="margin-bottom:6px">实时预览</div>
+              <b class="pv-title">卡片标题 · 界面文字示例</b>
+              <div class="pv-body">正文文字用来预览当前缩放后的阅读效果：字号随基准字号与缩放比例联动。</div>
+              <div class="pv-sub muted">辅助信息：来源 · 生成时间 · 分类</div>
+              <div class="pv-btns"><button class="btn primary small">主按钮</button><button class="btn small">次按钮</button><span class="tag">标签</span></div>
+            </div>
           </div>
         </div>
 
@@ -2095,7 +2196,7 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
               <div class="kv-row"><span class="k">当前版本</span><span class="v">v{{ appVersion }}</span></div>
               <div class="kv-row"><span class="k">最新版本</span><span class="v">{{ upd.version ? 'v' + upd.version : '—' }}</span></div>
               <div class="kv-row"><span class="k">上次检查</span><span class="v">{{ upd.lastCheck ? fmtTime(upd.lastCheck) : '—' }}</span></div>
-              <div class="kv-row"><span class="k">更新源</span><span class="v" style="font-size:10.5px">GitHub · andli0626/tools-anki-help</span></div>
+              <div class="kv-row"><span class="k">更新源</span><span class="v" style="font-size:calc(10.5px * var(--fs-scale, 1))">GitHub · andli0626/tools-anki-help</span></div>
             </div>
 
             <div v-if="upd.available" style="margin-top:12px">
@@ -2152,11 +2253,11 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
                 <input class="input" v-model="proxyDraft" placeholder="http://127.0.0.1:7890" @keyup.enter="saveUpdateProxy" />
                 <button class="btn" style="flex:none" @click="saveUpdateProxy">保存</button>
               </div>
-              <div class="muted" style="font-size:10.5px;margin-top:6px">当前：{{ updateProxy || '未设置（直连）' }}</div>
+              <div class="muted" style="font-size:calc(10.5px * var(--fs-scale, 1));margin-top:6px">当前：{{ updateProxy || '未设置（直连）' }}</div>
             </div>
 
             <div class="kv" style="margin-top:14px">
-              <div class="kv-row"><span class="k">更新清单</span><span class="v" style="font-size:10.5px;word-break:break-all">latest.json</span></div>
+              <div class="kv-row"><span class="k">更新清单</span><span class="v" style="font-size:calc(10.5px * var(--fs-scale, 1));word-break:break-all">latest.json</span></div>
               <div class="kv-row"><span class="k">签名校验</span><span class="v"><span class="tag green">minisign 公钥内置</span></span></div>
               <div class="kv-row"><span class="k">安装方式</span><span class="v">原地替换 · 重启生效</span></div>
             </div>
@@ -2167,7 +2268,7 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
             <div class="note warn" style="margin-top:8px">
               <span>⚠</span><span>当前安装包未做 Apple / Windows 代码签名，系统首次运行仍可能提示「未验证的开发者」，与自动更新无关。</span>
             </div>
-            <div class="muted" style="margin-top:12px;font-size:10.5px;word-break:break-all">{{ RELEASES_URL }}</div>
+            <div class="muted" style="margin-top:12px;font-size:calc(10.5px * var(--fs-scale, 1));word-break:break-all">{{ RELEASES_URL }}</div>
           </div>
         </div>
       </template>

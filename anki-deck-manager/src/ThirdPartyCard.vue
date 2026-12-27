@@ -36,6 +36,57 @@ watch(() => [props.status?.profile_names, props.status?.active_profile], () => {
 const profiles = computed(() => props.status?.third_party_profiles || [])
 const current = computed(() => props.status?.current_target || {})
 const isThirdActive = computed(() => current.value.kind === 'third_party')
+const autoPrefilled = ref(false)
+
+function normTargetUrl(raw) {
+  let s = String(raw || '').trim().toLowerCase()
+  if (!s) return ''
+  if (!s.includes('://')) s = 'http://' + s
+  try {
+    const u = new URL(s)
+    let path = u.pathname || '/'
+    if (!path.endsWith('/')) path += '/'
+    return `${u.protocol}//${u.host}${path}`
+  } catch {
+    return s
+  }
+}
+
+function sameProfileTarget(a, b) {
+  return normTargetUrl(a?.url) === normTargetUrl(b?.url)
+    && String(a?.username || '').trim().toLowerCase() === String(b?.username || '').trim().toLowerCase()
+}
+
+// 当前表单是否对应某个内置默认配置（用于判断可留空密码）
+const matchedBuiltinProfile = computed(() => profiles.value.find(p =>
+  p.builtin && sameProfileTarget(p, { url: form.url, username: form.username })
+) || null)
+const formUsesDefaultPassword = computed(() => !!matchedBuiltinProfile.value?.has_default_password)
+const formBuiltinWithoutPassword = computed(() => !!matchedBuiltinProfile.value && !matchedBuiltinProfile.value.has_default_password)
+
+function preferredProfile() {
+  const id = props.status?.default_third_party_profile_id
+  return profiles.value.find(p => p.id === id)
+    || profiles.value.find(p => p.is_preferred)
+    || profiles.value[0]
+}
+
+watch(() => props.status, () => {
+  if (autoPrefilled.value) return
+  if (!profiles.value.length) return
+  autoPrefilled.value = true
+  if (form.url.trim() || form.id) return
+  // 当前已是三方目标时回填当前目标；否则默认带入首选内置配置（不自动切换）
+  if (current.value.kind === 'third_party' && current.value.saved_profile_id) {
+    const active = profiles.value.find(p => p.id === current.value.saved_profile_id)
+    if (active) {
+      fillFromProfile(active, true)
+      return
+    }
+  }
+  const def = preferredProfile()
+  if (def) fillFromProfile(def, true)
+}, { immediate: true, deep: true })
 
 const quickAddrs = computed(() => {
   const list = props.status?.service?.addresses || []
@@ -62,7 +113,7 @@ function resetForm(keepPw = false) {
   connectMsg.value = ''
 }
 
-function fillFromProfile(p) {
+function fillFromProfile(p, auto = false) {
   form.id = p.id
   form.name = p.name
   form.url = p.url
@@ -71,7 +122,15 @@ function fillFromProfile(p) {
   form.password = ''
   form.saveProfile = true
   testResult.value = null
-  connectMsg.value = `已填入「${p.name}」，密码未保存，请输入密码后连接（或先点测试连接）。`
+  if (p.has_default_password) {
+    connectMsg.value = auto
+      ? `已预置默认服务「${p.name}」，已内置默认密码，直接点「连接并设为当前服务」即可。`
+      : `已填入「${p.name}」，已内置默认密码，可直接连接（手输密码将覆盖默认密码）。`
+  } else if (auto) {
+    connectMsg.value = `已预置默认服务「${p.name}」，请输入同步密码后连接。`
+  } else {
+    connectMsg.value = `已填入「${p.name}」，密码未保存，请输入密码后连接（或先点测试连接）。`
+  }
 }
 
 function adoptOtherTarget() {
@@ -163,8 +222,10 @@ async function connectCurrentForm() {
     message.warning('请填写三方自建服务地址和同步账号')
     return
   }
-  if (!form.password) {
-    message.warning('请输入同步密码（密码不会保存到配置文件）')
+  if (!form.password && !formUsesDefaultPassword.value) {
+    message.warning(formBuiltinWithoutPassword.value
+      ? '当前安装包未内置默认密码，请输入同步密码'
+      : '请输入同步密码（密码不会保存到配置文件）')
     pwInputRef.value?.focus()
     return
   }
@@ -180,9 +241,13 @@ async function connectCurrentForm() {
 async function connectFromRow(p) {
   if (anyBusy.value) return
   fillFromProfile(p)
-  form.password = ''
-  pwInputRef.value?.focus()
-  message.info(`已填入「${p.name}」的地址与账号，请在该行输入对应同步密码后点「连接并设为当前服务」`)
+  if (!p.has_default_password) {
+    form.password = ''
+    pwInputRef.value?.focus()
+    message.info(`已填入「${p.name}」的地址与账号，请在该行输入对应同步密码后点「连接并设为当前服务」`)
+  } else {
+    message.info(`已填入「${p.name}」，已内置默认密码，直接点「连接并设为当前服务」即可`)
+  }
 }
 
 async function doConnect(fn, confirmOpts) {
@@ -215,7 +280,7 @@ async function removeProfile(p) {
   if (anyBusy.value) return
   const ok = await confirmDialog({
     title: '删除三方服务配置',
-    content: `从 AnkiHub 常用列表移除「${p.name}」（${p.url}）？\n这不会修改 Anki 当前的同步目标，也不会停止或删除服务器上的任何数据。`,
+    content: `从 AnkiHub 常用列表移除「${p.name}」（${p.url}）？\n${p.builtin ? '这是预置默认配置，删除后不会自动恢复（可用「添加新服务」重新添加）。\n' : ''}这不会修改 Anki 当前的同步目标，也不会停止或删除服务器上的任何数据。`,
     okText: '删除',
     okType: 'error',
   })
@@ -266,6 +331,9 @@ function shortHost(u) {
         <div class="tp-item-main">
           <div class="tp-item-name">
             <span>{{ p.name }}</span>
+            <span v-if="p.is_preferred" class="tag blue" title="内置默认首选服务">默认</span>
+            <span v-if="p.builtin" class="tag outline" title="初次安装/升级自动预置">预置</span>
+            <span v-if="p.has_default_password" class="tag green" title="首次连接密码可留空">已内置密码</span>
             <span v-if="current.saved_profile_id === p.id && current.kind === 'third_party'" class="tag green">当前</span>
           </div>
           <div class="tp-item-url">{{ shortAddr(p.url) }}</div>
@@ -297,8 +365,9 @@ function shortHost(u) {
       <label class="tp-field"><span>服务地址 <i>*</i></span><input class="input" v-model="form.url" placeholder="http://192.168.x.x:27701/ 或域名:端口" :disabled="anyBusy" /></label>
       <div class="tp-grid2">
         <label class="tp-field"><span>同步账号 <i>*</i></span><input class="input" v-model="form.username" autocomplete="off" placeholder="服务账号名" :disabled="anyBusy" /></label>
-        <label class="tp-field"><span>同步密码 <i>*</i></span><input ref="pwInputRef" class="input" type="password" v-model="form.password" autocomplete="new-password" placeholder="输入同步密码" :disabled="anyBusy" /></label>
+        <label class="tp-field"><span>同步密码 <i v-if="!formUsesDefaultPassword">*</i><span v-if="formUsesDefaultPassword" class="tag blue" style="margin-left:6px">已内置</span></span><input ref="pwInputRef" class="input" type="password" v-model="form.password" autocomplete="new-password" :placeholder="formUsesDefaultPassword ? '已内置默认密码，可留空直接连接' : '输入同步密码'" :disabled="anyBusy" /></label>
       </div>
+      <div v-if="formUsesDefaultPassword" class="tp-default-hint">已内置默认密码：密码框留空即可直接连接（手输密码将覆盖默认密码，密码不会保存到配置文件）。</div>
       <div class="tp-grid2">
         <label class="tp-field"><span>备注名称</span><input class="input" v-model="form.name" placeholder="默认取主机:端口" :disabled="anyBusy" /></label>
         <label class="tp-field"><span>Anki Profile</span>

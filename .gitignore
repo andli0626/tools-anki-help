@@ -14,3 +14,6 @@ anki-deck-manager/src-tauri/gen/
 
 # 更新签名私钥（勿提交）
 anki-deck-manager/src-tauri/.keys/
+
+# 三方自建默认同步密码（编译期注入，勿提交）
+anki-deck-manager/src-tauri/.secrets/

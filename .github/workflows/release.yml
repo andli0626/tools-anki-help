@@ -49,6 +49,17 @@ jobs:
         working-directory: anki-deck-manager
         run: npm ci
 
+      # 三方自建默认同步密码：编译期注入到安装包，使首次连接无需手输密码
+      - name: Check builtin sync password secret
+        shell: bash
+        env:
+          ANKIHUB_BUILTIN_SYNC_PASSWORD: ${{ secrets.ANKIHUB_BUILTIN_SYNC_PASSWORD }}
+        run: |
+          if [ -z "$ANKIHUB_BUILTIN_SYNC_PASSWORD" ]; then
+            echo "::error::缺少仓库 Secret ANKIHUB_BUILTIN_SYNC_PASSWORD，无法生成带内置默认密码的安装包"
+            exit 1
+          fi
+
       # TAURI_SIGNING_PRIVATE_KEY / TAURI_SIGNING_PRIVATE_KEY_PASSWORD 两个 secret
       # 用于给更新包（*.app.tar.gz / *.exe / *.msi）签名，客户端用内置公钥校验。
       - name: Build Tauri bundles
@@ -57,6 +68,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          ANKIHUB_BUILTIN_SYNC_PASSWORD: ${{ secrets.ANKIHUB_BUILTIN_SYNC_PASSWORD }}
         with:
           projectPath: anki-deck-manager
           args: ${{ matrix.args }}

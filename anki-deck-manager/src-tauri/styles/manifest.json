@@ -1,0 +1,74 @@
+{
+  "schema": 2,
+  "defaultAssetId": "paper-sheet-v2",
+  "assets": [
+    {
+      "id": "paper-sheet-v2",
+      "name": "paper-sheet · 手机阅读优化 v2",
+      "shortName": "紧凑 v2（推荐）",
+      "version": "2.0.0",
+      "updatedAt": "2026-12-27",
+      "file": "paper_sheet_v2.css",
+      "chars": 19848,
+      "bytes": 20732,
+      "md5": "53a0c359e34c6dada1cb0477ff050dbf",
+      "sha1_8": "7bfe7dd8",
+      "marker": "/* paper-sheet",
+      "requiresTemplate": "class=\"sheet\"",
+      "source": "anki-card-generator v1.19.0 styles/paper/style.css",
+      "summary": "题卡暖黄底＋左金棕条、答卡「答案」胶囊、选项逐行、辅助信息灰色斜体；手机阅读最佳",
+      "changelog": [
+        "全机型修复：题干 white-space:pre-line，字段内换行与 A/B/C/D 选项逐行显示",
+        "辅助信息（分类/生成/来源）弱化为灰色斜体，夜间自动换浅灰",
+        "≤480px 手机端：题卡暖黄底 #fdf3dd + 左侧 4px 金棕竖条，答卡白底 + 「答案」胶囊",
+        "题干 19px/700 无衬线加粗，答案 17px/1.68，琥珀色项目符号与填空高亮",
+        "代码块 13px/1.58、表格最小列宽 96px 防挤压，夜间深色适配"
+      ],
+      "tweakable": true
+    },
+    {
+      "id": "paper-sheet-compact-v1",
+      "name": "paper-sheet · 紧凑版书卷阅读（v2 优化前）",
+      "shortName": "紧凑 v1（回退用）",
+      "version": "1.0.0",
+      "updatedAt": "2026-12-23",
+      "file": "paper_sheet_compact_v1.css",
+      "chars": 14300,
+      "bytes": 14580,
+      "md5": "95d99e7539baa79def8e0169687765d3",
+      "sha1_8": "c8fad066",
+      "marker": "/* paper-sheet",
+      "requiresTemplate": "class=\"sheet\"",
+      "source": "2026-12-27 备份 notetypes-css-before.json（48 个紧凑版类型原 CSS）",
+      "summary": "上一代紧凑版基础样式：暖纸底 + 题/答双白卡，无手机端题/答强区分与选项逐行修复",
+      "changelog": [
+        "上一代紧凑版基础样式（14,300 字符）",
+        "没有手机端题卡暖黄底 / 答案胶囊 / 选项逐行修复",
+        "适合回退或对比优化前效果"
+      ],
+      "tweakable": true
+    },
+    {
+      "id": "paper-sheet-standard",
+      "name": "paper-sheet · 标准版",
+      "shortName": "标准版（宽屏）",
+      "version": "1.0.0",
+      "updatedAt": "2026-12-23",
+      "file": "paper_sheet_standard.css",
+      "chars": 10867,
+      "bytes": 11167,
+      "md5": "3a320f3cabbee27cb4fcf33ad10d37be",
+      "sha1_8": "6e17b1f9",
+      "marker": "/* paper-sheet",
+      "requiresTemplate": "class=\"sheet\"",
+      "source": "2026-12-27 备份 notetypes-css-before.json（189 个标准版类型原 CSS）",
+      "summary": "标准版基础样式：规则更精简，适合桌面宽屏阅读",
+      "changelog": [
+        "标准版基础样式（10,867 字符）",
+        "桌面大屏阅读可切换尝试",
+        "不含 v2 的手机端增强"
+      ],
+      "tweakable": true
+    }
+  ]
+}

@@ -29,6 +29,12 @@ pub enum Filter {
 }
 
 pub fn collection_path() -> Result<PathBuf, String> {
+    if let Ok(p) = std::env::var("ANKIHUB_COLLECTION_PATH") {
+        let p = p.trim();
+        if !p.is_empty() && std::path::Path::new(p).exists() {
+            return Ok(PathBuf::from(p));
+        }
+    }
     let home = dirs::home_dir().ok_or_else(|| "无法定位用户目录".to_string())?;
     let candidates = [
         home.join("Library").join("Application Support").join("Anki2"),
