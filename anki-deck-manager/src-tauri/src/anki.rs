@@ -302,6 +302,9 @@ pub(crate) struct AppSettings {
     /// 三方自建服务内置默认配置是否已补齐过一次（老设置文件缺省为 false，启动后补齐并置 true）
     #[serde(default)]
     pub(crate) builtin_sync_defaults_seeded: bool,
+    /// 技能同步发布：anki-card-generator 技能仓库目录（为空表示自动探测默认位置）
+    #[serde(default)]
+    pub(crate) skill_dir: Option<String>,
 }
 
 fn default_style_backup_keep() -> u32 {
@@ -344,7 +347,7 @@ pub(crate) fn load_settings() -> AppSettings {
     let parsed = fs::read_to_string(settings_path())
         .ok()
         .and_then(|s| serde_json::from_str::<AppSettings>(&s).ok());
-    let (days, keep_count, backup_dir, third_party, style_default, style_tweaks, style_keep, builtin_seeded) =
+    let (days, keep_count, backup_dir, third_party, style_default, style_tweaks, style_keep, builtin_seeded, skill_dir) =
         match parsed {
             Some(s) => (
                 s.retention_days,
@@ -359,6 +362,9 @@ pub(crate) fn load_settings() -> AppSettings {
                 s.style_tweaks,
                 s.style_backup_keep_count,
                 s.builtin_sync_defaults_seeded,
+                s.skill_dir
+                    .map(|v| v.trim().to_string())
+                    .filter(|v| !v.is_empty()),
             ),
             None => (
                 DEFAULT_RETENTION_DAYS,
@@ -369,6 +375,7 @@ pub(crate) fn load_settings() -> AppSettings {
                 std::collections::BTreeMap::new(),
                 DEFAULT_STYLE_BACKUP_KEEP,
                 false,
+                None,
             ),
         };
     let out = AppSettings {
@@ -380,6 +387,7 @@ pub(crate) fn load_settings() -> AppSettings {
         style_tweaks,
         style_backup_keep_count: style_keep.clamp(MIN_STYLE_BACKUP_KEEP, MAX_STYLE_BACKUP_KEEP),
         builtin_sync_defaults_seeded: builtin_seeded,
+        skill_dir,
     };
     out
 }

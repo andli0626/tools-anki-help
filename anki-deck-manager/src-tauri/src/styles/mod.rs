@@ -8,6 +8,7 @@
 //! - `backup`   样式备份（每份只含被改类型的原始 CSS + 当时微调参数）
 //! - `apply`    替换执行（AnkiConnect 写入 + 回读校验 + 设为默认 + 自动同步）
 //! - `rollback` 备份回滚
+//! - `skill_publish` 技能同步发布（仅用户手动触发）
 //! - `commands` 对外 Tauri 命令
 
 pub mod apply;
@@ -16,6 +17,7 @@ pub mod backup;
 pub mod commands;
 pub mod detect;
 pub mod hash;
+pub mod skill_publish;
 pub mod rollback;
 pub mod scope;
 pub mod tweak;

@@ -55,6 +55,10 @@ const keepEdit = ref(5)
 const savingKeep = ref(false)
 const rb = ref({ open: false, meta: null, preview: null, loading: false, running: false, result: null, syncAfter: true, err: '', progress: null })
 
+// 技能同步发布（仅手动触发：只读状态，确认弹窗后才调用 style_skill_publish）
+const skillPub = ref({ loading: false, err: '', data: null })
+const skillPublish = ref({ confirmOpen: false, pushRemote: true, running: false, log: [], result: null, err: '' })
+
 const unlisteners = []
 let simTimer = null
 
@@ -517,11 +521,62 @@ async function doRollback() {
   }
 }
 
+// ---------------------------------------------------------------- 技能同步发布（仅手动触发）
+
+async function loadSkillStatus() {
+  skillPub.value.loading = true
+  skillPub.value.err = ''
+  try {
+    skillPub.value.data = await invoke('style_skill_status')
+  } catch (e) {
+    skillPub.value.err = String(e)
+    skillPub.value.data = null
+  } finally {
+    skillPub.value.loading = false
+  }
+}
+function openSkillPublishConfirm() {
+  const d = skillPub.value.data
+  if (!d || d.inSync || skillPublish.value.running) return
+  skillPublish.value.err = ''
+  skillPublish.value.confirmOpen = true
+}
+async function confirmSkillPublish() {
+  if (skillPublish.value.running) return
+  skillPublish.value.confirmOpen = false
+  skillPublish.value.running = true
+  skillPublish.value.log = []
+  skillPublish.value.result = null
+  skillPublish.value.err = ''
+  try {
+    await invoke('style_skill_publish', { req: { push: skillPublish.value.pushRemote } })
+  } catch (e) {
+    skillPublish.value.running = false
+    skillPublish.value.err = String(e)
+    message.error(String(e))
+  }
+}
+watch(styleTab, v => { if (v === 'skill' && !skillPub.value.loading) loadSkillStatus() })
+watch(() => skillPublish.value.running, running => {
+  if (!running && skillPub.value.data) loadSkillStatus()
+})
+
 // ---------------------------------------------------------------- 生命周期
 
 onMounted(async () => {
   unlisteners.push(await listen('style://progress', e => { progress.value = e.payload }))
   unlisteners.push(await listen('style://rollback-progress', e => { if (rb.value.open) rb.value.progress = e.payload }))
+  unlisteners.push(await listen('style://skill-publish-progress', e => {
+    const p = e.payload || {}
+    if (!p.done) {
+      skillPublish.value.log.push(p.line)
+      if (skillPublish.value.log.length > 500) skillPublish.value.log.shift()
+    } else {
+      skillPublish.value.running = false
+      skillPublish.value.result = p.result || null
+      if (!p.ok) skillPublish.value.err = (p.result && p.result.error) || '发布失败，请查看日志'
+    }
+  }))
   await init()
 })
 onUnmounted(() => {
@@ -557,6 +612,7 @@ onUnmounted(() => {
       <button role="tab" class="tab" :class="{ on: styleTab === 'scope' }" :aria-selected="styleTab === 'scope'" @click="styleTab = 'scope'">替换范围</button>
       <button role="tab" class="tab" :class="{ on: styleTab === 'sim' }" :aria-selected="styleTab === 'sim'" @click="styleTab = 'sim'">模拟对比与执行</button>
       <button role="tab" class="tab" :class="{ on: styleTab === 'bak' }" :aria-selected="styleTab === 'bak'" @click="styleTab = 'bak'">备份与记录 <span class="tab-n">{{ backupsData.backups.length }}</span></button>
+      <button role="tab" class="tab" :class="{ on: styleTab === 'skill' }" :aria-selected="styleTab === 'skill'" @click="styleTab = 'skill'">技能发布</button>
     </div>
 
     <div v-if="err" class="note danger" style="margin-bottom:12px"><span>✕</span><span>{{ err }}</span></div>
@@ -1062,6 +1118,83 @@ onUnmounted(() => {
     </div>
 
     </div>
+
+    <div v-show="styleTab === 'skill'" class="tab-panel">
+    <!-- 7. 技能发布（仅用户手动触发） -->
+    <div class="glass card" style="margin-bottom:12px">
+      <div class="card-head">
+        <h3>同步并发布技能</h3>
+        <span class="desc">客户端保存的微调只是本机草稿：不会自动同步到技能仓库，也不会自动发版；只有你点击按钮并在确认框确认后才会发布</span>
+        <div class="right">
+          <button class="btn small" :disabled="skillPub.loading || skillPublish.running" @click="loadSkillStatus">{{ skillPub.loading ? '检查中…' : '刷新状态' }}</button>
+        </div>
+      </div>
+      <div v-if="skillPub.err" class="note danger"><span>✕</span><span>{{ skillPub.err }}</span></div>
+      <div v-else-if="!skillPub.data && skillPub.loading" class="empty">正在检查技能仓库与 AnkiHub 当前样式的差异…</div>
+      <template v-else-if="skillPub.data">
+        <div class="skill-pub-head">
+          <span class="tag" :class="skillPub.data.inSync ? 'green' : 'warn'">{{ skillPub.data.inSync ? '已同步到位（无待发布改动）' : '有未发布改动（等待你手动发布）' }}</span>
+          <span class="muted small mono">{{ skillPub.data.skillDir }}</span>
+        </div>
+        <div class="result-grid" style="margin-top:10px">
+          <div><span class="k">技能当前版本</span><b>v{{ skillPub.data.status?.skillVersion || '—' }}</b></div>
+          <div><span class="k">预计发布版本</span><b>{{ skillPub.data.inSync ? '无需发布' : `v${skillPub.data.status?.skillVersion} → v${skillPub.data.status?.nextVersion}` }}</b></div>
+          <div><span class="k">版本判定</span><b>{{ skillPub.data.inSync ? '—' : `${skillPub.data.status?.autoBump} · ${skillPub.data.status?.autoBumpReason || ''}` }}</b></div>
+          <div><span class="k">AnkiHub 默认资产</span><b>{{ skillPub.data.status?.assetId }} · v{{ skillPub.data.status?.assetVersion }}</b></div>
+          <div><span class="k">AnkiHub 有效样式</span><b class="mono">md5 {{ (skillPub.data.status?.targetMd5 || '').slice(0, 8) }}… · 微调 {{ skillPub.data.status?.tweakParamCount }} 项</b></div>
+          <div><span class="k">上次同步</span><b>v{{ skillPub.data.status?.lastSynced?.skillVersion || '—' }} · {{ skillPub.data.status?.lastSynced?.syncedAt || '—' }}</b></div>
+        </div>
+        <template v-if="!skillPub.data.inSync">
+          <div class="sub-hd" style="margin-top:12px">累积变更（截至现在，尚未发布到技能）</div>
+          <ul class="skill-pub-list">
+            <li v-for="(r, i) in skillPub.data.status?.reasons || []" :key="i">{{ r }}</li>
+          </ul>
+          <table v-if="skillPub.data.status?.paramDiff?.length" class="table backup-table" style="margin-top:8px">
+            <thead><tr><th>微调参数</th><th>技能当前值</th><th>AnkiHub 当前值</th></tr></thead>
+            <tbody>
+              <tr v-for="d in skillPub.data.status.paramDiff" :key="d.key">
+                <td class="mono">{{ d.key }}</td>
+                <td>{{ d.old === null || d.old === undefined ? '∅（未设置）' : d.old }}</td>
+                <td>{{ d.new === null || d.new === undefined ? '∅（移除）' : d.new }}</td>
+              </tr>
+            </tbody>
+          </table>
+        </template>
+        <div class="note info" style="margin-top:12px">
+          <span>i</span>
+          <div>
+            保存微调 / 切换默认资产 / 一键替换 <b>都不会</b>触发本操作。一次发布吸收截至当前的全部累积改动，按改动类型自动决定版本号（仅微调变化 → patch，默认资产 / 基础 CSS / 资产版本变化或首次 → minor）。
+          </div>
+        </div>
+        <div class="quick-actions">
+          <button class="btn primary" :disabled="skillPub.data.inSync || skillPublish.running || skillPub.loading" @click="openSkillPublishConfirm">
+            {{ skillPublish.running ? '正在发布…' : '同步并发布技能…' }}
+          </button>
+          <span class="muted small">{{ skillPub.data.inSync ? '当前已一致，无需发布' : '点击后先弹出确认框；确认前不会改动任何文件' }}</span>
+        </div>
+      </template>
+    </div>
+
+    <div v-if="skillPublish.running || skillPublish.log.length || skillPublish.result || skillPublish.err" class="glass card">
+      <div class="card-head">
+        <h3>发布日志与结果</h3>
+        <span class="desc">{{ skillPublish.running ? '正在执行发布（门禁 / 提交打标 / 同步运行副本 / 推送）…' : '已完成' }}</span>
+      </div>
+      <div v-if="skillPublish.err" class="note danger" style="margin-bottom:8px"><span>✕</span><span>{{ skillPublish.err }}</span></div>
+      <div v-if="skillPublish.result && skillPublish.result.ok" class="note ok" style="margin-bottom:8px">
+        <span>✓</span>
+        <div>
+          <b v-if="skillPublish.result.noop">已一致，无待发布改动：{{ skillPublish.result.message }}</b>
+          <b v-else>已发布 {{ skillPublish.result.tag }}（{{ skillPublish.result.bump }}：{{ skillPublish.result.bumpReason }}）</b>
+          <div v-if="skillPublish.result.pushed && skillPublish.result.push" class="small">
+            远端推送：{{ skillPublish.result.push.ok ? '成功' : '部分失败' }} · GitHub Release：{{ skillPublish.result.push.githubRelease?.ok ? '已发布' : (skillPublish.result.push.githubRelease?.reason || '未确认') }}
+          </div>
+        </div>
+      </div>
+      <pre v-if="skillPublish.log.length" class="skill-pub-log">{{ skillPublish.log.join('\n') }}</pre>
+    </div>
+
+    </div>
     </div>
 
     <!-- 微调弹窗（左参数 / 右实时前后对比） -->
@@ -1188,6 +1321,36 @@ onUnmounted(() => {
           <template v-else>
             <button class="btn primary" @click="rb.open = false">关闭</button>
           </template>
+        </div>
+      </div>
+    </div>
+
+    <!-- 技能发布确认弹窗（唯一会触发同步并发布技能的地方） -->
+    <div v-if="skillPublish.confirmOpen && skillPub.data" class="mask" @click.self="skillPublish.confirmOpen = false">
+      <div class="glass modal confirm-modal">
+        <div class="modal-hd">
+          <h3>确认同步并发布技能</h3>
+          <span class="tag blue" style="margin-left:8px">{{ skillPub.data.status?.autoBump }} 版本</span>
+          <button class="x" @click="skillPublish.confirmOpen = false">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="confirm-grid">
+            <div><span class="k">版本变化</span><b>v{{ skillPub.data.status?.skillVersion }} → v{{ skillPub.data.status?.nextVersion }}</b></div>
+            <div><span class="k">版本判定依据</span><b>{{ skillPub.data.status?.autoBump }}：{{ skillPub.data.status?.autoBumpReason }}</b></div>
+            <div><span class="k">目标资产</span><b>{{ skillPub.data.status?.assetId }} · v{{ skillPub.data.status?.assetVersion }}</b></div>
+            <div><span class="k">目标样式</span><b class="mono">md5 {{ (skillPub.data.status?.targetMd5 || '').slice(0, 8) }}… · 微调 {{ skillPub.data.status?.tweakParamCount }} 项</b></div>
+            <div class="span-all"><span class="k">将执行</span><b>写入 styles/paper/style.css 与升级说明 → 跑门禁（语法 / 单测 / 冒烟 / 样式矩阵）→ git commit + tag v{{ skillPub.data.status?.nextVersion }} → 备份并更新运行副本</b></div>
+            <div class="span-all"><span class="k">技能仓库</span><b class="mono">{{ skillPub.data.skillDir }}</b></div>
+          </div>
+          <label class="chk-inline" style="margin-top:12px;align-items:flex-start">
+            <input type="checkbox" v-model="skillPublish.pushRemote" />
+            <span>本地发布后推送到 <b>GitHub / Gitee</b> 并等待 GitHub Release（默认勾选；取消则只做本地发布，之后可手动推送）</span>
+          </label>
+          <div class="muted small" style="margin-top:8px">只有点「确认发布」才会执行；点「取消」不会改动任何文件、版本号或远端。</div>
+        </div>
+        <div class="modal-ft">
+          <button class="btn" @click="skillPublish.confirmOpen = false">取消</button>
+          <button class="btn primary" @click="confirmSkillPublish">确认发布</button>
         </div>
       </div>
     </div>
@@ -1328,6 +1491,9 @@ onUnmounted(() => {
 .confirm-mode{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;padding:8px 10px;border-radius:9px;background:rgba(10,132,255,.07);font-size:calc(12px * var(--fs-scale, 1))}
 .confirm-mode .k{color:var(--text-3)}
 .confirm-mode b{font-weight:600;color:var(--text-1)}
+.skill-pub-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.skill-pub-list{margin:6px 0 0;padding-left:18px;font-size:calc(12px * var(--fs-scale, 1));line-height:1.7;color:var(--text-2)}
+.skill-pub-log{margin:0;max-height:280px;overflow:auto;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:rgba(0,0,0,.035);font-family:ui-monospace,Menlo,monospace;font-size:calc(11px * var(--fs-scale, 1));line-height:1.6;white-space:pre-wrap;word-break:break-word}
 
 @media (max-width:1100px){
   .asset-grid{grid-template-columns:1fr}

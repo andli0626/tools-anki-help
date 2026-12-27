@@ -83,6 +83,8 @@ fn main() {
             styles::commands::style_rollback,
             styles::commands::style_set_keep_count,
             styles::commands::style_tweak_fingerprint,
+            styles::skill_publish::style_skill_status,
+            styles::skill_publish::style_skill_publish,
             sync_server::sync_server_status,
             sync_server::sync_server_enable,
             sync_server::sync_server_disable,
