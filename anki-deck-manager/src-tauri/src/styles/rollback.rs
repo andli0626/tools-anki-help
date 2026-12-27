@@ -49,11 +49,13 @@ pub struct RollbackResult {
     pub duration_ms: u64,
 }
 
-fn emit_progress(app: &AppHandle, phase: &str, done: usize, total: usize, message: &str) {
-    let _ = app.emit(
-        EVENT_ROLLBACK_PROGRESS,
-        serde_json::json!({ "phase": phase, "done": done, "total": total, "message": message }),
-    );
+fn emit_progress(app: Option<&AppHandle>, phase: &str, done: usize, total: usize, message: &str) {
+    if let Some(app) = app {
+        let _ = app.emit(
+            EVENT_ROLLBACK_PROGRESS,
+            serde_json::json!({ "phase": phase, "done": done, "total": total, "message": message }),
+        );
+    }
 }
 
 async fn live_call(action: &str, params: Value) -> Result<Value, String> {
@@ -108,7 +110,7 @@ pub fn preview(backup_id: &str) -> Result<Value, String> {
     }))
 }
 
-pub async fn execute(app: &AppHandle, req: &RollbackReq) -> Result<RollbackResult, String> {
+pub async fn execute(app: Option<&AppHandle>, req: &RollbackReq) -> Result<RollbackResult, String> {
     let t0 = Instant::now();
     let restored_at = now_string();
     let (meta, payload) = backup::read_backup(&req.backup_id)?;

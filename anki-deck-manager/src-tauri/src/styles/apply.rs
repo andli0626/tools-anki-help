@@ -157,11 +157,13 @@ pub fn now_string() -> String {
     chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
 }
 
-fn emit_progress(app: &AppHandle, phase: &str, done: usize, total: usize, message: &str) {
-    let _ = app.emit(
-        EVENT_PROGRESS,
-        serde_json::json!({ "phase": phase, "done": done, "total": total, "message": message }),
-    );
+fn emit_progress(app: Option<&AppHandle>, phase: &str, done: usize, total: usize, message: &str) {
+    if let Some(app) = app {
+        let _ = app.emit(
+            EVENT_PROGRESS,
+            serde_json::json!({ "phase": phase, "done": done, "total": total, "message": message }),
+        );
+    }
 }
 
 /// 实时读取运行中 Anki 的类型名 → id 映射。
@@ -206,8 +208,8 @@ fn read_col_stats(conn: &rusqlite::Connection) -> (i64, i64, i64) {
     (scm, notes, cards)
 }
 
-/// 执行替换。`app` 用于发送进度事件（`style://progress`）。
-pub async fn execute(app: &AppHandle, req: &ApplyReq) -> Result<ApplyResult, String> {
+/// 执行替换。`app` 用于发送进度事件（`style://progress`）；传 `None` 表示无界面调用（命令行回归测试用）。
+pub async fn execute(app: Option<&AppHandle>, req: &ApplyReq) -> Result<ApplyResult, String> {
     let t0 = Instant::now();
     let applied_at = now_string();
     let asset = assets::get(&req.asset_id)?;

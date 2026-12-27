@@ -517,7 +517,7 @@ async fn inline_media(html: &str) -> String {
 
 #[tauri::command]
 pub async fn style_apply(app: tauri::AppHandle, req: ApplyReq) -> Result<ApplyResult, String> {
-    apply::execute(&app, &req).await
+    apply::execute(Some(&app), &req).await
 }
 
 // ---------------------------------------------------------------- 备份 / 回滚 / 保留份数
@@ -540,7 +540,7 @@ pub fn style_rollback_preview(backup_id: String) -> Result<Value, String> {
 
 #[tauri::command]
 pub async fn style_rollback(app: tauri::AppHandle, req: RollbackReq) -> Result<RollbackResult, String> {
-    rollback::execute(&app, &req).await
+    rollback::execute(Some(&app), &req).await
 }
 
 #[tauri::command]
@@ -613,5 +613,100 @@ mod tests {
             ),
             Err(e) => println!("REAL_CARD_SAMPLE_ERR {e}"),
         }
+    }
+
+    /// 真实库端到端回归（默认忽略，会真实写入本机 Anki 集合并要求 Anki 运行中 + AnkiConnect）：
+    /// 模拟 → 应用（样式备份 / Anki 备份 / updateModelStyling / 回读校验 / 自动同步）→ 再模拟应为 0 变更
+    /// → 回滚（预检 + 恢复 + 校验）→ 再模拟应恢复为待替换 → 再次应用（留下最终生效状态）。
+    /// 范围默认全库；可用环境变量 `STYLE_E2E_DECKS`（`||` 分隔牌组全名，如 `云端导办||关注项目::京通小程序`）限定牌组。
+    #[test]
+    #[ignore = "会真实写入本机 Anki 集合，仅手动端到端回归"]
+    fn real_collection_apply_rollback() {
+        use crate::styles::apply::{self, ApplyReq};
+        use crate::styles::rollback::{self, RollbackReq};
+        use crate::styles::scope::ScopeReq;
+        let raw = std::env::var("STYLE_E2E_DECKS").unwrap_or_default();
+        let decks: Vec<String> = raw.split("||").map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        let scope = if decks.is_empty() {
+            None
+        } else {
+            Some(ScopeReq { mode: Some("decks".into()), deck_ids: vec![], deck_names: decks })
+        };
+        let asset = "paper-sheet-v2".to_string();
+        let sim = super::style_simulate(asset.clone(), None, scope.clone()).expect("simulate");
+        println!(
+            "E2E_SIMULATE selectedTypes={} selectedNotes={} changeTypes={} changeNotes={} alreadyTypes={} riskTypes={} riskNotes={} crossDeckTypes={} scope={}",
+            sim["selectedTypes"], sim["selectedNotes"], sim["changeTypes"], sim["changeNotes"],
+            sim["alreadyTypes"], sim["templateRisk"]["typeCount"], sim["templateRisk"]["noteCount"],
+            sim["crossDeck"]["typeCount"], sim["scopeLabel"]
+        );
+        assert_eq!(sim["changeTypes"].as_u64().unwrap_or(0) > 0, true, "模拟无可替换类型，回归无意义");
+
+        let req = ApplyReq {
+            asset_id: asset.clone(),
+            tweak: serde_json::json!({}),
+            scope: scope.clone(),
+            sync_after: true,
+            allow_template_risk: true,
+        };
+        let r1 = tauri::async_runtime::block_on(apply::execute(None, &req)).expect("apply #1");
+        println!(
+            "E2E_APPLY1 scope={} selectedTypes={} changed={} written={} changedNotes={} alreadyTypes={} riskTypes={} verifyOk={}/{} failed={} mismatch={} scm {}→{}(unchanged={}) notesUnchanged={} cardsUnchanged={} defaultSet={} backupId={:?} ankiBackup={:?} err={:?} syncRequested={} sync={:?} skip={:?} note={} durationMs={}",
+            r1.scope_label, r1.selected_types, r1.changed, r1.written, r1.changed_notes, r1.already,
+            r1.template_risk_types, r1.verify_ok, r1.verify_checked, r1.failed.len(), r1.verify_mismatch.len(),
+            r1.scm_before, r1.scm_after, r1.scm_unchanged, r1.notes_count_unchanged, r1.cards_count_unchanged,
+            r1.default_set, r1.backup_id, r1.anki_backup, r1.anki_backup_error, r1.sync_requested, r1.sync, r1.sync_skipped_reason, r1.default_note, r1.duration_ms
+        );
+        assert!(r1.failed.is_empty(), "apply #1 failed: {:?}", r1.failed);
+        assert!(r1.verify_mismatch.is_empty());
+        assert_eq!(r1.written, r1.changed);
+        assert_eq!(r1.verify_ok, r1.changed);
+        assert!(r1.scm_unchanged && r1.notes_count_unchanged && r1.cards_count_unchanged);
+        assert!(r1.default_set);
+
+        let sim_after = super::style_simulate(asset.clone(), None, scope.clone()).expect("simulate after apply");
+        println!(
+            "E2E_SIMULATE_AFTER_APPLY changeTypes={} alreadyTypes={} alreadyNotes={}",
+            sim_after["changeTypes"], sim_after["alreadyTypes"], sim_after["alreadyNotes"]
+        );
+        assert_eq!(sim_after["changeTypes"].as_u64().unwrap_or(99), 0, "应用后应无待替换类型");
+
+        let backup_id = r1.backup_id.clone().expect("backup id");
+        let pv = super::style_rollback_preview(backup_id.clone()).expect("rollback preview");
+        println!("E2E_ROLLBACK_PREVIEW {}", pv);
+
+        let rb = tauri::async_runtime::block_on(rollback::execute(
+            None,
+            &RollbackReq { backup_id: backup_id.clone(), sync_after: false },
+        ))
+        .expect("rollback");
+        println!(
+            "E2E_ROLLBACK planned={} restored={} unchanged={} failed={} mismatch={} verifyOk={}/{} defaultRestored={:?} tweakRestored={} scmUnchanged={} notesUnchanged={} cardsUnchanged={} skip={:?} durationMs={}",
+            rb.planned, rb.restored, rb.unchanged, rb.failed.len(), rb.verify_mismatch.len(), rb.verify_ok, rb.verify_checked,
+            rb.default_restored, rb.tweak_restored, rb.scm_unchanged, rb.notes_count_unchanged, rb.cards_count_unchanged, rb.sync_skipped_reason, rb.duration_ms
+        );
+        assert!(rb.failed.is_empty(), "rollback failed: {:?}", rb.failed);
+        assert!(rb.verify_mismatch.is_empty());
+        assert!(rb.scm_unchanged && rb.notes_count_unchanged && rb.cards_count_unchanged);
+
+        let sim_rb = super::style_simulate(asset.clone(), None, scope.clone()).expect("simulate after rollback");
+        println!(
+            "E2E_SIMULATE_AFTER_ROLLBACK changeTypes={} changeNotes={} alreadyTypes={}",
+            sim_rb["changeTypes"], sim_rb["changeNotes"], sim_rb["alreadyTypes"]
+        );
+        assert!(sim_rb["changeTypes"].as_u64().unwrap_or(0) > 0, "回滚后应恢复为待替换");
+
+        // 再次应用，留下最终生效的 v2 紧凑样式
+        let r2 = tauri::async_runtime::block_on(apply::execute(None, &req)).expect("apply #2");
+        println!(
+            "E2E_APPLY2 changed={} written={} verifyOk={}/{} failed={} mismatch={} scmUnchanged={} notesUnchanged={} cardsUnchanged={} defaultSet={} backupId={:?} syncRequested={} sync={:?} skip={:?} durationMs={}",
+            r2.changed, r2.written, r2.verify_ok, r2.verify_checked, r2.failed.len(), r2.verify_mismatch.len(),
+            r2.scm_unchanged, r2.notes_count_unchanged, r2.cards_count_unchanged, r2.default_set, r2.backup_id, r2.sync_requested, r2.sync, r2.sync_skipped_reason, r2.duration_ms
+        );
+        assert!(r2.failed.is_empty() && r2.verify_mismatch.is_empty());
+        assert!(r2.scm_unchanged && r2.notes_count_unchanged && r2.cards_count_unchanged);
+        let sim_final = super::style_simulate(asset, None, scope).expect("simulate final");
+        println!("E2E_SIMULATE_FINAL changeTypes={} alreadyTypes={}", sim_final["changeTypes"], sim_final["alreadyTypes"]);
+        assert_eq!(sim_final["changeTypes"].as_u64().unwrap_or(99), 0, "最终应无待替换类型");
     }
 }
