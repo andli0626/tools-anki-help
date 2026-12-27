@@ -1660,25 +1660,30 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
                 </div>
                 <div class="note warn" style="margin-top:12px"><span>⚠</span><span>{{ opReason }}</span></div>
               </div>
+            </div>
+          </div>
 
-              <div class="glass card">
-                <div class="card-head"><h3>3 · 执行</h3></div>
-                <div class="kv">
-                  <div class="kv-row"><span class="k">范围</span><span class="v">{{ selectedLabel }}</span></div>
-                  <div class="kv-row"><span class="k">操作</span><span class="v">{{ opStep }}</span></div>
-                  <div class="kv-row"><span class="k">命中</span><span class="v">{{ fmt(pickedCount) }} 张<template v-if="cardKind === 'mixed'">（新卡 {{ fmt(pickedNew) }} + 复习卡 {{ fmt(pickedDueToday) }}）</template><template v-else>（{{ kindLabel }}）</template></span></div>
-                  <div class="kv-row"><span class="k">分批</span><span class="v">{{ batch }} 张/批 · 约 {{ Math.ceil(pickedCount / batch) }} 批</span></div>
-                  <div class="kv-row"><span class="k">备份</span><span class="v"><span class="tag green">执行前自动</span></span></div>
-                </div>
-                <div style="display:flex;align-items:center;gap:8px;margin-top:12px">
-                  <span class="muted" style="font-size:calc(11px * var(--fs-scale, 1))">每批</span>
-                  <input class="input" style="width:72px" v-model.number="batch" type="number" min="1" max="500" />
-                  <span class="muted" style="font-size:calc(11px * var(--fs-scale, 1))">张</span>
-                </div>
-                <button class="btn primary" style="width:100%;margin-top:14px;height:34px" :disabled="!!(run && run.active) || pickedCount === 0" @click="doRunAction">
-                  {{ opLabel }} {{ fmt(pickedCount) }} 张{{ kindShort === '张' ? '' : kindShort }}
-                </button>
-              </div>
+          <div class="exec-dock">
+            <div class="exec-dock-info">
+              <b>
+                {{ selectedRoots.length ? `已选 ${selectedRoots.length} 个牌组` : '尚未选择牌组' }}
+                <span class="dock-arrow">→</span>{{ opStep }}<span class="dock-arrow">→</span>命中 {{ fmt(pickedCount) }} 张
+              </b>
+              <span class="exec-dock-sub">
+                <template v-if="!(run && run.active) && !selectedRoots.length">先在上方列表勾选牌组，勾选父级即包含其全部子牌组</template>
+                <template v-else-if="!(run && run.active) && pickedCount === 0">所选牌组没有符合条件的{{ kindLabel }}</template>
+                <template v-else>执行前自动整库备份 · 每批 {{ batch }} 张 · 约 {{ Math.ceil(pickedCount / Math.max(1, batch)) }} 批</template>
+              </span>
+            </div>
+            <div class="exec-dock-ctl">
+              <label class="exec-dock-batch">
+                <span class="muted">每批</span>
+                <input class="input" v-model.number="batch" type="number" min="1" max="500" />
+                <span class="muted">张</span>
+              </label>
+              <button class="btn primary exec-dock-btn" :disabled="!!(run && run.active) || pickedCount === 0" @click="doRunAction">
+                {{ run && run.active && isOpRun(run) ? `执行中 ${fmt(run.done)} / ${fmt(run.total)}…` : `${opLabel} ${fmt(pickedCount)} 张${kindShort === '张' ? '' : kindShort}` }}
+              </button>
             </div>
           </div>
         </div>
@@ -1792,9 +1797,6 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
                   <div class="kv-row"><span class="k">将移动</span><span class="v">{{ fmt(moveCount) }} 张</span></div>
                   <div class="kv-row"><span class="k">备份</span><span class="v"><span class="tag green">执行前自动</span></span></div>
                 </div>
-                <button class="btn primary" style="width:100%;margin-top:14px;height:34px" :disabled="!!(run && run.active) || !moveTarget || !moveSelList.length || !moveCount || moveTargetSame" @click="doMove">
-                  移动 {{ fmt(moveCount) }} 张卡片
-                </button>
               </div>
             </div>
           </div>
@@ -1871,9 +1873,6 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
                   <div class="kv-row"><span class="k">卡片</span><span class="v">{{ fmt(mountNode?.total || 0) }} 张</span></div>
                   <div class="kv-row"><span class="k">备份</span><span class="v"><span class="tag green">执行前自动</span></span></div>
                 </div>
-                <button class="btn primary" style="width:100%;margin-top:14px;height:34px" :disabled="!!(run && run.active) || !mountValid" @click="doMount">
-                  挂载到该分组
-                </button>
               </div>
             </div>
           </div>
@@ -1938,10 +1937,64 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
                   <div class="kv-row"><span class="k">原牌组</span><span class="v"><span class="tag red">合并后删除</span></span></div>
                   <div class="kv-row"><span class="k">备份</span><span class="v"><span class="tag green">执行前自动</span></span></div>
                 </div>
-                <button class="btn danger" style="width:100%;margin-top:14px;height:34px" :disabled="!!(run && run.active) || !mergeValid" @click="doMerge">
-                  合并 {{ fmt(mergeNode?.total || 0) }} 张并删除原分组
-                </button>
               </div>
+            </div>
+          </div>
+
+          <div v-if="groupMode === 'cards'" class="exec-dock">
+            <div class="exec-dock-info">
+              <b>
+                {{ moveSelLabel }}<span class="dock-arrow">→</span>{{ moveTarget || '未填写目标牌组' }}<span class="dock-arrow">→</span>将移动 {{ fmt(moveCount) }} 张卡片
+              </b>
+              <span class="exec-dock-sub">
+                <template v-if="!(run && run.active) && !moveSelList.length">先在上方列表勾选来源分组，勾选父级即包含其全部子牌组</template>
+                <template v-else-if="!(run && run.active) && !moveTarget">填写目标牌组（输入 :: 自动创建层级）</template>
+                <template v-else-if="!(run && run.active) && moveTargetSame">目标牌组不能是来源牌组本身</template>
+                <template v-else-if="!(run && run.active) && !moveCount">所选来源没有当前类型的卡片</template>
+                <template v-else>执行前自动整库备份 · 保留 queue、type、interval、factor、reps 与 revlog</template>
+              </span>
+            </div>
+            <div class="exec-dock-ctl">
+              <button class="btn primary exec-dock-btn" :disabled="!!(run && run.active) || !moveTarget || !moveSelList.length || !moveCount || moveTargetSame" @click="doMove">
+                移动 {{ fmt(moveCount) }} 张卡片
+              </button>
+            </div>
+          </div>
+          <div v-else-if="groupMode === 'mount'" class="exec-dock">
+            <div class="exec-dock-info">
+              <b>
+                {{ mountSel || '未选择牌组' }}<span class="dock-arrow">→</span>{{ mountPreview || '—' }}<span class="dock-arrow">→</span>子牌组 {{ fmt(mountSubCount) }} 个 · 卡片 {{ fmt(mountNode?.total || 0) }} 张
+              </b>
+              <span class="exec-dock-sub">
+                <template v-if="!(run && run.active) && !mountSel">先在上方列表点击要挂载的根牌组</template>
+                <template v-else-if="!(run && run.active) && mountParentInvalid">不能把牌组挂到它自己或它的子牌组下面</template>
+                <template v-else-if="!(run && run.active) && mountConflict">目标路径已有同名牌组，请换一个父分组</template>
+                <template v-else-if="!(run && run.active) && mountPreview === mountSel">已在当前位置，无需挂载</template>
+                <template v-else>执行前自动整库备份 · 保留子牌组结构与全部卡片进度</template>
+              </span>
+            </div>
+            <div class="exec-dock-ctl">
+              <button class="btn primary exec-dock-btn" :disabled="!!(run && run.active) || !mountValid" @click="doMount">
+                挂载到该分组
+              </button>
+            </div>
+          </div>
+          <div v-else class="exec-dock">
+            <div class="exec-dock-info">
+              <b>
+                {{ mergeSel || '未选择源分组' }}<span class="dock-arrow">→</span>{{ mergeTarget || '未选择目标牌组' }}<span class="dock-arrow">→</span>合并 {{ fmt(mergeNode?.total || 0) }} 张并删除原分组
+              </b>
+              <span class="exec-dock-sub">
+                <template v-if="!(run && run.active) && !mergeSel">先在上方列表点击源分组（含全部子牌组）</template>
+                <template v-else-if="!(run && run.active) && !mergeTarget">选择要合并进去的目标牌组</template>
+                <template v-else-if="!(run && run.active) && !mergeValid">源分组没有卡片，不能合并</template>
+                <template v-else>不可撤销 · 合并后源分组及子牌组会被删除 · 执行前自动整库备份</template>
+              </span>
+            </div>
+            <div class="exec-dock-ctl">
+              <button class="btn danger exec-dock-btn" :disabled="!!(run && run.active) || !mergeValid" @click="doMerge">
+                合并 {{ fmt(mergeNode?.total || 0) }} 张并删除原分组
+              </button>
             </div>
           </div>
         </div>
@@ -1970,12 +2023,18 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
               </tr>
             </tbody>
           </table>
-          <div style="display:flex;align-items:center;gap:8px;margin-top:12px">
-            <span class="muted" style="font-size:calc(11.5px * var(--fs-scale, 1))">已选 <b>{{ delSel.size }}</b> 个牌组 · 连带 <b>{{ fmt(delCards) }}</b> 张卡片</span>
-            <button class="btn small" style="margin-left:auto" :disabled="!decks.length" @click="setDelSelection('all')">全选 {{ decks.length }}</button>
+        </div>
+
+        <div class="exec-dock">
+          <div class="exec-dock-info">
+            <b>已选 {{ delSel.size }} 个牌组<span class="dock-arrow">→</span>连带 {{ fmt(delCards) }} 张卡片</b>
+            <span class="exec-dock-sub">{{ delSel.size ? '删除会连同卡片、复习历史与 revlog 一并移除 · 执行前自动整库备份' : '先在上方表格勾选要删除的根牌组（勾选即连带其子牌组）' }}</span>
+          </div>
+          <div class="exec-dock-ctl">
+            <button class="btn small" :disabled="!decks.length" @click="setDelSelection('all')">全选 {{ decks.length }}</button>
             <button class="btn small" :disabled="!delSel.size" @click="setDelSelection('invert')">反选</button>
             <button class="btn small" :disabled="!delSel.size" @click="setDelSelection('none')">全不选</button>
-            <button class="btn danger" :disabled="!delSel.size" @click="doDelete">删除所选牌组</button>
+            <button class="btn danger exec-dock-btn" :disabled="!delSel.size" @click="doDelete">删除所选牌组</button>
           </div>
         </div>
       </template>

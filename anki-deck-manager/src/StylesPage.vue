@@ -13,7 +13,7 @@ const loading = ref(false)
 const err = ref('')
 const catalog = ref({ assets: [], defaultAssetId: 'paper-sheet-v2', tweaks: {}, keepCount: 5, tweakDefaults: {} })
 const inv = ref(null)
-const styleTab = ref('lib')
+const styleTab = ref('quick')
 const activeAssetId = ref('')
 const deckTree = ref([])
 const deckList = ref([])
@@ -41,6 +41,14 @@ const showConfirm = ref(false)
 const riskChecked = ref(false)
 const syncAfter = ref(true)
 
+// 一键替换（按已设置的默认样式 + 全库）：独立模拟结果与确认上下文
+const ALL_SCOPE = { mode: 'all', deckIds: [], deckNames: [] }
+const quickSim = ref(null)
+const quickSimLoading = ref(false)
+const quickSimErr = ref('')
+let quickSimSeq = 0
+const applyCtx = ref(null) // { assetId, asset, sim, scope, quick }
+
 const tweak = ref({ open: false, assetId: '', asset: null, view: null })
 const backupsData = ref({ keepCount: 5, minKeep: 1, maxKeep: 20, backups: [] })
 const keepEdit = ref(5)
@@ -56,6 +64,7 @@ const assets = computed(() => catalog.value.assets || [])
 const activeAsset = computed(() => assets.value.find(a => a.id === activeAssetId.value) || assets.value[0] || null)
 const tweaks = computed(() => catalog.value.tweaks || {})
 const effectiveDefault = computed(() => catalog.value.defaultAssetId || 'paper-sheet-v2')
+const defaultAsset = computed(() => assets.value.find(a => a.id === effectiveDefault.value) || null)
 const cssDist = computed(() => inv.value?.css || {})
 
 const filteredDecks = computed(() => {
@@ -91,11 +100,22 @@ function toggleDeck(key) {
   selectedDecks.value = s
 }
 
+const confirmSim = computed(() => applyCtx.value?.sim || null)
 const canApply = computed(() => {
-  const s = sim.value
+  const s = confirmSim.value
   if (!s || s.emptyScope || s.changeTypes <= 0) return false
   if (s.templateRisk?.typeCount > 0 && !riskChecked.value) return false
   return true
+})
+
+// 一键替换主按钮是否可用 / 全库是否已一致
+const quickReady = computed(() => {
+  const s = quickSim.value
+  return !!s && !quickSimErr.value && !s.emptyScope && s.changeTypes > 0 && !quickSimLoading.value && !loading.value && !applying.value
+})
+const quickClean = computed(() => {
+  const s = quickSim.value
+  return !!s && !quickSimErr.value && !s.emptyScope && s.changeTypes <= 0
 })
 
 const savedSparseParams = assetId => {
@@ -126,7 +146,7 @@ async function init(silent = false) {
     if (!activeAssetId.value) activeAssetId.value = effectiveDefault.value
     await loadInventory()
     await loadAltBase()
-    await refreshSim()
+    await Promise.all([refreshSim(), refreshQuickSim()])
     await refreshSample()
   } catch (e) {
     err.value = String(e)
@@ -140,6 +160,36 @@ async function refreshInventoryAndBackups() {
     await Promise.all([loadCatalogAndBackups(), loadInventory()])
     keepEdit.value = backupsData.value.keepCount
   } catch (e) { err.value = String(e) }
+}
+
+// 变更后统一刷新：catalog/盘点/备份 + 一键替换汇总 + 自定义模拟与样卡
+async function refreshAllData() {
+  await refreshInventoryAndBackups()
+  await Promise.all([refreshQuickSim(), refreshSim(), refreshSample()])
+}
+
+// 一键替换汇总：始终针对「默认样式 + 已保存微调 + 全库」，与 activeAsset / 范围选择无关
+async function refreshQuickSim() {
+  const assetId = effectiveDefault.value
+  if (!assetId) return
+  const seq = ++quickSimSeq
+  quickSimLoading.value = true
+  quickSimErr.value = ''
+  try {
+    const r = await invoke('style_simulate', {
+      assetId,
+      params: null,
+      scope: ALL_SCOPE,
+    })
+    if (seq !== quickSimSeq) return
+    quickSim.value = r
+  } catch (e) {
+    if (seq !== quickSimSeq) return
+    quickSimErr.value = String(e)
+    quickSim.value = null
+  } finally {
+    if (seq === quickSimSeq) quickSimLoading.value = false
+  }
 }
 
 function scheduleSim() {
@@ -194,6 +244,7 @@ watch(activeAssetId, async () => {
   await refreshSim()
   await refreshSample()
 })
+watch(effectiveDefault, () => { refreshQuickSim() })
 watch([scopeMode, selectedDecks], scheduleSim)
 watch(scopeMode, () => { if (scopeMode.value === 'all') selectedDecks.value = new Set() })
 
@@ -204,8 +255,22 @@ async function setDefault(id) {
     await invoke('style_set_default_asset', { assetId: id })
     catalog.value = { ...catalog.value, defaultAssetId: id }
     message.success('已设为默认样式（后续替换时默认选中）')
+    await refreshQuickSim()
   } catch (e) { message.error(String(e)) }
 }
+
+// ---------------------------------------------------------------- 一键替换快捷操作
+
+function openQuickPreview() {
+  if (effectiveDefault.value) pickAsset(effectiveDefault.value)
+  scopeMode.value = 'all'
+  styleTab.value = 'sim'
+}
+function openQuickScope() { styleTab.value = 'scope' }
+function openQuickTweak() { if (defaultAsset.value) openTweak(defaultAsset.value) }
+function goBackups() { styleTab.value = 'bak' }
+function goLibrary() { styleTab.value = 'lib' }
+function retryQuickSim() { refreshQuickSim() }
 
 // ---------------------------------------------------------------- 微调（弹窗在 components/TweakModal.vue）
 
@@ -230,10 +295,7 @@ async function onTweakSaved({ view, customized }) {
   }
   tweak.value = { ...tweak.value, open: false }
   message.success(customized ? '微调已保存（尚未写入 Anki，替换后生效）' : '参数均为默认值，微调已清空')
-  if (id === activeAssetId.value) {
-    await refreshSim()
-    await refreshSample()
-  }
+  await refreshAllData()
 }
 
 async function onTweakReset() {
@@ -243,10 +305,7 @@ async function onTweakReset() {
   catalog.value = { ...catalog.value, tweaks: nextTweaks }
   tweak.value = { ...tweak.value, open: false }
   message.success('已恢复默认参数')
-  if (id === activeAssetId.value) {
-    await refreshSim()
-    await refreshSample()
-  }
+  await refreshAllData()
 }
 
 function tweakSummary(assetId) {
@@ -265,6 +324,17 @@ function tweakSummary(assetId) {
     return `${it.label}=${v}${it.unit || ''}`
   }).join(' · ')
 }
+
+// 默认样式当前已保存的微调摘要（用于一键替换 Hero）
+const defaultTweak = computed(() => {
+  const id = effectiveDefault.value
+  const t = tweaks.value[id]
+  return {
+    customized: !!(t && t.params && Object.keys(t.params).length),
+    summary: tweakSummary(id),
+  }
+})
+const latestBackup = computed(() => (backupsData.value.backups || [])[0] || null)
 
 // ---------------------------------------------------------------- 预览（手机 iframe）
 
@@ -312,36 +382,55 @@ const mockAllScale = 0.62
 // ---------------------------------------------------------------- 执行替换
 
 function openConfirm() {
-  if (!sim.value) return
-  if (sim.value.emptyScope || sim.value.changeTypes <= 0) {
+  const s = sim.value
+  if (!s) return
+  if (s.emptyScope || s.changeTypes <= 0) {
     message.info('当前范围内的笔记类型已是目标样式，无需替换（可直接设为默认样式）')
     return
   }
-  riskChecked.value = sim.value.templateRisk?.typeCount === 0
+  applyCtx.value = { assetId: activeAssetId.value, asset: activeAsset.value, sim: s, scope: scopePayload.value, quick: false }
+  riskChecked.value = s.templateRisk?.typeCount === 0
+  syncAfter.value = true
+  applyErr.value = ''
+  showConfirm.value = true
+}
+
+// 一键替换：目标恒为「默认样式（含已保存微调）」、范围恒为全库
+function openQuickConfirm() {
+  const s = quickSim.value
+  if (!s || quickSimLoading.value || applying.value) return
+  if (s.emptyScope || s.changeTypes <= 0) {
+    message.info('全库笔记类型已是默认样式，无需替换')
+    return
+  }
+  applyCtx.value = { assetId: effectiveDefault.value, asset: defaultAsset.value, sim: s, scope: ALL_SCOPE, quick: true }
+  riskChecked.value = s.templateRisk?.typeCount === 0
   syncAfter.value = true
   applyErr.value = ''
   showConfirm.value = true
 }
 
 async function doApply() {
-  if (!canApply.value || applying.value) return
+  const ctx = applyCtx.value
+  if (!canApply.value || applying.value || !ctx) return
   applying.value = true
   applyErr.value = ''
-  progress.value = { phase: 'prepare', done: 0, total: sim.value.changeTypes, message: '准备执行…' }
+  progress.value = { phase: 'prepare', done: 0, total: ctx.sim.changeTypes, message: '准备执行…' }
   showConfirm.value = false
   try {
     const res = await invoke('style_apply', {
       req: {
-        assetId: activeAssetId.value,
-        tweak: savedSparseParams(activeAssetId.value),
-        scope: scopePayload.value,
+        assetId: ctx.assetId,
+        tweak: savedSparseParams(ctx.assetId),
+        scope: ctx.scope,
         syncAfter: syncAfter.value,
-        allowTemplateRisk: risky.value,
+        allowTemplateRisk: (ctx.sim.templateRisk?.typeCount || 0) > 0,
       },
     })
     applyResult.value = res
+    const verb = ctx.quick ? '已按默认样式替换' : '已替换'
     if (res.written > 0 && res.failed.length === 0) {
-      message.success(`已替换 ${res.written} 个笔记类型（${fmt(res.changedNotes)} 条笔记）`)
+      message.success(`${verb} ${res.written} 个笔记类型（${fmt(res.changedNotes)} 条笔记）`)
       emit('changed')
     } else if (res.written > 0) {
       message.warning(`部分完成：成功 ${res.written} 个，失败 ${res.failed.length} 个`)
@@ -349,9 +438,7 @@ async function doApply() {
     } else {
       message.info(res.defaultNote || '没有类型需要写入')
     }
-    await refreshInventoryAndBackups()
-    await refreshSim()
-    await refreshSample()
+    await refreshAllData()
   } catch (e) {
     applyErr.value = String(e)
     message.error(String(e))
@@ -361,8 +448,8 @@ async function doApply() {
   }
 }
 
-// 确认弹窗里是否开启了“模板风险放行”（与 canApply 同源）
-const risky = computed(() => sim.value?.templateRisk?.typeCount > 0)
+// 确认弹窗里是否开启了“模板风险放行”（与 canApply 同源，按当前确认上下文判断）
+const risky = computed(() => (confirmSim.value?.templateRisk?.typeCount || 0) > 0)
 
 const phaseLabel = p => ({
   prepare: '读取快照与核对',
@@ -420,9 +507,7 @@ async function doRollback() {
     } else {
       message.warning(`部分回滚：成功 ${res.restored} 个，失败 ${res.failed.length} 个`)
     }
-    await refreshInventoryAndBackups()
-    await refreshSim()
-    await refreshSample()
+    await refreshAllData()
   } catch (e) {
     rb.value.err = String(e)
     message.error(String(e))
@@ -453,11 +538,21 @@ onUnmounted(() => {
         <div class="desc">三套内置 paper-sheet 样式 · 参数微调 · 替换前模拟对比 · 一键全量或指定牌组替换 · 备份回滚 · 替换后自动同步</div>
       </div>
       <div class="right">
+        <button
+          v-if="styleTab !== 'quick'"
+          class="btn primary"
+          :disabled="!quickReady || applying"
+          :title="quickClean ? '全库笔记类型已是默认样式' : '按已设置的默认样式（含已保存微调）替换全库笔记样式'"
+          @click="openQuickConfirm"
+        >
+          {{ applying ? '正在替换…' : (quickClean ? '全库已是默认样式' : (quickSimLoading ? '正在核对全库…' : '一键替换为默认样式')) }}
+        </button>
         <button class="btn" :disabled="loading" @click="init()">刷新</button>
       </div>
     </div>
 
     <div class="tabs m-tabs" role="tablist" aria-label="笔记样式分区">
+      <button role="tab" class="tab" :class="{ on: styleTab === 'quick' }" :aria-selected="styleTab === 'quick'" @click="styleTab = 'quick'">一键替换</button>
       <button role="tab" class="tab" :class="{ on: styleTab === 'lib' }" :aria-selected="styleTab === 'lib'" @click="styleTab = 'lib'">样式库</button>
       <button role="tab" class="tab" :class="{ on: styleTab === 'scope' }" :aria-selected="styleTab === 'scope'" @click="styleTab = 'scope'">替换范围</button>
       <button role="tab" class="tab" :class="{ on: styleTab === 'sim' }" :aria-selected="styleTab === 'sim'" @click="styleTab = 'sim'">模拟对比与执行</button>
@@ -465,10 +560,140 @@ onUnmounted(() => {
     </div>
 
     <div v-if="err" class="note danger" style="margin-bottom:12px"><span>✕</span><span>{{ err }}</span></div>
-    <div class="tab-panels">
-    <div v-show="styleTab === 'lib'" class="tab-panel">
 
-    <!-- 1. 库内盘点 -->
+    <!-- 执行进度（任意 Tab 可见） -->
+    <div v-if="applying" class="progress-card shared-progress">
+      <div class="sub-hd">{{ phaseLabel(progress?.phase) }}</div>
+      <div class="bar-wrap"><i :style="{ width: progressPercent + '%' }"></i></div>
+      <div class="progress-meta">
+        <span>{{ progress?.message || '正在处理…' }}</span>
+        <span>{{ progress?.total ? `${progress?.done || 0} / ${progress.total}` : '' }}</span>
+      </div>
+    </div>
+    <div v-if="applyErr" class="note danger" style="margin-bottom:12px"><span>✕</span><span>{{ applyErr }}</span></div>
+
+    <!-- 执行结果（任意 Tab 可见） -->
+    <div v-if="applyResult" class="glass card" style="margin-bottom:12px">
+      <div class="card-head">
+        <h3>执行结果</h3>
+        <span class="desc">{{ applyResult.assetName }} · {{ applyResult.scopeLabel }} · {{ applyResult.appliedAt }}</span>
+        <div class="right">
+          <span class="tag" :class="applyResult.failed.length === 0 ? 'green' : 'warn'">{{ applyResult.failed.length === 0 ? '全部完成' : '部分失败' }}</span>
+          <button class="btn small" @click="closeResult">关闭</button>
+        </div>
+      </div>
+      <div class="result-grid">
+        <div><span class="k">已替换类型</span><b>{{ fmt(applyResult.written) }} / 计划 {{ fmt(applyResult.changed) }} 个</b></div>
+        <div><span class="k">影响笔记</span><b>{{ fmt(applyResult.changedNotes) }} 条</b></div>
+        <div><span class="k">原本已是目标样式</span><b>{{ fmt(applyResult.already) }} 个类型 / {{ fmt(applyResult.alreadyNotes) }} 条</b></div>
+        <div><span class="k">回读校验</span><b :class="applyResult.verifyOk === applyResult.verifyChecked ? 'ok-txt' : 'bad-txt'">{{ applyResult.verifyOk }} / {{ applyResult.verifyChecked }} 一致</b></div>
+        <div><span class="k">scm（未抬升）</span><b :class="applyResult.scmUnchanged ? 'ok-txt' : 'bad-txt'">{{ applyResult.scmBefore }} → {{ applyResult.scmAfter }}</b></div>
+        <div><span class="k">notes / cards 行数</span><b :class="applyResult.notesCountUnchanged && applyResult.cardsCountUnchanged ? 'ok-txt' : 'bad-txt'">{{ applyResult.notesCountUnchanged && applyResult.cardsCountUnchanged ? '未变' : '发生变化' }}</b></div>
+        <div><span class="k">样式备份</span><b class="mono">{{ applyResult.backupId || '—' }}</b></div>
+        <div><span class="k">Anki 自带备份</span><b class="mono" :class="{ 'bad-txt': applyResult.ankiBackupError }">{{ applyResult.ankiBackup || (applyResult.ankiBackupError ? '创建失败' : '—') }}</b></div>
+        <div><span class="k">耗时</span><b>{{ (applyResult.durationMs / 1000).toFixed(1) }} s</b></div>
+        <div class="span-all"><span class="k">默认样式 / 参数</span><b>{{ applyResult.defaultNote }}</b></div>
+        <div class="span-all"><span class="k">自动同步</span>
+          <b v-if="applyResult.sync" :class="applyResult.sync.ok ? 'ok-txt' : 'bad-txt'">
+            {{ applyResult.sync.ok ? `已同步 · ${applyResult.sync.message}` : `同步失败（不回滚）· ${applyResult.sync.message}` }}
+          </b>
+          <b v-else class="muted">{{ applyResult.syncSkippedReason || '未触发同步' }}</b>
+        </div>
+        <div v-if="applyResult.ankiBackupError" class="span-all"><span class="k">Anki 备份说明</span><b class="bad-txt">{{ applyResult.ankiBackupError }}</b></div>
+      </div>
+      <div v-if="applyResult.failed?.length" class="note danger" style="margin-top:10px">
+        <span>✕</span>
+        <div>
+          <b>失败类型（{{ applyResult.failed.length }} 个）：</b>
+          <div v-for="f in applyResult.failed" :key="f.name" class="small">{{ f.name }} — {{ f.error }}</div>
+        </div>
+      </div>
+      <div v-if="applyResult.verifyMismatch?.length" class="note warn" style="margin-top:8px">
+        <span>!</span><span>回读不一致类型：{{ applyResult.verifyMismatch.join('、') }}</span>
+      </div>
+    </div>
+
+    <div class="tab-panels">
+
+    <div v-show="styleTab === 'quick'" class="tab-panel">
+
+    <!-- 0. 一键替换（按默认样式 · 全库） -->
+    <div class="glass card quick-hero" style="margin-bottom:12px">
+      <div class="card-head">
+        <h3>按默认样式一键替换（全库）</h3>
+        <span class="desc">目标固定为「已设置的默认样式 + 已保存微调」，一次替换库内全部有笔记的笔记类型</span>
+        <div class="right">
+          <button class="btn small" :disabled="quickSimLoading" @click="retryQuickSim">{{ quickSimLoading ? '核对中…' : '重新核对' }}</button>
+        </div>
+      </div>
+
+      <div class="quick-style">
+        <div class="quick-title">
+          <span class="quick-dot"></span>
+          <b>{{ defaultAsset?.name || effectiveDefault }}</b>
+          <span v-if="defaultAsset?.shortName" class="tag blue">{{ defaultAsset.shortName }}</span>
+          <span v-if="defaultTweak.customized" class="tag warn">已微调</span>
+          <span v-else class="tag outline">未微调</span>
+          <span v-if="inv?.defaultSource" class="muted small">{{ inv.defaultSource === 'user' ? '用户指定' : '清单默认' }}</span>
+        </div>
+        <div v-if="defaultTweak.customized" class="quick-tweak" :title="defaultTweak.summary">
+          <span class="tag warn">微调生效中</span>
+          <span class="mono muted small">{{ defaultTweak.summary || '—' }}</span>
+        </div>
+        <div class="quick-facts muted small">
+          <span>资产 <span class="mono">{{ effectiveDefault }}</span></span>
+          <template v-if="quickSim">
+            <span class="dot">·</span>
+            <span>目标 CSS {{ fmt(quickSim.targetChars) }} 字符 · <span class="mono">md5 {{ (quickSim.targetMd5 || '').slice(0, 8) }}</span><template v-if="quickSim.tweakOverridden"> · 含微调参数</template></span>
+          </template>
+          <template v-else-if="defaultAsset">
+            <span class="dot">·</span>
+            <span>{{ fmt(defaultAsset.chars) }} 字符 · <span class="mono">md5 {{ defaultAsset.md5.slice(0, 8) }}</span></span>
+          </template>
+        </div>
+      </div>
+
+      <div v-if="quickSim && !quickSimErr" class="stats quick-kpis">
+        <div class="stat hi"><div class="k">将替换</div><div class="v">{{ fmt(quickSim.changeTypes) }} <span class="unit">个类型</span></div><div class="s"><b>{{ fmt(quickSim.changeNotes) }}</b> 条笔记</div></div>
+        <div class="stat"><div class="k">已是目标样式（跳过）</div><div class="v">{{ fmt(quickSim.alreadyTypes) }} <span class="unit">个类型</span></div><div class="s">{{ fmt(quickSim.alreadyNotes) }} 条笔记</div></div>
+        <div class="stat" :class="{ warn: (quickSim.templateRisk?.typeCount || 0) > 0 }"><div class="k">模板兼容提示</div><div class="v">{{ fmt(quickSim.templateRisk?.typeCount || 0) }} <span class="unit">个非 sheet 模板</span></div><div class="s">{{ fmt(quickSim.templateRisk?.noteCount || 0) }} 条笔记 · {{ (quickSim.templateRisk?.typeCount || 0) > 0 ? '确认时需勾选同意' : '无需额外确认' }}</div></div>
+      </div>
+      <div v-else-if="quickSimErr" class="note danger quick-note"><span>✕</span><span>全库核对失败：{{ quickSimErr }}</span><button class="btn small" style="margin-left:auto" :disabled="quickSimLoading" @click="retryQuickSim">重试</button></div>
+      <div v-else class="stats quick-kpis quick-skel"><div class="stat"><div class="k">正在核对全库…</div><div class="v">—</div><div class="s">读取只读快照 · 计算将替换类型与模板兼容性</div></div></div>
+
+      <div v-if="quickClean" class="note ok quick-note"><span>✓</span><span>全库笔记类型已是默认样式（{{ fmt(quickSim.selectedTypes) }} 个类型 / {{ fmt(quickSim.selectedNotes) }} 条笔记），无需替换。</span></div>
+      <div v-else-if="quickSim && (quickSim.templateRisk?.typeCount || 0) > 0" class="note warn quick-note">
+        <span>!</span>
+        <span>其中 <b>{{ fmt(quickSim.templateRisk.typeCount) }} 个模板不含 &lt;div class="sheet"&gt;（{{ fmt(quickSim.templateRisk.noteCount) }} 条笔记）</b>，替换后仅统一 CSS、不呈现双卡版式；确认替换时需勾选同意：{{ quickSim.templateRisk.typeNames?.join('、') }}</span>
+      </div>
+      <div v-else-if="quickSim?.emptyScope" class="note warn quick-note"><span>!</span><span>库内暂无可替换的笔记类型（请确认 Anki 集合可读取）。</span></div>
+
+      <div class="quick-actions">
+        <button class="btn primary quick-go" :disabled="!quickReady || applying" @click="openQuickConfirm">
+          {{ applying ? '正在替换…' : (quickClean ? '全库已是默认样式' : (quickSimLoading ? '正在核对全库…' : '一键替换为默认样式…')) }}
+        </button>
+        <button class="btn" @click="openQuickPreview">先看替换前后对比</button>
+        <button class="btn" :disabled="!defaultAsset" @click="openQuickTweak">微调默认样式</button>
+        <button class="btn" @click="openQuickScope">只替换指定牌组</button>
+        <button class="btn" @click="goLibrary">换默认样式</button>
+      </div>
+      <div class="quick-hint muted small">
+        执行前自动保存样式备份与 Anki 整库备份 → 逐类型写入 → 回读校验 → 设为默认并自动同步；可在「备份与记录」一键回滚。
+      </div>
+
+      <div class="quick-recent">
+        <template v-if="latestBackup">
+          <span>最近一次备份：<b>{{ latestBackup.createdAt }}</b> · {{ latestBackup.assetName }} · {{ fmt(latestBackup.totals?.notetypes) }} 个类型 / {{ fmt(latestBackup.totals?.notes) }} 条笔记</span>
+          <span class="sp"></span>
+          <button class="btn small" @click="goBackups">查看备份 / 回滚 →</button>
+        </template>
+        <template v-else>
+          <span>还没有替换记录；首次替换会自动创建样式备份与 Anki 整库备份。</span>
+        </template>
+      </div>
+    </div>
+
+    <!-- 库内盘点 -->
     <div class="glass card" style="margin-bottom:12px">
       <div class="card-head">
         <h3>库内样式盘点</h3>
@@ -485,6 +710,10 @@ onUnmounted(() => {
       </div>
       <div v-else class="empty">加载中…</div>
     </div>
+
+    </div>
+
+    <div v-show="styleTab === 'lib'" class="tab-panel">
 
     <!-- 2. 样式库 -->
     <div class="glass card" style="margin-bottom:12px">
@@ -795,60 +1024,8 @@ onUnmounted(() => {
             {{ applying ? '正在替换…' : (sim.changeTypes > 0 ? '开始替换…' : '设为默认并应用') }}
           </button>
         </div>
-
-        <!-- 执行进度 -->
-        <div v-if="applying" class="progress-card">
-          <div class="sub-hd">{{ phaseLabel(progress?.phase) }}</div>
-          <div class="bar-wrap"><i :style="{ width: progressPercent + '%' }"></i></div>
-          <div class="progress-meta">
-            <span>{{ progress?.message || '正在处理…' }}</span>
-            <span>{{ progress?.total ? `${progress.done || 0} / ${progress.total}` : '' }}</span>
-          </div>
-        </div>
-        <div v-if="applyErr" class="note danger" style="margin-top:10px"><span>✕</span><span>{{ applyErr }}</span></div>
       </template>
       <div v-else-if="!simLoading" class="empty">选择样式与范围后自动模拟</div>
-    </div>
-
-    <!-- 5. 执行结果 -->
-    <div v-if="applyResult" class="glass card" style="margin-bottom:12px">
-      <div class="card-head">
-        <h3>执行结果</h3>
-        <span class="desc">{{ applyResult.assetName }} · {{ applyResult.scopeLabel }} · {{ applyResult.appliedAt }}</span>
-        <div class="right">
-          <span class="tag" :class="applyResult.failed.length === 0 ? 'green' : 'warn'">{{ applyResult.failed.length === 0 ? '全部完成' : '部分失败' }}</span>
-          <button class="btn small" @click="closeResult">关闭</button>
-        </div>
-      </div>
-      <div class="result-grid">
-        <div><span class="k">已替换类型</span><b>{{ fmt(applyResult.written) }} / 计划 {{ fmt(applyResult.changed) }} 个</b></div>
-        <div><span class="k">影响笔记</span><b>{{ fmt(applyResult.changedNotes) }} 条</b></div>
-        <div><span class="k">原本已是目标样式</span><b>{{ fmt(applyResult.already) }} 个类型 / {{ fmt(applyResult.alreadyNotes) }} 条</b></div>
-        <div><span class="k">回读校验</span><b :class="applyResult.verifyOk === applyResult.verifyChecked ? 'ok-txt' : 'bad-txt'">{{ applyResult.verifyOk }} / {{ applyResult.verifyChecked }} 一致</b></div>
-        <div><span class="k">scm（未抬升）</span><b :class="applyResult.scmUnchanged ? 'ok-txt' : 'bad-txt'">{{ applyResult.scmBefore }} → {{ applyResult.scmAfter }}</b></div>
-        <div><span class="k">notes / cards 行数</span><b :class="applyResult.notesCountUnchanged && applyResult.cardsCountUnchanged ? 'ok-txt' : 'bad-txt'">{{ applyResult.notesCountUnchanged && applyResult.cardsCountUnchanged ? '未变' : '发生变化' }}</b></div>
-        <div><span class="k">样式备份</span><b class="mono">{{ applyResult.backupId || '—' }}</b></div>
-        <div><span class="k">Anki 自带备份</span><b class="mono" :class="{ 'bad-txt': applyResult.ankiBackupError }">{{ applyResult.ankiBackup || (applyResult.ankiBackupError ? '创建失败' : '—') }}</b></div>
-        <div><span class="k">耗时</span><b>{{ (applyResult.durationMs / 1000).toFixed(1) }} s</b></div>
-        <div class="span-all"><span class="k">默认样式 / 参数</span><b>{{ applyResult.defaultNote }}</b></div>
-        <div class="span-all"><span class="k">自动同步</span>
-          <b v-if="applyResult.sync" :class="applyResult.sync.ok ? 'ok-txt' : 'bad-txt'">
-            {{ applyResult.sync.ok ? `已同步 · ${applyResult.sync.message}` : `同步失败（不回滚）· ${applyResult.sync.message}` }}
-          </b>
-          <b v-else class="muted">{{ applyResult.syncSkippedReason || '未触发同步' }}</b>
-        </div>
-        <div v-if="applyResult.ankiBackupError" class="span-all"><span class="k">Anki 备份说明</span><b class="bad-txt">{{ applyResult.ankiBackupError }}</b></div>
-      </div>
-      <div v-if="applyResult.failed?.length" class="note danger" style="margin-top:10px">
-        <span>✕</span>
-        <div>
-          <b>失败类型（{{ applyResult.failed.length }} 个）：</b>
-          <div v-for="f in applyResult.failed" :key="f.name" class="small">{{ f.name }} — {{ f.error }}</div>
-        </div>
-      </div>
-      <div v-if="applyResult.verifyMismatch?.length" class="note warn" style="margin-top:8px">
-        <span>!</span><span>回读不一致类型：{{ applyResult.verifyMismatch.join('、') }}</span>
-      </div>
     </div>
 
     </div>
@@ -899,40 +1076,44 @@ onUnmounted(() => {
     />
 
     <!-- 替换确认弹窗 -->
-    <div v-if="showConfirm && sim" class="mask" @click.self="showConfirm = false">
+    <div v-if="showConfirm && applyCtx && confirmSim" class="mask" @click.self="showConfirm = false">
       <div class="glass modal confirm-modal">
         <div class="modal-hd">
-          <h3>确认执行替换</h3>
-          <span class="tag blue" style="margin-left:8px">{{ activeAsset?.shortName }}</span>
+          <h3>{{ applyCtx.quick ? '确认一键替换为默认样式' : '确认执行替换' }}</h3>
+          <span class="tag blue" style="margin-left:8px">{{ applyCtx.asset?.shortName }}</span>
           <button class="x" @click="showConfirm = false">✕</button>
         </div>
         <div class="modal-body">
+          <div class="confirm-mode">
+            <span class="k">执行方式</span>
+            <b>{{ applyCtx.quick ? '一键替换 · 默认样式 · 全库' : '自定义目标与范围' }}</b>
+          </div>
           <div class="confirm-grid">
-            <div><span class="k">目标样式</span><b>{{ activeAsset?.name }}<template v-if="sim.tweakOverridden">（含微调）</template></b></div>
-            <div><span class="k">替换范围</span><b>{{ sim.scopeLabel }}</b></div>
-            <div><span class="k">将替换</span><b>{{ fmt(sim.changeTypes) }} 个类型 / {{ fmt(sim.changeNotes) }} 条笔记</b></div>
-            <div><span class="k">已是目标样式</span><b>{{ fmt(sim.alreadyTypes) }} 个类型 / {{ fmt(sim.alreadyNotes) }} 条笔记</b></div>
-            <div><span class="k">目标 CSS</span><b class="mono">{{ fmt(sim.targetChars) }} 字符 · md5 {{ sim.targetMd5.slice(0, 8) }} · sha1 {{ sim.targetSha1_8 }}</b></div>
-            <div><span class="k">样式备份保留</span><b>{{ sim.keepCount }} 份（超出清理最旧）</b></div>
+            <div><span class="k">目标样式</span><b>{{ applyCtx.asset?.name || applyCtx.assetId }}<template v-if="confirmSim.tweakOverridden">（含微调）</template></b></div>
+            <div><span class="k">替换范围</span><b>{{ confirmSim.scopeLabel }}</b></div>
+            <div><span class="k">将替换</span><b>{{ fmt(confirmSim.changeTypes) }} 个类型 / {{ fmt(confirmSim.changeNotes) }} 条笔记</b></div>
+            <div><span class="k">已是目标样式</span><b>{{ fmt(confirmSim.alreadyTypes) }} 个类型 / {{ fmt(confirmSim.alreadyNotes) }} 条笔记</b></div>
+            <div><span class="k">目标 CSS</span><b class="mono">{{ fmt(confirmSim.targetChars) }} 字符 · md5 {{ confirmSim.targetMd5.slice(0, 8) }} · sha1 {{ confirmSim.targetSha1_8 }}</b></div>
+            <div><span class="k">样式备份保留</span><b>{{ confirmSim.keepCount }} 份（超出清理最旧）</b></div>
           </div>
 
-          <template v-if="sim.groups?.length">
+          <template v-if="confirmSim.groups?.length">
             <div class="sub-hd" style="margin-top:12px">将变更分组</div>
             <div class="group-row">
-              <span v-for="g in sim.groups" :key="g.label" class="tag" :class="g.label === 'paper-sheet 家族' ? 'green' : 'warn'">{{ g.label }} · {{ fmt(g.typeCount) }} 个类型 / {{ fmt(g.noteCount) }} 条笔记</span>
+              <span v-for="g in confirmSim.groups" :key="g.label" class="tag" :class="g.label === 'paper-sheet 家族' ? 'green' : 'warn'">{{ g.label }} · {{ fmt(g.typeCount) }} 个类型 / {{ fmt(g.noteCount) }} 条笔记</span>
             </div>
           </template>
 
-          <div v-if="(sim.crossDeck?.typeCount || 0) > 0" class="note warn" style="margin-top:10px">
+          <div v-if="(confirmSim.crossDeck?.typeCount || 0) > 0" class="note warn" style="margin-top:10px">
             <span>⇄</span>
-            <span>跨牌组连带：{{ fmt(sim.crossDeck.typeCount) }} 个类型在范围外还有 {{ fmt(sim.crossDeck.outsideNotes) }} 条笔记 / {{ fmt(sim.crossDeck.outsideCards) }} 张卡片会一并变化。</span>
+            <span>跨牌组连带：{{ fmt(confirmSim.crossDeck.typeCount) }} 个类型在范围外还有 {{ fmt(confirmSim.crossDeck.outsideNotes) }} 条笔记 / {{ fmt(confirmSim.crossDeck.outsideCards) }} 张卡片会一并变化。</span>
           </div>
 
-          <div v-if="(sim.templateRisk?.typeCount || 0) > 0" class="note danger" style="margin-top:10px">
+          <div v-if="(confirmSim.templateRisk?.typeCount || 0) > 0" class="note danger" style="margin-top:10px">
             <span>!</span>
             <div>
-              <b>{{ fmt(sim.templateRisk.typeCount) }} 个类型的模板不含 &lt;div class="sheet"&gt;（{{ fmt(sim.templateRisk.noteCount) }} 条笔记）</b>，替换后不会呈现双卡版式，只会统一 CSS。
-              <div class="small" style="margin-top:4px">{{ sim.templateRisk.typeNames.join('、') }}<template v-if="sim.templateRisk.typeCount > sim.templateRisk.typeNames.length"> 等</template></div>
+              <b>{{ fmt(confirmSim.templateRisk.typeCount) }} 个类型的模板不含 &lt;div class="sheet"&gt;（{{ fmt(confirmSim.templateRisk.noteCount) }} 条笔记）</b>，替换后不会呈现双卡版式，只会统一 CSS。
+              <div class="small" style="margin-top:4px">{{ confirmSim.templateRisk.typeNames.join('、') }}<template v-if="confirmSim.templateRisk.typeCount > confirmSim.templateRisk.typeNames.length"> 等</template></div>
               <label class="chk-inline" style="margin-top:8px"><input type="checkbox" v-model="riskChecked" /><span>我已知悉并同意包含这些非 sheet 模板类型</span></label>
             </div>
           </div>
@@ -949,7 +1130,7 @@ onUnmounted(() => {
         </div>
         <div class="modal-ft">
           <button class="btn" @click="showConfirm = false">取消</button>
-          <button class="btn primary" :disabled="!canApply" @click="doApply">确认开始替换</button>
+          <button class="btn primary" :disabled="!canApply" @click="doApply">{{ applyCtx.quick ? '确认一键替换' : '确认开始替换' }}</button>
         </div>
       </div>
     </div>
@@ -1123,10 +1304,38 @@ onUnmounted(() => {
 .all-lbl{flex:0 0 120px;display:flex;flex-direction:column;gap:4px;font-size:calc(12px * var(--fs-scale, 1));line-height:1.5}
 .all-frames{display:flex;gap:10px;flex-wrap:wrap}
 .af{display:flex;flex-direction:column;gap:4px;align-items:flex-start}
+/* ---- 一键替换（默认样式 · 全库）Hero ---- */
+.quick-hero{display:flex;flex-direction:column}
+.quick-style{display:flex;flex-direction:column;gap:6px;padding:12px 14px;border:1px solid var(--border);border-radius:12px;background:linear-gradient(180deg,rgba(10,132,255,.055),rgba(255,255,255,.35))}
+.quick-title{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:calc(15px * var(--fs-scale, 1))}
+.quick-title b{font-weight:650;letter-spacing:-.2px}
+.quick-dot{width:8px;height:8px;border-radius:99px;background:#0a84ff;box-shadow:0 0 0 3px rgba(10,132,255,.16);flex:0 0 auto}
+.quick-tweak{display:flex;align-items:flex-start;gap:8px;min-width:0}
+.quick-tweak .mono{word-break:break-all;line-height:1.55}
+.quick-facts{display:flex;flex-wrap:wrap;align-items:center;gap:4px 6px;line-height:1.6}
+.quick-kpis{grid-template-columns:repeat(3,minmax(0,1fr));margin-top:12px;margin-bottom:0}
+.quick-kpis .stat .s{font-size:calc(11.5px * var(--fs-scale, 1))}
+.quick-kpis .stat.hi{border-color:rgba(200,146,63,.45);background:rgba(253,243,221,.65)}
+.quick-kpis .stat.warn{border-color:rgba(255,159,10,.45);background:rgba(255,159,10,.08)}
+.quick-skel .stat{opacity:.75}
+.quick-note{margin-top:10px;align-items:flex-start}
+.quick-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:14px}
+.quick-go{min-width:188px;height:36px;font-weight:600}
+.quick-hint{margin-top:8px;line-height:1.6}
+.quick-recent{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px;padding-top:10px;border-top:1px dashed var(--line-2);font-size:calc(12px * var(--fs-scale, 1));color:var(--text-3)}
+.quick-recent .sp{flex:1;min-width:0}
+.shared-progress{margin:0 0 12px}
+.confirm-mode{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;padding:8px 10px;border-radius:9px;background:rgba(10,132,255,.07);font-size:calc(12px * var(--fs-scale, 1))}
+.confirm-mode .k{color:var(--text-3)}
+.confirm-mode b{font-weight:600;color:var(--text-1)}
+
 @media (max-width:1100px){
   .asset-grid{grid-template-columns:1fr}
   .scope-grid,.pair-grid,.preview-cols{grid-template-columns:1fr}
   .kpi-row{grid-template-columns:repeat(2,minmax(0,1fr))}
   .result-grid,.confirm-grid{grid-template-columns:1fr 1fr}
+}
+@media (max-width:760px){
+  .quick-kpis{grid-template-columns:1fr}
 }
 </style>
