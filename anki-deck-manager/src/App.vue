@@ -7,7 +7,11 @@ import { listen } from '@tauri-apps/api/event'
 import { getVersion } from '@tauri-apps/api/app'
 import { check as checkForUpdate } from '@tauri-apps/plugin-updater'
 import { relaunch } from '@tauri-apps/plugin-process'
+import { open as openFolderDialog } from '@tauri-apps/plugin-dialog'
 import { message, dialog } from './ui'
+import OptimizePage from './OptimizePage.vue'
+import SyncServerPage from './SyncServerPage.vue'
+import { useAutoSyncAfterManage } from './syncSettings.js'
 
 const appWin = getCurrentWindow()
 
@@ -17,13 +21,99 @@ const open = ref(new Set())
 const selected = ref(new Set())
 // 状态设置的选择范围默认折叠，只展开用户点开的子树
 const statusOpen = ref(new Set())
+// 选择范围筛选：关键词（匹配完整路径）+ 仅看有卡牌
+const statusQuery = ref('')
+const statusOnlyCards = ref(false)
 const health = ref({ connected: false, api: 0, collection: '', deckCount: 0 })
+// 自建同步服务状态（全局联动：侧栏连接卡 / 标题栏胶囊 / 概览环境与安全 / 牌组页脚）
+const selfsync = ref(null)
+const targetInfo = computed(() => selfsync.value?.current_target || null)
+const targetKind = computed(() => targetInfo.value?.kind || 'unknown')
+const isSelfHostedTarget = computed(() => targetKind.value === 'local' || targetKind.value === 'third_party')
+const targetShortLabel = computed(() => {
+  const k = targetKind.value
+  if (k === 'ankiweb') return 'AnkiWeb'
+  if (k === 'local') return '本机自建'
+  if (k === 'third_party') return (targetInfo.value?.label || '三方自建').replace('三方自建 · ', '三方 · ')
+  if (k === 'other') return '自定义目标'
+  return '同步目标'
+})
+const syncOn = computed(() => targetKind.value === 'local')
+const syncAlive = computed(() => !!selfsync.value?.service?.alive)
+const syncActive = computed(() => isSelfHostedTarget.value)
+const syncTagMeta = computed(() => {
+  const k = targetKind.value
+  if (k === 'local') return { text: '本机自建', cls: 'green' }
+  if (k === 'third_party') return { text: '三方自建', cls: 'green' }
+  if (k === 'ankiweb') return { text: 'AnkiWeb', cls: 'blue' }
+  if (k === 'other') return { text: '自定义地址', cls: 'warn' }
+  return { text: '未检测', cls: 'outline' }
+})
+const syncShortLabel = computed(() => targetShortLabel.value)
+// 侧栏显示的目标地址：本机托管显示回环地址，三方/其他显示实际服务地址
+const syncAddr = computed(() => {
+  if (targetKind.value === 'third_party' || targetKind.value === 'other') {
+    return String(targetInfo.value?.url || '').replace(/^https?:\/\//, '').replace(/\/$/, '')
+  }
+  const host = String(selfsync.value?.service?.host || '')
+  const shown = !host || host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host
+  return `${shown}:${selfsync.value?.service?.port || 27701}`
+})
+const autoSyncState = useAutoSyncAfterManage()
+const autoSyncAfterManage = autoSyncState.enabled
+const syncingTarget = ref(false)
+let autoSyncTimer = null
+
+async function syncNowToTarget(silent = false) {
+  if (syncingTarget.value) return
+  syncingTarget.value = true
+  try {
+    const r = await invoke('sync_server_sync_now')
+    if (r?.ok) {
+      if (!silent) message.success(`已同步到${r.target_label || '当前服务'}`)
+      await refreshDecks()
+    } else if (silent) {
+      message.warning(`自动同步未完成：${r?.message || '请稍后手动点击「同步到当前服务」'}`)
+    } else {
+      message.warning(r?.message || '同步未完成')
+    }
+    await loadSelfSync()
+  } catch (e) {
+    if (!silent) message.error(String(e))
+  } finally {
+    syncingTarget.value = false
+  }
+}
 const loading = ref(false)
 const run = ref(null)
 const logs = ref([])
 const backups = ref([])
 const backupRoot = ref('')
+const backupDir = ref({ path: '', source: 'default', default_path: '', custom_path: null, env_path: null, editable: true })
+const savingBackupDir = ref(false)
+const backupDirSourceLabel = computed(() => {
+  if (backupDir.value.source === 'env') return '环境变量覆盖'
+  if (backupDir.value.source === 'custom') return '自定义'
+  return '默认'
+})
 const backupTotal = computed(() => backups.value.reduce((n, b) => n + Number(b.size || 0), 0))
+// 备份保留份数（默认最多 3 份，超出自动删除较早备份）
+const backupKeep = ref(3)
+const backupKeepSaved = ref(3)
+const backupKeepMin = ref(1)
+const backupKeepMax = ref(50)
+const backupKeepDefault = ref(3)
+const backupKeepDirty = computed(() => Number(backupKeep.value) !== Number(backupKeepSaved.value))
+const savingKeep = ref(false)
+// 操作日志保留天数（默认 7 天，可手动设置）
+const retentionDays = ref(7)
+const retentionSaved = ref(7)
+const retentionMin = ref(1)
+const retentionMax = ref(365)
+const retentionDefault = ref(7)
+const retentionDirty = computed(() => Number(retentionDays.value) !== Number(retentionSaved.value))
+const savingRetention = ref(false)
+const clearing = ref(false)
 const syncing = ref(false)
 const lastSync = ref(null)
 
@@ -41,6 +131,7 @@ const mergeSel = ref('')
 const mergeTarget = ref('')
 // 来源列表筛选与目标牌组可搜索下拉
 const moveQuery = ref('')
+const moveOnlyCards = ref(false)
 const mountQuery = ref('')
 const mergeQuery = ref('')
 const mountSearch = ref('')
@@ -79,7 +170,9 @@ const NAV = [
   { k: 'move', n: '分组管理', i: '⇄' },
   { k: 'delete', n: '牌组删除', i: '⌫' },
   { k: 'rename', n: '牌组命名', i: '✎' },
+  { k: 'optimize', n: '体检压缩', i: '✚' },
   { k: 'logs', n: '备份与日志', i: '⤓' },
+  { k: 'selfsync', n: '同步服务', i: '⟳' },
   { k: 'settings', n: '设置', i: '⚙' },
 ]
 const fmt = n => Number(n || 0).toLocaleString('en-US')
@@ -120,19 +213,55 @@ const flatAll = computed(() => {
   return out
 })
 const deckCount = computed(() => flatAll.value.length)
-// 状态设置的选择范围：整棵树平铺（默认折叠），可勾选任意层级
-const statusRows = computed(() => {
+// 状态设置的选择范围：整棵树平铺（默认折叠），可勾选任意层级；
+// 筛选时自动展开匹配分支，并保留祖先路径作为层级上下文（ctx 行不参与全选/反选）
+const statusFlatRows = computed(() => {
   const out = []
   const go = (ns, depth) => {
     for (const n of ns) {
       out.push({ ...n, depth })
-      if (statusOpen.value.has(n.id)) go(n.children || [], depth + 1)
+      go(n.children || [], depth + 1)
     }
   }
   go(decks.value, 0)
   return out
 })
+const statusFiltering = computed(() => !!statusQuery.value.trim() || statusOnlyCards.value)
+const statusRows = computed(() => {
+  if (!statusFiltering.value) {
+    const out = []
+    const go = (ns, depth) => {
+      for (const n of ns) {
+        out.push({ ...n, depth, ctx: false })
+        if (statusOpen.value.has(n.id)) go(n.children || [], depth + 1)
+      }
+    }
+    go(decks.value, 0)
+    return out
+  }
+  const k = statusQuery.value.trim().toLocaleLowerCase('zh-CN')
+  const only = statusOnlyCards.value
+  const rows = statusFlatRows.value
+  const matched = rows.filter(r =>
+    (!k || r.full.toLocaleLowerCase('zh-CN').includes(k)) &&
+    (!only || (r.new + r.due_today) > 0)
+  )
+  const matchedSet = new Set(matched.map(r => r.full))
+  const keep = new Set(matchedSet)
+  for (const f of matchedSet) {
+    const parts = f.split('::')
+    let prefix = ''
+    for (let i = 0; i < parts.length - 1; i++) {
+      prefix = prefix ? `${prefix}::${parts[i]}` : parts[i]
+      keep.add(prefix)
+    }
+  }
+  return rows.filter(r => keep.has(r.full)).map(r => ({ ...r, ctx: !matchedSet.has(r.full) }))
+})
+const statusPickRows = computed(() => statusRows.value.filter(r => !r.ctx))
 const subtreeCount = full => 1 + flatAll.value.filter(r => r.full.startsWith(full + '::')).length
+// 「全选」展示的数量：未筛选时为全部牌组；筛选时为匹配行数（勾选父级会连带其子牌组）
+const statusPickCount = computed(() => statusFiltering.value ? statusPickRows.value.length : deckCount.value)
 
 const stats = computed(() => {
   const s = { n: 0, l: 0, r: 0, rt: 0, s: 0, t: 0 }
@@ -154,6 +283,20 @@ const selectedRoots = computed(() => {
     }
     return true
   })
+})
+// 父级被选中时其子孙行显示为「已覆盖」（不能再单独取消，点击可改选该子级）
+const coveredSet = computed(() => {
+  const s = new Set(selected.value)
+  for (const d of flatAll.value) {
+    if (s.has(d.full)) continue
+    const parts = d.full.split('::')
+    let prefix = ''
+    for (let i = 0; i < parts.length - 1; i++) {
+      prefix = prefix ? `${prefix}::${parts[i]}` : parts[i]
+      if (selected.value.has(prefix)) { s.add(d.full); break }
+    }
+  }
+  return s
 })
 const pickedNew = computed(() => selectedRoots.value.reduce((a, d) => a + d.new, 0))
 const pickedDueToday = computed(() => selectedRoots.value.reduce((a, d) => a + d.due_today, 0))
@@ -208,10 +351,30 @@ const moveAllRows = computed(() => {
 })
 const moveRows = computed(() => {
   const k = moveQuery.value.trim().toLocaleLowerCase('zh-CN')
-  if (!k) return moveAllRows.value
-  return moveAllRows.value.filter(d => (d.full || '').toLocaleLowerCase('zh-CN').includes(k))
+  const only = moveOnlyCards.value
+  return moveAllRows.value.filter(d => {
+    if (k && !(d.full || '').toLocaleLowerCase('zh-CN').includes(k)) return false
+    if (!only) return true
+    // 「仅看有卡牌」跟随当前卡片类型：新卡 / 学习中 / 待复习 / 全部
+    const n = { new: d.new, learn: d.learn, due: d.due, all: d.total }[moveType.value] || 0
+    return n > 0
+  })
 })
 const moveSelList = computed(() => moveAllRows.value.filter(d => moveSel.value.has(d.full)))
+// 父级被选中时其子孙行显示为「已覆盖」（点击可改选该子级）
+const moveCoveredSet = computed(() => {
+  const s = new Set(moveSel.value)
+  for (const d of moveAllRows.value) {
+    if (s.has(d.full)) continue
+    const parts = d.full.split('::')
+    let prefix = ''
+    for (let i = 0; i < parts.length - 1; i++) {
+      prefix = prefix ? `${prefix}::${parts[i]}` : parts[i]
+      if (moveSel.value.has(prefix)) { s.add(d.full); break }
+    }
+  }
+  return s
+})
 // 选择时父级与子孙互斥，所以直接把各来源的子树汇总相加即可，不会重复计数。
 const moveAgg = computed(() => {
   const a = { new: 0, learn: 0, due: 0, total: 0 }
@@ -460,13 +623,185 @@ async function refreshHealth() {
   }
 }
 
+// 读取自建同步服务状态（脚本缺失 / 未部署时 Rust 侧返回 undeployed 载荷）
+async function loadSelfSync() {
+  try {
+    const r = await invoke('sync_server_status')
+    selfsync.value = r || null
+  } catch (e) {
+    selfsync.value = null
+  }
+}
+
+// 等 AnkiConnect 就绪：开启/关闭自建同步会重开或打开 Anki，需要给它几秒到十几秒
+async function waitAnkiConnected(maxSec = 45) {
+  const deadline = Date.now() + maxSec * 1000
+  for (;;) {
+    await refreshHealth()
+    if (health.value.connected) return true
+    if (Date.now() >= deadline) return false
+    await new Promise(r => setTimeout(r, 1500))
+  }
+}
+
+// SyncServerPage 操作完成后的全局联动：刷新自建同步状态；Anki 被重开/新开时等它连上再刷牌组
+async function onSelfSyncChanged(payload = {}) {
+  await loadSelfSync()
+  if (payload && payload.anki) {
+    const ok = await waitAnkiConnected(45)
+    if (ok) {
+      await refreshDecks()
+      await loadSelfSync()
+    }
+  } else {
+    await refreshHealth()
+  }
+}
+
 async function loadLogs() {
   try { logs.value = await invoke('logs', { limit: 100 }) } catch (e) { logs.value = [] }
 }
 
+async function loadBackupDirInfo() {
+  try {
+    const info = await invoke('backup_dir_info')
+    backupDir.value = info
+    backupRoot.value = info.path || ''
+  } catch (e) {
+    try { backupRoot.value = await invoke('backup_root_path') } catch (_) { backupRoot.value = '' }
+  }
+}
+
 async function loadBackups() {
   try { backups.value = await invoke('backups') } catch (e) { backups.value = [] }
-  try { backupRoot.value = await invoke('backup_root_path') } catch (e) { backupRoot.value = '' }
+  await loadBackupDirInfo()
+}
+
+async function applyBackupDir(path) {
+  savingBackupDir.value = true
+  try {
+    const info = await invoke('set_backup_dir', { path })
+    backupDir.value = info
+    backupRoot.value = info.path || ''
+    await Promise.all([loadBackups(), loadLogs()])
+    message.success(path ? `备份目录已切换为 ${info.path}` : `已恢复默认备份目录：${info.path}`)
+  } catch (e) {
+    message.error(String(e))
+  } finally {
+    savingBackupDir.value = false
+  }
+}
+
+async function chooseBackupDir() {
+  if (!backupDir.value.editable || savingBackupDir.value) return
+  try {
+    const picked = await openFolderDialog({
+      directory: true,
+      multiple: false,
+      title: '选择备份目录',
+      defaultPath: backupDir.value.path || undefined,
+    })
+    if (!picked) return
+    const path = Array.isArray(picked) ? picked[0] : picked
+    if (!path || path === backupDir.value.path) return
+    await applyBackupDir(path)
+  } catch (e) {
+    message.error(String(e))
+  }
+}
+
+async function restoreDefaultBackupDir() {
+  if (!backupDir.value.editable || savingBackupDir.value) return
+  await applyBackupDir(null)
+}
+
+async function loadRetention() {
+  try {
+    const r = await invoke('retention_settings')
+    backupKeepSaved.value = r.keep_count
+    backupKeep.value = r.keep_count
+    backupKeepDefault.value = r.default_keep_count
+    backupKeepMin.value = r.min_keep_count
+    backupKeepMax.value = r.max_keep_count
+    retentionSaved.value = r.days
+    retentionDays.value = r.days
+    retentionDefault.value = r.default_days
+    retentionMin.value = r.min_days
+    retentionMax.value = r.max_days
+  } catch (e) { /* 读取失败时保持默认 3 份 / 7 天 */ }
+}
+
+async function reloadLogsPage() {
+  await Promise.all([loadRetention(), loadLogs(), loadBackups()])
+}
+
+async function saveBackupKeep() {
+  const count = Math.round(Number(backupKeep.value))
+  if (!Number.isFinite(count) || count < backupKeepMin.value || count > backupKeepMax.value) {
+    message.warning(`备份保留份数需在 ${backupKeepMin.value}–${backupKeepMax.value} 份之间`)
+    backupKeep.value = backupKeepSaved.value
+    return
+  }
+  savingKeep.value = true
+  try {
+    const r = await invoke('set_backup_keep_count', { count })
+    backupKeepSaved.value = r.keep_count
+    backupKeep.value = r.keep_count
+    await Promise.all([loadLogs(), loadBackups()])
+    message.success(r.removed_backups
+      ? `已保存：备份最多保留 ${r.keep_count} 份，清理了 ${r.removed_backups} 个较早备份`
+      : `已保存：备份最多保留 ${r.keep_count} 份`)
+  } catch (e) {
+    message.error(String(e))
+  } finally {
+    savingKeep.value = false
+  }
+}
+
+async function saveRetention() {
+  const days = Math.round(Number(retentionDays.value))
+  if (!Number.isFinite(days) || days < retentionMin.value || days > retentionMax.value) {
+    message.warning(`日志保留天数需在 ${retentionMin.value}–${retentionMax.value} 天之间`)
+    retentionDays.value = retentionSaved.value
+    return
+  }
+  savingRetention.value = true
+  try {
+    const r = await invoke('set_retention_days', { days })
+    retentionSaved.value = r.days
+    retentionDays.value = r.days
+    await Promise.all([loadLogs(), loadBackups()])
+    message.success(r.removed_logs
+      ? `已保存：操作日志保留最近 ${r.days} 天，清理了 ${r.removed_logs} 条过期日志`
+      : `已保存：操作日志保留最近 ${r.days} 天`)
+  } catch (e) {
+    message.error(String(e))
+  } finally {
+    savingRetention.value = false
+  }
+}
+
+async function clearAllData() {
+  if (clearing.value) return
+  const nB = backups.value.length
+  const nL = logs.value.length
+  if (!nB && !nL) return message.info('当前没有可清空的备份或日志')
+  const ok = await confirm(
+    '清空所有备份与日志',
+    `将永久删除全部 ${nB} 个备份（约 ${fmtBytes(backupTotal.value)}）和全部操作日志。该操作不可撤销，当前 Anki 集合不受影响。`,
+    true
+  )
+  if (!ok) return
+  clearing.value = true
+  try {
+    const r = await invoke('clear_all_backups_and_logs')
+    await Promise.all([loadLogs(), loadBackups()])
+    message.success(`已清空 ${r.backups} 个备份、${r.logs} 条日志，释放 ${fmtBytes(r.freed)}`)
+  } catch (e) {
+    message.error(String(e))
+  } finally {
+    clearing.value = false
+  }
 }
 
 async function openBackup(path) {
@@ -503,18 +838,52 @@ function toggleSelect(full) {
   selected.value = s
   clearRun()
 }
-// 选择范围常见操作：全选 / 反选 / 全不选（作用于当前展开的列表）
+// 选择范围常见操作：全选 / 反选 / 全不选（作用于当前可见的可选行；筛选时仅作用于筛选结果）
 function setRootsSelection(mode) {
+  const rows = statusPickRows.value
   if (mode === 'all') {
-    selected.value = dedupeSelection(new Set(statusRows.value.map(d => d.full)))
+    selected.value = dedupeSelection(new Set(rows.map(d => d.full)))
   } else if (mode === 'none') {
     selected.value = new Set()
   } else {
     const s = new Set(selected.value)
-    for (const d of statusRows.value) s.has(d.full) ? s.delete(d.full) : s.add(d.full)
+    const rowSet = new Set(rows.map(d => d.full))
+    const coverOf = full => {
+      if (s.has(full)) return full
+      const parts = full.split('::')
+      let prefix = ''
+      for (let i = 0; i < parts.length - 1; i++) {
+        prefix = prefix ? `${prefix}::${parts[i]}` : parts[i]
+        if (s.has(prefix)) return prefix
+      }
+      return ''
+    }
+    // 只翻转最上层的可见行，避免父子同时参与反选导致结果难以预期
+    const topRows = rows.filter(d => {
+      const parts = d.full.split('::')
+      let prefix = ''
+      for (let i = 0; i < parts.length - 1; i++) {
+        prefix = prefix ? `${prefix}::${parts[i]}` : parts[i]
+        if (rowSet.has(prefix)) return false
+      }
+      return true
+    })
+    for (const d of topRows) {
+      const cover = coverOf(d.full)
+      if (cover) {
+        s.delete(cover)
+      } else {
+        for (const f of [...s]) if (f.startsWith(d.full + '::')) s.delete(f)
+        s.add(d.full)
+      }
+    }
     selected.value = dedupeSelection(s)
   }
   clearRun()
+}
+function clearStatusQuery () {
+  statusQuery.value = ''
+  statusOnlyCards.value = false
 }
 // 去掉被祖先覆盖的子项，避免同一张卡被重复计入
 function dedupeSelection(set) {
@@ -528,15 +897,45 @@ function dedupeSelection(set) {
   }
   return set
 }
-// 卡片移动的来源支持全选/反选/全不选，仅作用于当前筛选结果
+// 卡片移动的来源支持全选/反选/全不选，仅作用于当前筛选结果；
+// 反选只翻转最上层的可见行，避免父子同时参与导致结果难以预期
 function setMoveSelection(mode) {
+  const rows = moveRows.value
   if (mode === 'all') {
-    moveSel.value = dedupeSelection(new Set(moveRows.value.map(d => d.full)))
+    moveSel.value = dedupeSelection(new Set(rows.map(d => d.full)))
   } else if (mode === 'none') {
     moveSel.value = new Set()
   } else {
     const s = new Set(moveSel.value)
-    for (const d of moveRows.value) s.has(d.full) ? s.delete(d.full) : s.add(d.full)
+    const rowSet = new Set(rows.map(d => d.full))
+    const coverOf = full => {
+      if (s.has(full)) return full
+      const parts = full.split('::')
+      let prefix = ''
+      for (let i = 0; i < parts.length - 1; i++) {
+        prefix = prefix ? `${prefix}::${parts[i]}` : parts[i]
+        if (s.has(prefix)) return prefix
+      }
+      return ''
+    }
+    const topRows = rows.filter(d => {
+      const parts = d.full.split('::')
+      let prefix = ''
+      for (let i = 0; i < parts.length - 1; i++) {
+        prefix = prefix ? `${prefix}::${parts[i]}` : parts[i]
+        if (rowSet.has(prefix)) return false
+      }
+      return true
+    })
+    for (const d of topRows) {
+      const cover = coverOf(d.full)
+      if (cover) {
+        s.delete(cover)
+      } else {
+        for (const f of [...s]) if (f.startsWith(d.full + '::')) s.delete(f)
+        s.add(d.full)
+      }
+    }
     moveSel.value = dedupeSelection(s)
   }
 }
@@ -554,7 +953,7 @@ function setDelSelection(mode) {
 }
 function go(k) {
   view.value = k
-  if (k === 'logs') { loadLogs(); loadBackups() }
+  if (k === 'logs') reloadLogsPage()
 }
 
 function confirm(title, content, danger = false) {
@@ -935,12 +1334,21 @@ function stopDrag() {
 }
 onMounted(async () => {
   unlisten.push(await listen('op-progress', e => { if (run.value) Object.assign(run.value, e.payload) }))
-  unlisten.push(await listen('deck-refresh', () => refreshDecks()))
+  unlisten.push(await listen('deck-refresh', () => {
+    refreshDecks()
+    if (autoSyncTimer) { clearTimeout(autoSyncTimer); autoSyncTimer = null }
+    if (autoSyncAfterManage.value && ['ankiweb', 'local', 'third_party'].includes(targetKind.value)) {
+      autoSyncTimer = setTimeout(() => {
+        autoSyncTimer = null
+        syncNowToTarget(true)
+      }, 3000)
+    }
+  }))
   window.addEventListener('keydown', onKeydown)
-  await Promise.all([refreshDecks(), refreshHealth(), loadLogs(), loadBackups()])
+  await Promise.all([refreshDecks(), refreshHealth(), loadSelfSync(), loadLogs(), loadBackups(), loadRetention()])
   initUpdater()
 })
-onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keydown', onKeydown) })
+onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.forEach(f => f()); window.removeEventListener('keydown', onKeydown) })
 </script>
 
 <template>
@@ -948,7 +1356,8 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
   <div class="titlebar" :data-tauri-drag-region="isMac ? null : 'deep'" @mousedown="onTitleDown">
     <div class="t">AnkiHub</div>
     <div class="meta">
-      <span class="pill"><span class="dot" :class="{ off: !health.connected }"></span>{{ health.connected ? `AnkiConnect v${health.api}` : '未连接' }}</span>
+      <span class="pill"><span class="dot" :class="health.connected ? '' : (syncActive ? 'warn' : 'off')"></span>{{ health.connected ? `AnkiConnect v${health.api}` : (syncActive ? 'Anki 未连接' : '未连接') }}</span>
+      <span v-if="targetInfo" class="pill" :class="{ ok: isSelfHostedTarget }" :title="`当前同步目标：${targetInfo.display_url || targetShortLabel}，点击查看同步服务`" @click="go('selfsync')"><span class="dot" :class="{ warn: targetKind === 'other' }"></span>{{ targetShortLabel }}</span>
       <span v-if="upd.downloading" class="pill upd" @click="go('settings')">更新下载 {{ updPercent }}%</span>
       <span v-else-if="upd.available" class="pill upd" @click="go('settings')">{{ upd.installed ? '待重启更新' : `发现 v${upd.version}` }}</span>
       <span class="ver" title="版本与更新设置" @click="go('settings')">v{{ appVersion }}</span>
@@ -957,9 +1366,13 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
 
   <div class="shell">
     <aside class="sidebar">
-      <div class="glass conn">
-        <div class="row"><span class="dot" :class="{ off: !health.connected }"></span><span class="lbl">{{ health.connected ? '已连接' : '未连接' }}</span></div>
-        <div class="sub">{{ health.connected ? '127.0.0.1:8765' : '请启动 Anki + AnkiConnect' }}</div>
+      <div class="glass conn clickable" :title="'查看同步服务（当前目标：' + (targetInfo?.display_url || targetShortLabel) + '）'" @click="selfsync && go('selfsync')">
+        <div class="row">
+          <span class="dot" :class="health.connected || syncActive ? '' : 'off'"></span>
+          <span class="lbl">{{ health.connected ? '已连接' : (syncActive ? syncShortLabel : '未连接') }}</span>
+        </div>
+        <div class="sub">{{ health.connected ? '127.0.0.1:8765' : (syncActive ? (selfsync?.anki_running ? 'Anki 已运行，等待 AnkiConnect…' : '服务在线 · Anki 未运行') : '请启动 Anki + AnkiConnect') }}</div>
+        <div class="sub" style="cursor:pointer">同步目标：{{ targetShortLabel }}<template v-if="syncActive"> · {{ syncAddr }}</template></div>
         <div class="sub">牌组 {{ deckCount }} 个 · 卡片 {{ fmt(stats.t) }} 张</div>
       </div>
 
@@ -981,7 +1394,7 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
           </div>
           <div v-if="!treeRows.length" class="empty">加载中…</div>
         </div>
-        <div class="side-foot"><span>{{ health.connected ? '已连接' : '离线' }}</span><span>同步 {{ lastSyncText }}</span></div>
+        <div class="side-foot"><span>{{ health.connected ? '已连接' : (syncActive ? '同步服务在线' : '离线') }}</span><span>同步 {{ lastSyncText }}</span></div>
       </div>
     </aside>
 
@@ -991,10 +1404,14 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
         <div class="page-hd">
           <div><h1>概览</h1><div class="desc">Anki 账户 1 · {{ fmt(stats.t) }} 张卡片 / {{ deckCount }} 个牌组</div></div>
           <div class="right">
-            <button class="btn sync" :disabled="syncing" @click="syncDecks" title="读取 Anki 本地集合的最新牌组；如使用 AnkiWeb，请先在 Anki 完成同步。快捷键 ⌘R">
+            <button class="btn sync" :disabled="syncing" @click="syncDecks" :title="'读取 Anki 本地集合的最新牌组（当前同步目标：' + (targetInfo?.display_url || targetShortLabel) + '）。快捷键 ⌘R'">
               <span class="sync-ico" :class="{ spin: syncing }">⟳</span>{{ syncing ? '同步中…' : '同步最新牌组' }}
             </button>
+            <button class="btn sync" :disabled="syncingTarget || !health.connected" @click="syncNowToTarget(false)" :title="'把本机改动同步到当前同步目标（' + (targetInfo?.display_url || targetShortLabel) + '）'">
+              <span class="sync-ico" :class="{ spin: syncingTarget }">⇅</span>{{ syncingTarget ? '同步服务中…' : '同步到当前服务' }}
+            </button>
             <button class="btn" @click="doBackup">立即备份</button>
+            <button class="btn" @click="go('optimize')">体检压缩</button>
             <button class="btn primary" @click="go('status')">一键处理（Easy）</button>
           </div>
         </div>
@@ -1053,105 +1470,145 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
             <div class="card-head"><h3>环境与安全</h3></div>
             <div class="kv">
               <div class="kv-row"><span class="k">AnkiConnect</span><span class="v"><span class="tag" :class="health.connected ? 'green' : 'red'">{{ health.connected ? '已连接' : '未连接' }}</span></span></div>
+              <div class="kv-row">
+                <span class="k">同步目标</span>
+                <span class="v">
+                  <span class="tag" :class="syncTagMeta.cls">{{ targetShortLabel }}</span>
+                  <span style="font-size:10.5px;margin-left:6px;color:var(--text-3)" :title="targetInfo?.display_url">{{ targetKind === 'local' ? syncAddr : '' }}</span>
+                  <span class="lnk" style="margin-left:8px;color:var(--primary);cursor:pointer" @click="go('selfsync')">管理 ›</span>
+                </span>
+              </div>
+              <div class="kv-row">
+                <span class="k">管理后自动同步</span>
+                <span class="v"><label style="cursor:pointer;font-size:11px"><input type="checkbox" :checked="autoSyncAfterManage" @change="e => autoSyncState.set(e.target.checked)" /> 写操作后自动同步到当前目标</label></span>
+              </div>
               <div class="kv-row"><span class="k">集合路径</span><span class="v" style="font-size:10.5px;word-break:break-all">{{ health.collection || '—' }}</span></div>
               <div class="kv-row"><span class="k">牌组 / 卡片</span><span class="v">{{ deckCount }} 个 / {{ fmt(stats.t) }} 张</span></div>
               <div class="kv-row"><span class="k">写操作前备份</span><span class="v"><span class="tag green">已开启</span></span></div>
             </div>
-            <div class="note info" style="margin-top:12px"><span>ⓘ</span><span>删除与离线改名会先复制 collection.anki2 及 -wal/-shm 到 {{ backupRoot || '外置备份目录' }}。</span></div>
+            <div class="note info" style="margin-top:12px"><span>ⓘ</span><span>删除与离线改名会先复制 collection.anki2 及 -wal/-shm 到 {{ backupRoot || '备份目录' }}。</span></div>
           </div>
         </div>
       </template>
 
       <!-- 状态设置 -->
       <template v-else-if="view === 'status'">
-        <div class="page-hd">
-          <div><h1>状态设置</h1><div class="desc">选中牌组的新卡 / 今日到期复习卡 / 两者一起 → 标记简单、随机评分、重置为新卡或混合处理，写操作前自动整库备份</div></div>
-          <div class="right"><button class="btn" @click="go('logs')">操作日志</button></div>
-        </div>
-
-        <div class="glass kindbar">
-          <span class="kl">处理对象</span>
-          <div class="seg">
-            <button :class="{ on: cardKind === 'new' }" @click="setKind('new')">新卡 <b>{{ fmt(pickedNew) }}</b></button>
-            <button :class="{ on: cardKind === 'review' }" @click="setKind('review')">今日到期复习卡 <b>{{ fmt(pickedDueToday) }}</b></button>
-            <button :class="{ on: cardKind === 'mixed' }" @click="setKind('mixed')">新卡 + 复习卡 <b>{{ fmt(pickedNew + pickedDueToday) }}</b></button>
+        <div class="status-page">
+          <div class="page-hd">
+            <div><h1>状态设置</h1><div class="desc">选中牌组的新卡 / 今日到期复习卡 / 两者一起 → 标记简单、随机评分、重置为新卡或混合处理，写操作前自动整库备份</div></div>
+            <div class="right"><button class="btn" @click="go('logs')">操作日志</button></div>
           </div>
-          <span class="hint">{{ cardKind === 'new' ? '未学习卡（queue=0，is:new）' : cardKind === 'review' ? 'queue=2 且到期日 ≤ 今天（Anki is:due，不含学习中卡），未来到期卡不受影响' : '新卡与今日到期复习卡一起处理：新卡按 Easy，复习卡随机困难/良好/简单' }}</span>
-        </div>
 
-        <div class="glass preset">
-          <span class="pl">默认方案</span>
-          <span class="pstep">{{ selectedLabel }} · {{ kindLabel }}</span>
-          <span class="muted">→</span>
-          <span class="pstep blue">{{ opStep }}</span>
-          <span class="muted">→</span>
-          <span class="pstep">{{ opDoneStep }}</span>
-          <span class="pnum">命中 <b>{{ fmt(pickedCount) }}</b> 张</span>
-        </div>
+          <div class="glass kindbar">
+            <span class="kl">处理对象</span>
+            <div class="seg">
+              <button :class="{ on: cardKind === 'new' }" @click="setKind('new')">新卡 <b>{{ fmt(pickedNew) }}</b></button>
+              <button :class="{ on: cardKind === 'review' }" @click="setKind('review')">今日到期复习卡 <b>{{ fmt(pickedDueToday) }}</b></button>
+              <button :class="{ on: cardKind === 'mixed' }" @click="setKind('mixed')">新卡 + 复习卡 <b>{{ fmt(pickedNew + pickedDueToday) }}</b></button>
+            </div>
+            <span class="hint">{{ cardKind === 'new' ? '未学习卡（queue=0，is:new）' : cardKind === 'review' ? 'queue=2 且到期日 ≤ 今天（Anki is:due，不含学习中卡），未来到期卡不受影响' : '新卡与今日到期复习卡一起处理：新卡按 Easy，复习卡随机困难/良好/简单' }}</span>
+          </div>
 
-        <div v-if="isOpRun(run)" class="glass progress">
-          <div class="top"><span>{{ run.title }} · 已完成 {{ fmt(run.done) }} / {{ fmt(run.total) }}</span><span v-if="run.failed" style="color:#c0271e">失败 {{ fmt(run.failed) }}</span></div>
-          <div class="pbar"><i :style="{ width: Math.round(run.done / Math.max(1, run.total) * 100) + '%' }"></i></div>
-        </div>
+          <div class="glass preset">
+            <span class="pl">默认方案</span>
+            <span class="pstep">{{ selectedLabel }} · {{ kindLabel }}</span>
+            <span class="muted">→</span>
+            <span class="pstep blue">{{ opStep }}</span>
+            <span class="muted">→</span>
+            <span class="pstep">{{ opDoneStep }}</span>
+            <span class="pnum">命中 <b>{{ fmt(pickedCount) }}</b> 张</span>
+          </div>
 
-        <div class="grid-2b">
-          <div>
-            <div class="glass card" style="margin-bottom:14px">
+          <div v-if="isOpRun(run)" class="glass progress">
+            <div class="top"><span>{{ run.title }} · 已完成 {{ fmt(run.done) }} / {{ fmt(run.total) }}</span><span v-if="run.failed" style="color:#c0271e">失败 {{ fmt(run.failed) }}</span></div>
+            <div class="pbar"><i :style="{ width: Math.round(run.done / Math.max(1, run.total) * 100) + '%' }"></i></div>
+          </div>
+
+          <div class="status-grid">
+            <div class="glass card scope-card">
               <div class="card-head"><h3>1 · 选择范围</h3><span class="desc">支持子分组 · 勾选父级即包含其全部子牌组</span>
-                <div class="right"><span class="tag outline">已选 {{ selectedRoots.length }}</span></div></div>
-              <div class="sel-bar">
-                <button class="btn small" :disabled="!statusRows.length" @click="setRootsSelection('all')">全选 {{ deckCount }}</button>
-                <button class="btn small" :disabled="!selectedRoots.length" @click="setRootsSelection('invert')">反选</button>
-                <button class="btn small" :disabled="!selectedRoots.length" @click="setRootsSelection('none')">全不选</button>
-                <button class="btn small" @click="expandStatusAll(!statusOpen.size)">{{ statusOpen.size ? '收起' : '展开全部' }}</button>
-                <span class="sel-hint">共 {{ deckCount }} 个牌组 · 默认折叠 · 父级与子级不重复计数</span>
-              </div>
-              <div class="scope-list">
-                <div v-for="d in statusRows" :key="d.id" class="scope-row" :class="{ on: selected.has(d.full), sub: d.depth > 0 }"
-                  :style="{ paddingLeft: (12 + d.depth * 14) + 'px' }" :title="d.full" @click="toggleSelect(d.full)">
-                  <span class="caret" :class="{ open: statusOpen.has(d.id), blank: !d.children.length }" @click.stop="toggleStatusOpen(d.id)">{{ d.children.length ? '›' : '' }}</span>
-                  <span class="chk" :class="{ on: selected.has(d.full) }"></span>
-                  <span class="nm">{{ d.name }}</span>
-                  <span class="meta">{{ fmt(d.new) }} 新 · {{ fmt(d.due_today) }} 到期 / {{ fmt(d.total) }}</span>
+                <div class="right"><span class="tag" :class="selectedRoots.length ? 'blue' : 'outline'">已选 {{ selectedRoots.length }} / {{ deckCount }}</span></div></div>
+
+              <div class="scope-tools">
+                <div class="filter-row">
+                  <input class="input filter" v-model="statusQuery" placeholder="筛选牌组，支持完整路径，如 AI全栈交付::04…" />
+                  <button v-if="statusQuery || statusOnlyCards" class="btn mini" @click="clearStatusQuery">清除筛选</button>
+                  <button class="btn small chip" :class="{ on: statusOnlyCards }" title="只显示有新卡或今日到期复习卡的牌组" @click="statusOnlyCards = !statusOnlyCards">仅看有卡牌</button>
+                  <span class="filter-count">{{ statusPickCount }} / {{ deckCount }}</span>
                 </div>
               </div>
+
+              <div class="sel-bar">
+                <button class="btn small" :disabled="!statusPickRows.length" @click="setRootsSelection('all')">全选 {{ statusPickCount }}</button>
+                <button class="btn small" :disabled="!selectedRoots.length" @click="setRootsSelection('invert')">反选</button>
+                <button class="btn small" :disabled="!selectedRoots.length" @click="setRootsSelection('none')">全不选</button>
+                <button v-if="!statusFiltering" class="btn small" @click="expandStatusAll(!statusOpen.size)">{{ statusOpen.size ? '收起全部' : '展开全部' }}</button>
+                <span class="sel-hint">{{ statusFiltering ? '已自动展开匹配分支 · 仅作用于筛选结果' : `共 ${deckCount} 个牌组 · 默认折叠 · 父级与子级不重复计数` }}</span>
+              </div>
+
+              <div class="scope-list scope-xl">
+                <div v-for="d in statusRows" :key="d.id" class="scope-row"
+                  :class="{ on: selected.has(d.full), covered: !selected.has(d.full) && coveredSet.has(d.full), sub: d.depth > 0, ctx: d.ctx }"
+                  :style="{ paddingLeft: (14 + d.depth * 18) + 'px' }" :title="d.full" @click="toggleSelect(d.full)">
+                  <span class="caret" :class="{ open: statusOpen.has(d.id) || statusFiltering, blank: !d.children.length }" @click.stop="toggleStatusOpen(d.id)">{{ d.children.length ? '›' : '' }}</span>
+                  <span class="chk" :class="{ on: selected.has(d.full) || coveredSet.has(d.full) }"></span>
+                  <span class="nm">{{ d.name }}</span>
+                  <span v-if="d.children.length && !d.ctx" class="mini-tag">含 {{ subtreeCount(d.full) - 1 }} 组</span>
+                  <span class="meta"><b class="m-new">{{ fmt(d.new) }}</b> 新 · <b class="m-due">{{ fmt(d.due_today) }}</b> 到期 / {{ fmt(d.total) }}</span>
+                </div>
+                <div v-if="!statusRows.length" class="scope-empty">没有匹配的牌组，试试换个关键词或关闭「仅看有卡牌」</div>
+              </div>
+
+              <div class="scope-foot">
+                <template v-if="selectedRoots.length">
+                  <span class="sf-title">已选 <b>{{ selectedRoots.length }}</b> 个</span>
+                  <span class="sf-num">新卡 <b>{{ fmt(pickedNew) }}</b> · 到期 <b>{{ fmt(pickedDueToday) }}</b></span>
+                  <div class="sf-chips">
+                    <span v-for="d in selectedRoots" :key="d.full" class="sel-chip" :title="`${d.full} · 点击移除`" @click="toggleSelect(d.full)">
+                      <span class="chip-nm">{{ d.full }}</span><i>×</i>
+                    </span>
+                  </div>
+                  <button class="btn mini sf-clear" @click="setRootsSelection('none')">清空</button>
+                </template>
+                <div v-else class="sf-empty">尚未选择牌组 · 点击列表任意一行勾选，勾选父级即包含其全部子牌组</div>
+              </div>
             </div>
 
-            <div class="glass card">
-              <div class="card-head"><h3>2 · 选择操作</h3><span class="desc">评分会写入 revlog，等同一次真实作答</span></div>
-              <div class="ops">
-                <template v-if="cardKind === 'mixed'">
-                  <div class="op on"><div class="t"><span class="chk on"></span><span>混合随机</span></div><div class="s">新卡 Easy（ease=4）· 复习卡随机困难 / 良好 / 简单</div></div>
-                </template>
-                <template v-else>
-                  <div class="op" :class="{ on: op === 'easy' }" @click="op = 'easy'"><div class="t"><span class="chk" :class="{ on: op === 'easy' }"></span><span>简单 Easy</span></div><div class="s">ease=4 · 间隔放大 · 适合确实太简单的卡</div></div>
-                  <div class="op" :class="{ on: op === 'forget' }" @click="op = 'forget'"><div class="t"><span class="chk" :class="{ on: op === 'forget' }"></span><span>重置为新卡</span></div><div class="s">不写 revlog · 到期积压立即清零</div></div>
-                  <div v-if="cardKind === 'review'" class="op" :class="{ on: op === 'random' }" @click="op = 'random'"><div class="t"><span class="chk" :class="{ on: op === 'random' }"></span><span>随机评分</span></div><div class="s">困难 / 良好 / 简单随机 · 不含重来 · 复习卡默认</div></div>
-                  <div class="op" style="opacity:.5;cursor:not-allowed"><div class="t"><span class="chk"></span><span>重回学习中</span></div><div class="s">后续版本启用</div></div>
-                </template>
+            <div class="status-side">
+              <div class="glass card">
+                <div class="card-head"><h3>2 · 选择操作</h3><span class="desc">评分会写入 revlog，等同一次真实作答</span></div>
+                <div class="ops">
+                  <template v-if="cardKind === 'mixed'">
+                    <div class="op on"><div class="t"><span class="chk on"></span><span>混合随机</span></div><div class="s">新卡 Easy（ease=4）· 复习卡随机困难 / 良好 / 简单</div></div>
+                  </template>
+                  <template v-else>
+                    <div class="op" :class="{ on: op === 'easy' }" @click="op = 'easy'"><div class="t"><span class="chk" :class="{ on: op === 'easy' }"></span><span>简单 Easy</span></div><div class="s">ease=4 · 间隔放大 · 适合确实太简单的卡</div></div>
+                    <div class="op" :class="{ on: op === 'forget' }" @click="op = 'forget'"><div class="t"><span class="chk" :class="{ on: op === 'forget' }"></span><span>重置为新卡</span></div><div class="s">不写 revlog · 到期积压立即清零</div></div>
+                    <div v-if="cardKind === 'review'" class="op" :class="{ on: op === 'random' }" @click="op = 'random'"><div class="t"><span class="chk" :class="{ on: op === 'random' }"></span><span>随机评分</span></div><div class="s">困难 / 良好 / 简单随机 · 不含重来 · 复习卡默认</div></div>
+                    <div class="op" style="opacity:.5;cursor:not-allowed"><div class="t"><span class="chk"></span><span>重回学习中</span></div><div class="s">后续版本启用</div></div>
+                  </template>
+                </div>
+                <div class="note warn" style="margin-top:12px"><span>⚠</span><span>{{ opReason }}</span></div>
               </div>
-              <div class="note warn" style="margin-top:12px"><span>⚠</span><span>{{ opReason }}</span></div>
-            </div>
-          </div>
 
-          <div>
-            <div class="glass card">
-              <div class="card-head"><h3>3 · 执行</h3></div>
-              <div class="kv">
-                <div class="kv-row"><span class="k">范围</span><span class="v">{{ selectedLabel }}</span></div>
-                <div class="kv-row"><span class="k">操作</span><span class="v">{{ opStep }}</span></div>
-                <div class="kv-row"><span class="k">命中</span><span class="v">{{ fmt(pickedCount) }} 张<template v-if="cardKind === 'mixed'">（新卡 {{ fmt(pickedNew) }} + 复习卡 {{ fmt(pickedDueToday) }}）</template><template v-else>（{{ kindLabel }}）</template></span></div>
-                <div class="kv-row"><span class="k">分批</span><span class="v">{{ batch }} 张/批 · 约 {{ Math.ceil(pickedCount / batch) }} 批</span></div>
-                <div class="kv-row"><span class="k">备份</span><span class="v"><span class="tag green">执行前自动</span></span></div>
+              <div class="glass card">
+                <div class="card-head"><h3>3 · 执行</h3></div>
+                <div class="kv">
+                  <div class="kv-row"><span class="k">范围</span><span class="v">{{ selectedLabel }}</span></div>
+                  <div class="kv-row"><span class="k">操作</span><span class="v">{{ opStep }}</span></div>
+                  <div class="kv-row"><span class="k">命中</span><span class="v">{{ fmt(pickedCount) }} 张<template v-if="cardKind === 'mixed'">（新卡 {{ fmt(pickedNew) }} + 复习卡 {{ fmt(pickedDueToday) }}）</template><template v-else>（{{ kindLabel }}）</template></span></div>
+                  <div class="kv-row"><span class="k">分批</span><span class="v">{{ batch }} 张/批 · 约 {{ Math.ceil(pickedCount / batch) }} 批</span></div>
+                  <div class="kv-row"><span class="k">备份</span><span class="v"><span class="tag green">执行前自动</span></span></div>
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;margin-top:12px">
+                  <span class="muted" style="font-size:11px">每批</span>
+                  <input class="input" style="width:72px" v-model.number="batch" type="number" min="1" max="500" />
+                  <span class="muted" style="font-size:11px">张</span>
+                </div>
+                <button class="btn primary" style="width:100%;margin-top:14px;height:34px" :disabled="!!(run && run.active) || pickedCount === 0" @click="doRunAction">
+                  {{ opLabel }} {{ fmt(pickedCount) }} 张{{ kindShort === '张' ? '' : kindShort }}
+                </button>
               </div>
-              <div style="display:flex;align-items:center;gap:8px;margin-top:12px">
-                <span class="muted" style="font-size:11px">每批</span>
-                <input class="input" style="width:72px" v-model.number="batch" type="number" min="1" max="500" />
-                <span class="muted" style="font-size:11px">张</span>
-              </div>
-              <button class="btn primary" style="width:100%;margin-top:14px;height:34px" :disabled="!!(run && run.active) || pickedCount === 0" @click="doRunAction">
-                {{ opLabel }} {{ fmt(pickedCount) }} 张{{ kindShort === '张' ? '' : kindShort }}
-              </button>
             </div>
           </div>
         </div>
@@ -1159,56 +1616,66 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
 
       <!-- 分组管理 -->
       <template v-else-if="view === 'move'">
-        <div class="page-hd">
-          <div><h1>分组管理</h1><div class="desc">卡片批量移动（支持子分组）· 牌组整棵挂载 · 整组合并并删除原牌组，所有写操作前自动备份</div></div>
-        </div>
-
-        <div class="modes glass">
-          <div class="mode" :class="{ on: groupMode === 'cards' }" @click="groupMode = 'cards'">
-            <span class="m-ico">⇄</span>
-            <span><b>卡片移动</b><em>按新卡 / 学习中 / 待复习筛选，可细分到子分组，移动到目标牌组</em></span>
+        <div class="group-page">
+          <div class="page-hd">
+            <div><h1>分组管理</h1><div class="desc">卡片批量移动（支持子分组）· 牌组整棵挂载 · 整组合并并删除原牌组，所有写操作前自动备份</div></div>
           </div>
-          <div class="mode" :class="{ on: groupMode === 'mount' }" @click="groupMode = 'mount'">
-            <span class="m-ico">↳</span>
-            <span><b>牌组挂到分组</b><em>整棵子树挂到指定父组，保留进度与 revlog</em></span>
-          </div>
-          <div class="mode" :class="{ on: groupMode === 'merge' }" @click="groupMode = 'merge'">
-            <span class="m-ico">⊟</span>
-            <span><b>整组合并</b><em>整组卡片并入目标牌组，确认已空后删除原牌组</em></span>
-          </div>
-        </div>
 
-        <div v-if="runLabel" class="glass progress">
-          <div class="top"><span>{{ runLabel }} · 已完成 {{ fmt(run.done) }} / {{ fmt(run.total) }}</span><span v-if="run.failed" style="color:#c0271e">失败 {{ fmt(run.failed) }}</span></div>
-          <div class="pbar"><i :style="{ width: Math.round(run.done / Math.max(1, run.total) * 100) + '%' }"></i></div>
-        </div>
+          <div class="modes glass">
+            <div class="mode" :class="{ on: groupMode === 'cards' }" @click="groupMode = 'cards'">
+              <span class="m-ico">⇄</span>
+              <span><b>卡片移动</b><em>按新卡 / 学习中 / 待复习筛选，可细分到子分组，移动到目标牌组</em></span>
+            </div>
+            <div class="mode" :class="{ on: groupMode === 'mount' }" @click="groupMode = 'mount'">
+              <span class="m-ico">↳</span>
+              <span><b>牌组挂到分组</b><em>整棵子树挂到指定父组，保留进度与 revlog</em></span>
+            </div>
+            <div class="mode" :class="{ on: groupMode === 'merge' }" @click="groupMode = 'merge'">
+              <span class="m-ico">⊟</span>
+              <span><b>整组合并</b><em>整组卡片并入目标牌组，确认已空后删除原牌组</em></span>
+            </div>
+          </div>
 
-        <!-- 卡片移动 -->
-        <div v-if="groupMode === 'cards'" class="grid-2b">
-          <div>
-            <div class="glass card" style="margin-bottom:14px">
+          <div v-if="runLabel" class="glass progress">
+            <div class="top"><span>{{ runLabel }} · 已完成 {{ fmt(run.done) }} / {{ fmt(run.total) }}</span><span v-if="run.failed" style="color:#c0271e">失败 {{ fmt(run.failed) }}</span></div>
+            <div class="pbar"><i :style="{ width: Math.round(run.done / Math.max(1, run.total) * 100) + '%' }"></i></div>
+          </div>
+
+          <!-- 卡片移动 -->
+          <div v-if="groupMode === 'cards'" class="group-grid">
+            <div class="glass card scope-card">
               <div class="card-head"><h3>1 · 来源</h3><span class="desc">可勾选子分组；勾选即含其全部子牌组</span>
-                <div class="right"><span class="tag outline">已选 {{ moveSelList.length }}</span></div></div>
-              <div class="filter-row">
-                <input class="input filter" v-model="moveQuery" placeholder="筛选牌组，支持完整路径，如 AI解读::04…" />
-                <span class="filter-count">{{ moveRows.length }} / {{ deckCount }}</span>
+                <div class="right"><span class="tag" :class="moveSelList.length ? 'blue' : 'outline'">已选 {{ moveSelList.length }} / {{ moveAllRows.length }}</span></div></div>
+
+              <div class="scope-tools">
+                <div class="filter-row">
+                  <input class="input filter" v-model="moveQuery" placeholder="筛选牌组，支持完整路径，如 AI解读::04…" />
+                  <button v-if="moveQuery || moveOnlyCards" class="btn mini" @click="moveQuery = ''; moveOnlyCards = false">清除筛选</button>
+                  <button class="btn small chip" :class="{ on: moveOnlyCards }" :title="`只显示有${ { new: '新卡', learn: '学习中卡片', due: '待复习卡片', all: '卡片' }[moveType] }的牌组`" @click="moveOnlyCards = !moveOnlyCards">仅看有卡牌</button>
+                  <span class="filter-count">{{ moveRows.length }} / {{ moveAllRows.length }}</span>
+                </div>
               </div>
+
               <div class="sel-bar">
                 <button class="btn small" :disabled="!moveRows.length" @click="setMoveSelection('all')">全选 {{ moveRows.length }}</button>
                 <button class="btn small" :disabled="!moveSelList.length" @click="setMoveSelection('invert')">反选</button>
                 <button class="btn small" :disabled="!moveSelList.length" @click="setMoveSelection('none')">全不选</button>
-                <span class="sel-hint">{{ moveQuery.trim() ? '仅作用于当前筛选结果' : `共 ${moveAllRows.length} 个来源 · 勾选即含全部子牌组` }}</span>
+                <span class="sel-hint">{{ moveQuery.trim() || moveOnlyCards ? '仅作用于当前筛选结果' : `共 ${moveAllRows.length} 个来源 · 勾选即含全部子牌组` }}</span>
               </div>
-              <div class="scope-list" style="max-height:300px">
-                <div v-for="d in moveRows" :key="d.id" class="scope-row" :class="{ on: moveSel.has(d.full) }"
-                  :style="{ paddingLeft: (12 + d.depth * 14) + 'px' }" :title="d.full" @click="toggleMove(d.full)">
-                  <span class="chk" :class="{ on: moveSel.has(d.full) }"></span>
+
+              <div class="scope-list scope-xl">
+                <div v-for="d in moveRows" :key="d.id" class="scope-row"
+                  :class="{ on: moveSel.has(d.full), covered: !moveSel.has(d.full) && moveCoveredSet.has(d.full), sub: d.depth > 0 }"
+                  :style="{ paddingLeft: (14 + d.depth * 18) + 'px' }" :title="d.full" @click="toggleMove(d.full)">
+                  <span class="chk" :class="{ on: moveSel.has(d.full) || moveCoveredSet.has(d.full) }"></span>
                   <span class="nm" :style="{ fontWeight: d.depth === 0 ? 600 : 400 }">{{ d.name }}</span>
-                  <span class="meta">{{ d.children.length ? `含 ${subtreeCount(d.full) - 1} 组 · ` : '' }}{{ fmt(d.new) }} 新 · 共 {{ fmt(d.total) }}</span>
+                  <span v-if="d.children.length" class="mini-tag">含 {{ subtreeCount(d.full) - 1 }} 组</span>
+                  <span class="meta"><b class="m-new">{{ fmt(d.new) }}</b> 新 · 共 {{ fmt(d.total) }}</span>
                 </div>
-                <div v-if="!moveRows.length" class="scope-empty">没有匹配的牌组</div>
+                <div v-if="!moveRows.length" class="scope-empty">没有匹配的牌组，试试换个关键词或关闭「仅看有卡牌」</div>
               </div>
-              <div style="display:flex;align-items:center;gap:10px;margin-top:12px">
+
+              <div class="type-row">
                 <span class="muted" style="font-size:11px">卡片类型</span>
                 <div class="seg">
                   <button :class="{ on: moveType === 'new' }" @click="moveType = 'new'">新卡 <b>{{ fmt(moveAgg.new) }}</b></button>
@@ -1217,149 +1684,195 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
                   <button :class="{ on: moveType === 'all' }" @click="moveType = 'all'">全部 <b>{{ fmt(moveAgg.total) }}</b></button>
                 </div>
               </div>
+
+              <div class="scope-foot">
+                <template v-if="moveSelList.length">
+                  <span class="sf-title">已选 <b>{{ moveSelList.length }}</b> 个来源</span>
+                  <span class="sf-num">共 <b>{{ fmt(moveAgg.total) }}</b> 张</span>
+                  <div class="sf-chips">
+                    <span v-for="d in moveSelList" :key="d.full" class="sel-chip" :title="`${d.full} · 点击移除`" @click="toggleMove(d.full)">
+                      <span class="chip-nm">{{ d.full }}</span><i>×</i>
+                    </span>
+                  </div>
+                  <button class="btn mini sf-clear" @click="setMoveSelection('none')">清空</button>
+                </template>
+                <div v-else class="sf-empty">尚未选择来源 · 点击列表任意一行勾选，勾选父级即包含其全部子牌组</div>
+              </div>
             </div>
 
-            <div class="glass card">
-              <div class="card-head"><h3>2 · 目标牌组</h3><span class="desc">输入 :: 自动创建层级</span></div>
-              <input class="input" v-model="moveTarget" list="deck-targets" placeholder="例如 全栈开发::03-开发" />
-              <datalist id="deck-targets"><option v-for="n in allDeckNames" :key="n" :value="n"></option></datalist>
-              <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">
-                <span v-for="t in allDeckNames.slice(0, 4)" :key="t" class="tag outline" style="cursor:pointer" @click="moveTarget = t">{{ t }}</span>
+            <div class="group-side">
+              <div class="glass card">
+                <div class="card-head"><h3>2 · 目标牌组</h3><span class="desc">输入 :: 自动创建层级</span></div>
+                <input class="input" v-model="moveTarget" list="deck-targets" placeholder="例如 全栈开发::03-开发" />
+                <datalist id="deck-targets"><option v-for="n in allDeckNames" :key="n" :value="n"></option></datalist>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">
+                  <span v-for="t in allDeckNames.slice(0, 4)" :key="t" class="tag outline" style="cursor:pointer" @click="moveTarget = t">{{ t }}</span>
+                </div>
+                <div class="note info" style="margin-top:12px"><span>ⓘ</span><span>移动保留 queue、type、interval、factor、reps 与 revlog。</span></div>
+                <div v-if="moveTargetSame" class="note danger" style="margin-top:8px"><span>⚠</span><span>目标牌组不能是来源牌组本身。</span></div>
+                <div v-else-if="moveTargetInside" class="note warn" style="margin-top:8px"><span>⚠</span><span>目标在来源分组的子树内，移动后这些卡片仍属于该分组。</span></div>
               </div>
-              <div class="note info" style="margin-top:12px"><span>ⓘ</span><span>移动保留 queue、type、interval、factor、reps 与 revlog。</span></div>
-              <div v-if="moveTargetSame" class="note danger" style="margin-top:8px"><span>⚠</span><span>目标牌组不能是来源牌组本身。</span></div>
-              <div v-else-if="moveTargetInside" class="note warn" style="margin-top:8px"><span>⚠</span><span>目标在来源分组的子树内，移动后这些卡片仍属于该分组。</span></div>
+
+              <div class="glass card">
+                <div class="card-head"><h3>3 · 执行摘要</h3></div>
+                <div class="kv">
+                  <div class="kv-row"><span class="k">来源</span><span class="v" style="word-break:break-all" :title="moveSelList.map(d => d.full).join('\n')">{{ moveSelLabel }}</span></div>
+                  <div class="kv-row"><span class="k">目标</span><span class="v" style="word-break:break-all">{{ moveTarget || '未填写' }}</span></div>
+                  <div class="kv-row"><span class="k">类型</span><span class="v">{{ { new: '新卡', learn: '学习中', due: '待复习', all: '全部' }[moveType] }}</span></div>
+                  <div class="kv-row"><span class="k">将移动</span><span class="v">{{ fmt(moveCount) }} 张</span></div>
+                  <div class="kv-row"><span class="k">备份</span><span class="v"><span class="tag green">执行前自动</span></span></div>
+                </div>
+                <button class="btn primary" style="width:100%;margin-top:14px;height:34px" :disabled="!!(run && run.active) || !moveTarget || !moveSelList.length || !moveCount || moveTargetSame" @click="doMove">
+                  移动 {{ fmt(moveCount) }} 张卡片
+                </button>
+              </div>
             </div>
           </div>
 
-          <div class="glass card">
-            <div class="card-head"><h3>3 · 执行摘要</h3></div>
-            <div class="kv">
-              <div class="kv-row"><span class="k">来源</span><span class="v" style="word-break:break-all" :title="moveSelList.map(d => d.full).join('\n')">{{ moveSelLabel }}</span></div>
-              <div class="kv-row"><span class="k">目标</span><span class="v" style="word-break:break-all">{{ moveTarget || '未填写' }}</span></div>
-              <div class="kv-row"><span class="k">类型</span><span class="v">{{ { new: '新卡', learn: '学习中', due: '待复习', all: '全部' }[moveType] }}</span></div>
-              <div class="kv-row"><span class="k">将移动</span><span class="v">{{ fmt(moveCount) }} 张</span></div>
-              <div class="kv-row"><span class="k">备份</span><span class="v"><span class="tag green">执行前自动</span></span></div>
-            </div>
-            <button class="btn primary" style="width:100%;margin-top:14px;height:34px" :disabled="!!(run && run.active) || !moveTarget || !moveSelList.length || !moveCount || moveTargetSame" @click="doMove">
-              移动 {{ fmt(moveCount) }} 张卡片
-            </button>
-          </div>
-        </div>
-
-        <!-- 牌组挂载 -->
-        <div v-else-if="groupMode === 'mount'" class="grid-2b">
-          <div>
-            <div class="glass card" style="margin-bottom:14px">
-              <div class="card-head"><h3>1 · 要挂载的牌组</h3><span class="desc">整棵子树一起移动</span></div>
-              <div class="filter-row">
-                <input class="input filter" v-model="mountQuery" placeholder="筛选牌组，输入关键词…" />
-                <span class="filter-count">{{ mountRoots.length }} / {{ decks.length }}</span>
+          <!-- 牌组挂载 -->
+          <div v-else-if="groupMode === 'mount'" class="group-grid">
+            <div class="glass card scope-card">
+              <div class="card-head"><h3>1 · 要挂载的牌组</h3><span class="desc">整棵子树一起移动</span>
+                <div class="right"><span class="tag" :class="mountSel ? 'blue' : 'outline'">已选 {{ mountSel ? 1 : 0 }} / {{ decks.length }}</span></div></div>
+              <div class="scope-tools">
+                <div class="filter-row">
+                  <input class="input filter" v-model="mountQuery" placeholder="筛选牌组，输入关键词…" />
+                  <button v-if="mountQuery" class="btn mini" @click="mountQuery = ''">清除</button>
+                  <span class="filter-count">{{ mountRoots.length }} / {{ decks.length }}</span>
+                </div>
               </div>
-              <div class="scope-list">
-                <div v-for="d in mountRoots" :key="d.id" class="scope-row" :class="{ on: mountSel === d.full }" @click="pickMountSource(d)">
+              <div class="scope-list scope-xl">
+                <div v-for="d in mountRoots" :key="d.id" class="scope-row" :class="{ on: mountSel === d.full }" :title="d.full" @click="pickMountSource(d)">
                   <span class="chk" :class="{ on: mountSel === d.full }"></span>
-                  <span class="nm">{{ d.name }}</span>
-                  <span class="meta">{{ subtreeCount(d.full) }} 组 · {{ fmt(d.total) }} 张</span>
+                  <span class="nm" style="font-weight:600">{{ d.name }}</span>
+                  <span v-if="d.children.length" class="mini-tag">含 {{ subtreeCount(d.full) - 1 }} 组</span>
+                  <span class="meta">{{ fmt(d.total) }} 张</span>
                 </div>
                 <div v-if="!mountRoots.length" class="scope-empty">没有匹配的牌组</div>
               </div>
+              <div class="scope-foot">
+                <template v-if="mountSel">
+                  <div class="sf-head">
+                    <span class="sf-title">已选牌组</span>
+                    <span class="sf-num" style="word-break:break-all">{{ mountSel }} · {{ fmt(mountNode?.total || 0) }} 张</span>
+                  </div>
+                </template>
+                <div v-else class="sf-empty">尚未选择牌组 · 点击列表中的根牌组，整棵子树一起挂载</div>
+              </div>
             </div>
-            <div class="glass card">
-              <div class="card-head"><h3>2 · 挂到哪个分组下</h3><span class="desc">选择父牌组，或放回根级</span></div>
-              <div class="combo">
-                <input class="input" :value="mountSearch" @input="onMountInput" @focus="mountOpen = true" @blur="mountOpen = false"
-                  placeholder="根级 / 输入关键词筛选父分组…" />
-                <span class="combo-caret">⌄</span>
-                <div v-if="mountOpen" class="combo-menu">
-                  <div class="combo-opt" @mousedown.prevent="pickMountRoot">
-                    <span class="opt-name">根级 · 直接放在顶层</span>
-                    <span class="opt-meta">不放进任何分组</span>
+
+            <div class="group-side">
+              <div class="glass card">
+                <div class="card-head"><h3>2 · 挂到哪个分组下</h3><span class="desc">选择父牌组，或放回根级</span></div>
+                <div class="combo">
+                  <input class="input" :value="mountSearch" @input="onMountInput" @focus="mountOpen = true" @blur="mountOpen = false"
+                    placeholder="根级 / 输入关键词筛选父分组…" />
+                  <span class="combo-caret">⌄</span>
+                  <div v-if="mountOpen" class="combo-menu">
+                    <div class="combo-opt" @mousedown.prevent="pickMountRoot">
+                      <span class="opt-name">根级 · 直接放在顶层</span>
+                      <span class="opt-meta">不放进任何分组</span>
+                    </div>
+                    <div v-for="p in mountFiltered" :key="p.full" class="combo-opt" @mousedown.prevent="pickMountParent(p)">
+                      <span class="opt-name">{{ p.full }}</span>
+                      <span class="opt-meta">{{ fmt(p.total) }} 张</span>
+                    </div>
+                    <div v-if="!mountFiltered.length" class="combo-empty">没有匹配的分组</div>
                   </div>
-                  <div v-for="p in mountFiltered" :key="p.full" class="combo-opt" @mousedown.prevent="pickMountParent(p)">
-                    <span class="opt-name">{{ p.full }}</span>
-                    <span class="opt-meta">{{ fmt(p.total) }} 张</span>
-                  </div>
-                  <div v-if="!mountFiltered.length" class="combo-empty">没有匹配的分组</div>
+                </div>
+                <div class="mount-preview">
+                  <span class="muted">挂载后</span>
+                  <b>{{ mountPreview || '—' }}</b>
+                  <span v-if="mountConflict" class="tag red">同名冲突</span>
+                  <span v-else-if="mountPreview === mountSel" class="tag warn">已在当前位置</span>
+                  <span v-else class="tag green">可挂载</span>
+                </div>
+                <div class="note info" style="margin-top:12px"><span>ⓘ</span><span>保留子牌组结构与全部卡片进度；原位置会删除空壳牌组，不会创建同名副本。</span></div>
+                <div v-if="mountParentInvalid" class="note danger" style="margin-top:8px"><span>⚠</span><span>不能把牌组挂到它自己或它的子牌组下面。</span></div>
+              </div>
+
+              <div class="glass card">
+                <div class="card-head"><h3>3 · 挂载摘要</h3></div>
+                <div class="kv">
+                  <div class="kv-row"><span class="k">原牌组</span><span class="v">{{ mountSel || '未选择' }}</span></div>
+                  <div class="kv-row"><span class="k">挂到</span><span class="v">{{ mountParent || '根级' }}</span></div>
+                  <div class="kv-row"><span class="k">新名称</span><span class="v" style="word-break:break-all">{{ mountPreview || '—' }}</span></div>
+                  <div class="kv-row"><span class="k">子牌组</span><span class="v">{{ fmt(mountSubCount) }} 个</span></div>
+                  <div class="kv-row"><span class="k">卡片</span><span class="v">{{ fmt(mountNode?.total || 0) }} 张</span></div>
+                  <div class="kv-row"><span class="k">备份</span><span class="v"><span class="tag green">执行前自动</span></span></div>
+                </div>
+                <button class="btn primary" style="width:100%;margin-top:14px;height:34px" :disabled="!!(run && run.active) || !mountValid" @click="doMount">
+                  挂载到该分组
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 整组合并 -->
+          <div v-else class="group-grid">
+            <div class="glass card scope-card">
+              <div class="card-head"><h3>1 · 源分组</h3><span class="desc">含全部子牌组，卡片全部合并</span>
+                <div class="right"><span class="tag" :class="mergeSel ? 'blue' : 'outline'">已选 {{ mergeSel ? 1 : 0 }} / {{ decks.length }}</span></div></div>
+              <div class="scope-tools">
+                <div class="filter-row">
+                  <input class="input filter" v-model="mergeQuery" placeholder="筛选源分组，输入关键词…" />
+                  <button v-if="mergeQuery" class="btn mini" @click="mergeQuery = ''">清除</button>
+                  <span class="filter-count">{{ mergeRoots.length }} / {{ decks.length }}</span>
                 </div>
               </div>
-              <div class="mount-preview">
-                <span class="muted">挂载后</span>
-                <b>{{ mountPreview || '—' }}</b>
-                <span v-if="mountConflict" class="tag red">同名冲突</span>
-                <span v-else-if="mountPreview === mountSel" class="tag warn">已在当前位置</span>
-                <span v-else class="tag green">可挂载</span>
-              </div>
-              <div class="note info" style="margin-top:12px"><span>ⓘ</span><span>保留子牌组结构与全部卡片进度；原位置会删除空壳牌组，不会创建同名副本。</span></div>
-              <div v-if="mountParentInvalid" class="note danger" style="margin-top:8px"><span>⚠</span><span>不能把牌组挂到它自己或它的子牌组下面。</span></div>
-            </div>
-          </div>
-
-          <div class="glass card">
-            <div class="card-head"><h3>3 · 挂载摘要</h3></div>
-            <div class="kv">
-              <div class="kv-row"><span class="k">原牌组</span><span class="v">{{ mountSel || '未选择' }}</span></div>
-              <div class="kv-row"><span class="k">挂到</span><span class="v">{{ mountParent || '根级' }}</span></div>
-              <div class="kv-row"><span class="k">新名称</span><span class="v" style="word-break:break-all">{{ mountPreview || '—' }}</span></div>
-              <div class="kv-row"><span class="k">子牌组</span><span class="v">{{ fmt(mountSubCount) }} 个</span></div>
-              <div class="kv-row"><span class="k">卡片</span><span class="v">{{ fmt(mountNode?.total || 0) }} 张</span></div>
-              <div class="kv-row"><span class="k">备份</span><span class="v"><span class="tag green">执行前自动</span></span></div>
-            </div>
-            <button class="btn primary" style="width:100%;margin-top:14px;height:34px" :disabled="!!(run && run.active) || !mountValid" @click="doMount">
-              挂载到该分组
-            </button>
-          </div>
-        </div>
-
-        <!-- 整组合并 -->
-        <div v-else class="grid-2b">
-          <div>
-            <div class="glass card" style="margin-bottom:14px">
-              <div class="card-head"><h3>1 · 源分组</h3><span class="desc">含全部子牌组，卡片全部合并</span></div>
-              <div class="filter-row">
-                <input class="input filter" v-model="mergeQuery" placeholder="筛选源分组，输入关键词…" />
-                <span class="filter-count">{{ mergeRoots.length }} / {{ decks.length }}</span>
-              </div>
-              <div class="scope-list">
-                <div v-for="d in mergeRoots" :key="d.id" class="scope-row" :class="{ on: mergeSel === d.full }" @click="pickMergeSource(d)">
+              <div class="scope-list scope-xl">
+                <div v-for="d in mergeRoots" :key="d.id" class="scope-row" :class="{ on: mergeSel === d.full }" :title="d.full" @click="pickMergeSource(d)">
                   <span class="chk" :class="{ on: mergeSel === d.full }"></span>
-                  <span class="nm">{{ d.name }}</span>
-                  <span class="meta">{{ fmt(d.total) }} 张 · {{ subtreeCount(d.full) }} 组</span>
+                  <span class="nm" style="font-weight:600">{{ d.name }}</span>
+                  <span v-if="d.children.length" class="mini-tag">含 {{ subtreeCount(d.full) - 1 }} 组</span>
+                  <span class="meta">{{ fmt(d.total) }} 张</span>
                 </div>
                 <div v-if="!mergeRoots.length" class="scope-empty">没有匹配的牌组</div>
               </div>
-            </div>
-            <div class="glass card">
-              <div class="card-head"><h3>2 · 目标牌组</h3><span class="desc">合并后删除源分组</span></div>
-              <div class="combo">
-                <input class="input" :value="mergeSearch" @input="onMergeInput" @focus="mergeOpen = true" @blur="mergeOpen = false"
-                  placeholder="输入关键词筛选，如 全栈 / 03…" />
-                <span class="combo-caret">⌄</span>
-                <div v-if="mergeOpen" class="combo-menu">
-                  <div v-for="t in mergeFiltered" :key="t.full" class="combo-opt" @mousedown.prevent="pickMergeTarget(t)">
-                    <span class="opt-name">{{ t.full }}</span>
-                    <span class="opt-meta">{{ fmt(t.total) }} 张</span>
+              <div class="scope-foot">
+                <template v-if="mergeSel">
+                  <div class="sf-head">
+                    <span class="sf-title">已选源分组</span>
+                    <span class="sf-num" style="word-break:break-all">{{ mergeSel }} · {{ fmt(mergeNode?.total || 0) }} 张</span>
                   </div>
-                  <div v-if="!mergeFiltered.length" class="combo-empty">没有匹配的牌组</div>
-                </div>
+                </template>
+                <div v-else class="sf-empty">尚未选择源分组 · 合并会连同全部子牌组一起并入目标牌组</div>
               </div>
-              <div class="note danger" style="margin-top:12px"><span>⚠</span><span><b>不可撤销：</b>卡片全部迁走后，源分组及其子牌组会被删除；删除前会自动备份，并再次查询确认源分组已空。</span></div>
             </div>
-          </div>
 
-          <div class="glass card">
-            <div class="card-head"><h3>3 · 合并摘要</h3></div>
-            <div class="kv">
-              <div class="kv-row"><span class="k">源分组</span><span class="v">{{ mergeSel || '未选择' }}</span></div>
-              <div class="kv-row"><span class="k">目标牌组</span><span class="v" style="word-break:break-all">{{ mergeTarget || '未选择' }}</span></div>
-              <div class="kv-row"><span class="k">子牌组</span><span class="v">{{ fmt(mergeSubCount) }} 个</span></div>
-              <div class="kv-row"><span class="k">将合并</span><span class="v">{{ fmt(mergeNode?.total || 0) }} 张</span></div>
-              <div class="kv-row"><span class="k">原牌组</span><span class="v"><span class="tag red">合并后删除</span></span></div>
-              <div class="kv-row"><span class="k">备份</span><span class="v"><span class="tag green">执行前自动</span></span></div>
+            <div class="group-side">
+              <div class="glass card">
+                <div class="card-head"><h3>2 · 目标牌组</h3><span class="desc">合并后删除源分组</span></div>
+                <div class="combo">
+                  <input class="input" :value="mergeSearch" @input="onMergeInput" @focus="mergeOpen = true" @blur="mergeOpen = false"
+                    placeholder="输入关键词筛选，如 全栈 / 03…" />
+                  <span class="combo-caret">⌄</span>
+                  <div v-if="mergeOpen" class="combo-menu">
+                    <div v-for="t in mergeFiltered" :key="t.full" class="combo-opt" @mousedown.prevent="pickMergeTarget(t)">
+                      <span class="opt-name">{{ t.full }}</span>
+                      <span class="opt-meta">{{ fmt(t.total) }} 张</span>
+                    </div>
+                    <div v-if="!mergeFiltered.length" class="combo-empty">没有匹配的牌组</div>
+                  </div>
+                </div>
+                <div class="note danger" style="margin-top:12px"><span>⚠</span><span><b>不可撤销：</b>卡片全部迁走后，源分组及其子牌组会被删除；删除前会自动备份，并再次查询确认源分组已空。</span></div>
+              </div>
+
+              <div class="glass card">
+                <div class="card-head"><h3>3 · 合并摘要</h3></div>
+                <div class="kv">
+                  <div class="kv-row"><span class="k">源分组</span><span class="v">{{ mergeSel || '未选择' }}</span></div>
+                  <div class="kv-row"><span class="k">目标牌组</span><span class="v" style="word-break:break-all">{{ mergeTarget || '未选择' }}</span></div>
+                  <div class="kv-row"><span class="k">子牌组</span><span class="v">{{ fmt(mergeSubCount) }} 个</span></div>
+                  <div class="kv-row"><span class="k">将合并</span><span class="v">{{ fmt(mergeNode?.total || 0) }} 张</span></div>
+                  <div class="kv-row"><span class="k">原牌组</span><span class="v"><span class="tag red">合并后删除</span></span></div>
+                  <div class="kv-row"><span class="k">备份</span><span class="v"><span class="tag green">执行前自动</span></span></div>
+                </div>
+                <button class="btn danger" style="width:100%;margin-top:14px;height:34px" :disabled="!!(run && run.active) || !mergeValid" @click="doMerge">
+                  合并 {{ fmt(mergeNode?.total || 0) }} 张并删除原分组
+                </button>
+              </div>
             </div>
-            <button class="btn danger" style="width:100%;margin-top:14px;height:34px" :disabled="!!(run && run.active) || !mergeValid" @click="doMerge">
-              合并 {{ fmt(mergeNode?.total || 0) }} 张并删除原分组
-            </button>
           </div>
         </div>
       </template>
@@ -1369,7 +1882,7 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
         <div class="page-hd">
           <div><h1>牌组删除</h1><div class="desc">删除牌组及其全部卡片，操作前自动备份并二次确认</div></div>
         </div>
-        <div class="note danger" style="margin-bottom:14px"><span>⚠</span><span><b>不可撤销：</b>删除会连同卡片、复习历史与 revlog 一并移除，执行前自动备份到 {{ backupRoot || '外置备份目录' }}。</span></div>
+        <div class="note danger" style="margin-bottom:14px"><span>⚠</span><span><b>不可撤销：</b>删除会连同卡片、复习历史与 revlog 一并移除，执行前自动备份到 {{ backupRoot || '备份目录' }}。</span></div>
 
         <div class="glass card">
           <div class="card-head"><h3>选择要删除的牌组</h3><span class="desc">勾选根牌组将连带其子牌组</span>
@@ -1448,51 +1961,115 @@ onUnmounted(() => { unlisten.forEach(f => f()); window.removeEventListener('keyd
         </div>
       </template>
 
+      <!-- 体检压缩 -->
+      <template v-else-if="view === 'optimize'">
+        <OptimizePage @changed="refreshDecks" />
+      </template>
+
+      <!-- 自建同步 -->
+      <template v-else-if="view === 'selfsync'">
+        <SyncServerPage @changed="onSelfSyncChanged" />
+      </template>
+
       <!-- 备份与日志 -->
       <template v-else-if="view === 'logs'">
         <div class="page-hd">
-          <div><h1>备份与日志</h1><div class="desc">本地操作日志与整库备份，可回查每次批量动作</div></div>
-          <div class="right"><button class="btn" @click="loadLogs">刷新</button><button class="btn primary" @click="doBackup">立即备份</button></div>
+          <div><h1>备份与日志</h1><div class="desc">整库备份默认最多保留最近 {{ backupKeepSaved }} 份，超出自动删除较早备份；操作日志默认保留最近 {{ retentionSaved }} 天</div></div>
+          <div class="right">
+            <button class="btn" @click="reloadLogsPage">刷新</button>
+            <button class="btn" @click="doBackup">立即备份</button>
+            <button class="btn danger-soft" :disabled="clearing || (!backups.length && !logs.length)" @click="clearAllData">{{ clearing ? '清空中…' : '清空全部' }}</button>
+          </div>
+        </div>
+
+        <div class="glass card retention-card" style="margin-bottom:14px">
+          <div class="card-head">
+            <h3>备份目录</h3>
+            <span class="desc">整库备份、操作日志与体检压缩备份的存放位置 · 每台电脑可分别设置</span>
+            <div class="right"><span class="tag" :class="backupDir.source === 'env' ? 'warn' : backupDir.source === 'custom' ? 'blue' : 'green'">{{ backupDirSourceLabel }}</span></div>
+          </div>
+          <div class="retention-row">
+            <span class="backup-dir-path">{{ backupDir.path || backupRoot || '—' }}</span>
+            <div class="backup-dir-actions">
+              <button class="btn small" :disabled="!backupDir.editable || savingBackupDir" @click="chooseBackupDir">{{ savingBackupDir ? '保存中…' : '更改目录…' }}</button>
+              <button class="btn small" :disabled="!backupDir.editable || savingBackupDir || backupDir.source !== 'custom'" @click="restoreDefaultBackupDir">恢复默认</button>
+              <button v-if="backups.length" class="btn small" @click="openBackup(backupDir.path || backupRoot)">打开目录</button>
+            </div>
+          </div>
+          <div v-if="backupDir.source === 'env'" class="note warn" style="margin-top:10px"><span>⚠</span><span>当前由环境变量 <b>ANKIHUB_BACKUP_DIR</b> 指定，界面内暂不能修改；移除该变量后可按默认或自定义目录执行。</span></div>
+          <div v-else class="note info" style="margin-top:10px"><span>ⓘ</span><span>默认目录：{{ backupDir.default_path || '—' }}。切换目录不会自动搬运历史备份，旧目录里的备份仍保留在原处，如需保留请手动复制。</span></div>
+        </div>
+
+        <div class="glass card retention-card" style="margin-bottom:14px">
+          <div class="card-head">
+            <h3>自动清理</h3>
+            <span class="desc">循环保存与删除 · 每次备份后及打开本页时自动清理超出份数的旧备份与过期日志</span>
+            <div class="right"><span class="tag blue">备份保留 {{ backupKeepSaved }} 份</span></div>
+          </div>
+          <div class="retention-row">
+            <span class="muted" style="font-size:11.5px">备份最多保留</span>
+            <input class="input retention-input" type="number" :min="backupKeepMin" :max="backupKeepMax" v-model.number="backupKeep" @keyup.enter="saveBackupKeep" />
+            <span class="muted" style="font-size:11.5px">份</span>
+            <div class="preset-days">
+              <button v-for="n in [3, 5, 7, 10]" :key="n" class="btn small chip" :class="{ on: Number(backupKeep) === n }" @click="backupKeep = n">{{ n }} 份</button>
+            </div>
+            <button class="btn primary small" :disabled="!backupKeepDirty || savingKeep" @click="saveBackupKeep">{{ savingKeep ? '保存中…' : '保存份数' }}</button>
+            <span class="retention-hint">默认 {{ backupKeepDefault }} 份 · 可设 {{ backupKeepMin }}–{{ backupKeepMax }} 份 · 超出后自动删除最早的备份</span>
+          </div>
+          <div class="retention-row" style="margin-top:10px">
+            <span class="muted" style="font-size:11.5px">操作日志保留</span>
+            <input class="input retention-input" type="number" :min="retentionMin" :max="retentionMax" v-model.number="retentionDays" @keyup.enter="saveRetention" />
+            <span class="muted" style="font-size:11.5px">天</span>
+            <div class="preset-days">
+              <button v-for="d in [3, 7, 14, 30]" :key="d" class="btn small chip" :class="{ on: Number(retentionDays) === d }" @click="retentionDays = d">{{ d }} 天</button>
+            </div>
+            <button class="btn small" :disabled="!retentionDirty || savingRetention" @click="saveRetention">{{ savingRetention ? '保存中…' : '保存天数' }}</button>
+            <span class="retention-hint">默认 {{ retentionDefault }} 天 · 可设 {{ retentionMin }}–{{ retentionMax }} 天 · 保存后立即清理过期日志</span>
+          </div>
         </div>
 
         <div class="glass card" style="margin-bottom:14px">
           <div class="card-head">
             <h3>整库备份</h3>
-            <span class="desc">{{ backupRoot || '外置备份目录' }} · 共 {{ backups.length }} 个 · 合计 {{ fmtBytes(backupTotal) }}</span>
-            <div class="right"><span class="tag outline">只读查看</span></div>
+            <span class="desc">{{ backupRoot || '备份目录' }} · 共 {{ backups.length }} 个 · 合计 {{ fmtBytes(backupTotal) }}</span>
+            <div class="right"><span class="tag outline">最多保留 {{ backupKeepSaved }} 份</span></div>
           </div>
-          <table class="table backup-table">
-            <thead><tr><th>备份时间</th><th>目录</th><th class="num">大小</th><th class="num">文件</th><th>内容</th><th></th></tr></thead>
-            <tbody>
-              <tr v-for="(b, i) in backups" :key="b.path">
-                <td class="muted">{{ b.created }}</td>
-                <td><span class="name">{{ b.name }}</span><span v-if="i === 0" class="tag blue" style="margin-left:8px">最新</span></td>
-                <td class="num">{{ fmtBytes(b.size) }}</td>
-                <td class="num">{{ b.files }}</td>
-                <td><span class="tag green">collection.anki2</span><span v-if="b.has_wal" class="tag outline" style="margin-left:6px">+ WAL</span></td>
-                <td><button class="btn mini" @click="openBackup(b.path)">打开目录</button></td>
-              </tr>
-              <tr v-if="!backups.length"><td colspan="6" class="empty">暂无备份，点右上角「立即备份」生成第一份</td></tr>
-            </tbody>
-          </table>
-          <div class="note info" style="margin-top:12px"><span>ⓘ</span><span>备份包含 collection.anki2 与 -wal / -shm；这里只查看与打开目录，不会覆盖当前集合。</span></div>
+          <div class="table-scroll backup-scroll">
+            <table class="table backup-table">
+              <thead><tr><th>备份时间</th><th>目录</th><th class="num">大小</th><th class="num">文件</th><th>内容</th><th></th></tr></thead>
+              <tbody>
+                <tr v-for="(b, i) in backups" :key="b.path">
+                  <td class="muted">{{ b.created }}</td>
+                  <td><span class="name">{{ b.name }}</span><span v-if="i === 0" class="tag blue" style="margin-left:8px">最新</span></td>
+                  <td class="num">{{ fmtBytes(b.size) }}</td>
+                  <td class="num">{{ b.files }}</td>
+                  <td><span class="tag green">collection.anki2</span><span v-if="b.has_wal" class="tag outline" style="margin-left:6px">+ WAL</span></td>
+                  <td><button class="btn mini" @click="openBackup(b.path)">打开目录</button></td>
+                </tr>
+                <tr v-if="!backups.length"><td colspan="6" class="empty">暂无备份，点右上角「立即备份」生成第一份</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="note info" style="margin-top:12px"><span>ⓘ</span><span>备份包含 collection.anki2 与 -wal / -shm；超出保留份数的较早备份会在下次备份或打开本页时自动删除，这里不会覆盖当前集合。</span></div>
         </div>
 
         <div class="glass card">
-          <div class="card-head"><h3>操作日志</h3><span class="desc">本地 JSONL · 最近 100 条</span></div>
-          <table class="table log-table">
-            <thead><tr><th>时间</th><th>动作</th><th>范围</th><th class="num">数量</th><th>结果</th></tr></thead>
-            <tbody>
-              <tr v-for="(l, i) in logs" :key="i">
-                <td class="muted">{{ l.time }}</td>
-                <td><span class="tag blue">{{ l.action }}</span></td>
-                <td>{{ l.scope }}</td>
-                <td class="num">{{ fmt(l.count) }}</td>
-                <td><span class="tag green">{{ l.result }}</span></td>
-              </tr>
-              <tr v-if="!logs.length"><td colspan="5" class="empty">暂无操作日志</td></tr>
-            </tbody>
-          </table>
+          <div class="card-head"><h3>操作日志</h3><span class="desc">本地 JSONL · 最近 100 条 · 自动保留最近 {{ retentionSaved }} 天</span></div>
+          <div class="table-scroll log-scroll">
+            <table class="table log-table">
+              <thead><tr><th>时间</th><th>动作</th><th>范围</th><th class="num">数量</th><th>结果</th></tr></thead>
+              <tbody>
+                <tr v-for="(l, i) in logs" :key="i">
+                  <td class="muted">{{ l.time }}</td>
+                  <td><span class="tag blue">{{ l.action }}</span></td>
+                  <td>{{ l.scope }}</td>
+                  <td class="num">{{ fmt(l.count) }}</td>
+                  <td><span class="tag green">{{ l.result }}</span></td>
+                </tr>
+                <tr v-if="!logs.length"><td colspan="5" class="empty">暂无操作日志</td></tr>
+              </tbody>
+            </table>
+          </div>
         </div>
       </template>
       <!-- 设置 · 版本更新 -->
