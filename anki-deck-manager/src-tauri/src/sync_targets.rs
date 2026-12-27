@@ -324,7 +324,9 @@ async fn probe_health(base_url: &str, timeout: Duration) -> (bool, u64, String) 
         Err(e) => return (false, 0, e),
     };
     let health_url = format!("{base}health");
-    let client = match reqwest::Client::builder().timeout(timeout).build() {
+    // 不走系统代理：Windows 系统代理（如 127.0.0.1:7897）默认只绕过 localhost/192.168/10/172.16-31，
+    // 会把节点小宝（100.66.1.2）这类 ZeroTier/Tailscale 内网地址也代理出去，导致 /health 返回 502、页面误报“服务不可达”。
+    let client = match reqwest::Client::builder().no_proxy().timeout(timeout).build() {
         Ok(c) => c,
         Err(e) => return (false, 0, format!("创建 HTTP 客户端失败：{e}")),
     };

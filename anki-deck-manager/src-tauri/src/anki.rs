@@ -62,13 +62,16 @@ pub(crate) fn ankiconnect_endpoint() -> String {
 }
 
 pub(crate) async fn ac(action: &str, params: Value) -> Result<Value, String> {
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(30))
+        .build()
+        .map_err(|e| format!("创建 AnkiConnect HTTP 客户端失败：{e}"))?;
     let body = json!({ "action": action, "version": 6, "params": params });
     let endpoint = ankiconnect_endpoint();
     let resp = client
         .post(&endpoint)
         .json(&body)
-        .timeout(Duration::from_secs(30))
         .send()
         .await
         .map_err(|e| format!("无法连接 AnkiConnect（{endpoint}）：{e}"))?;
@@ -399,7 +402,11 @@ pub(crate) fn save_settings(settings: &AppSettings) -> Result<(), String> {
 /// 通过 AnkiConnect 让当前运行的 Anki 同步到其当前配置的目标服务（三类目标通用）。
 /// 长超时 600s，集合忙碌自动重试；不自动选择全量上传/下载方向。
 pub(crate) async fn sync_via_ankiconnect() -> Result<Value, String> {
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(600))
+        .build()
+        .map_err(|e| format!("创建 AnkiConnect HTTP 客户端失败：{e}"))?;
     let endpoint = ankiconnect_endpoint();
     let start = std::time::Instant::now();
     let mut attempt = 0usize;
