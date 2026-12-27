@@ -265,6 +265,8 @@ pub(crate) fn run_helper(args: &[String], password: Option<&str>) -> Result<Valu
     ];
     full.extend_from_slice(&args[1..]);
     let mut cmd = Command::new(&python);
+    // GUI 进程拉起 Anki 的 python.exe（控制台程序）时必须隐藏控制台窗口，否则每次刷新状态都会闪出黑框
+    crate::winproc::hide_console(&mut cmd);
     cmd.args(&full)
         // Windows 下 Python 管道默认按系统代码页（如 GBK）编码输出，Rust 侧按 UTF-8 解析会乱码；
         // 统一要求辅助脚本用 UTF-8 输出（脚本内部也会 reconfigure stdout/stderr）。

@@ -107,10 +107,9 @@ fn windows_anki_pids() -> Vec<u32> {
     let mut pids = Vec::new();
     for image in ["anki.exe", "anki-console.exe"] {
         let filter = format!("IMAGENAME eq {image}");
-        let Ok(out) = std::process::Command::new("tasklist")
-            .args(["/FI", &filter, "/NH", "/FO", "CSV"])
-            .output()
-        else {
+        let mut cmd = std::process::Command::new("tasklist");
+        crate::winproc::hide_console(&mut cmd);
+        let Ok(out) = cmd.args(["/FI", &filter, "/NH", "/FO", "CSV"]).output() else {
             continue;
         };
         let text = String::from_utf8_lossy(&out.stdout);
@@ -203,7 +202,9 @@ pub(crate) fn close_anki() -> Result<bool, String> {
     }
     // 先请求正常退出：taskkill 不带 /F 会给 GUI 窗口发关闭消息，让 Anki 自己落盘
     for image in ["anki.exe", "anki-console.exe"] {
-        let _ = std::process::Command::new("taskkill")
+        let mut cmd = std::process::Command::new("taskkill");
+        crate::winproc::hide_console(&mut cmd);
+        let _ = cmd
             .args(["/IM", image])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -217,7 +218,9 @@ pub(crate) fn close_anki() -> Result<bool, String> {
     }
     // 仍未退出则强制结束（与 macOS 分支的 SIGTERM → SIGKILL 兜底一致）
     for pid in anki_pids() {
-        let _ = std::process::Command::new("taskkill")
+        let mut cmd = std::process::Command::new("taskkill");
+        crate::winproc::hide_console(&mut cmd);
+        let _ = cmd
             .args(["/PID", &pid.to_string(), "/F"])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -314,7 +317,9 @@ fn available_bytes(dir: &Path) -> Option<u64> {
             "(Get-Item -LiteralPath '{}').PSDrive.Free",
             dir.display().to_string().replace('\'', "''")
         );
-        let out = std::process::Command::new("powershell")
+        let mut cmd = std::process::Command::new("powershell");
+        crate::winproc::hide_console(&mut cmd);
+        let out = cmd
             .args(["-NoProfile", "-Command", &script])
             .output()
             .ok()?;

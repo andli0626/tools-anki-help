@@ -8,6 +8,7 @@ mod optimize;
 mod styles;
 mod sync_server;
 mod sync_targets;
+mod winproc;
 
 fn main() {
     // 首次安装 / 老版本升级：补齐三方自建内置默认配置并写回 settings.json（只执行一次）
