@@ -1077,3 +1077,12 @@ html[data-font-scale="lg"] .font-grid,html[data-font-scale="xl"] .font-grid{grid
 .styles-page .tab-panel-sim{padding-bottom:92px}
 /* 避免后台/不可见窗口节流导致 Tab 切换瞬间空白：Tab 内容不做持续动画 */
 .tab-panel{animation:none!important}
+/* 设置页：一级分区 Tab（通用 / 体检压缩 / 同步服务 / 备份与日志）与内嵌子页 */
+.settings-tabs{flex-wrap:nowrap;overflow-x:auto;padding-bottom:2px;scrollbar-width:none;-ms-overflow-style:none}
+.settings-tabs::-webkit-scrollbar{display:none}
+.settings-tabs .tab{flex:none}
+.settings-panels>.tab-panel{min-width:0}
+.settings-embed .page-hd{margin:0 0 12px;align-items:center}
+.settings-embed .page-hd .desc{margin-top:0;flex:1;min-width:0}
+.settings-subhd{margin:0 0 12px;align-items:center}
+.settings-subhd .desc{margin-top:0;flex:1;min-width:0;max-width:none}

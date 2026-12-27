@@ -5,6 +5,8 @@ import { listen } from '@tauri-apps/api/event'
 import { message } from './ui'
 
 const emit = defineEmits(['changed'])
+// embedded=true：作为「设置 → 体检压缩」分区内嵌渲染，隐藏大标题，仅保留说明行与右侧操作区
+const props = defineProps({ embedded: { type: Boolean, default: false } })
 
 const loading = ref(false)
 const err = ref('')
@@ -684,7 +686,7 @@ onUnmounted(() => {
 <div class="opt-page">
   <div class="page-hd opt-page-hd">
     <div>
-      <h1>体检压缩</h1>
+      <h1 v-if="!props.embedded">体检压缩</h1>
       <div class="desc">只读体检不碰当前库 · 写操作自动退出 Anki 并备份 · 主库同步上限 300 MiB</div>
     </div>
     <div class="right opt-hd-right">
