@@ -422,119 +422,121 @@ pre.code .ln { opacity: 1; color: #706354; background: #fbf7ec; }
 .nightMode .source, .nightMode .foot, .nightMode .dsh-meta { color: #95a0ac; border-color: #343d47; }
 .nightMode .meta .layer { color: #aeb8c4; border-color: rgba(180, 190, 200, .26); }
 
-/* C. 手机端（≤480px） */
+/* C. 全端版式（v2.1 修复：原仅 ≤480px 生效，导致 PC 宽屏丢失题/答区分与排版样式；现全宽度生效） */
+html, body { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+.card { padding: 10px; font-size: 16.5px; line-height: 1.62; }
+
+/* 1) 版心与留白：左右至少 10px，底部避开手势条 */
+.sheet { padding: 13px 15px 12px; border-radius: 12px; }
+.sheet ~ .sheet { margin-top: 10px; }
+
+/* 2) 问题卡 vs 答案卡：底色 + 左侧识别条 + “答案”胶囊 三重区分 */
+.sheet:first-of-type {                     /* 问题卡：暖米黄底 + 左侧 4px 金棕条 */
+  background: #fdf3dd;
+  border-color: #e7d2a8;
+  border-left: 4px solid #c8923f;
+  padding-left: 12px;
+}
+.sheet ~ .sheet {                          /* 答案卡：近纯白底 */
+  background: #fffefb;
+  border-color: #e2d8c3;
+  border-left: 1px solid #e2d8c3;
+}
+.sheet ~ .sheet::before {                  /* 答案卡顶部：白字胶囊“答案” */
+  content: "答案";
+  display: inline-block;
+  margin: 0 0 9px;
+  padding: 1px 12px 2px;
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.55;
+  letter-spacing: .14em;
+  color: #fff;
+  background: #8f5e1c;
+  border-radius: 999px;
+}
+.sheet ~ .sheet .divider { display: none; } /* 原“答案”分隔线改用上面胶囊，避免重复 */
+
+/* 3) 字号 / 字体 / 行距：题干无衬线加粗 19px；答案 17px 舒展行距 */
+.q, .front, .question, .stem {
+  font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "MiSans",
+    "HarmonyOS Sans SC", "Noto Sans CJK SC", "Source Han Sans SC", "Microsoft YaHei", sans-serif;
+  font-size: 19px;
+  font-weight: 700;
+  line-height: 1.5;
+}
+.a, .back, .answer { font-size: 17px; line-height: 1.68; }
+.q p, .front p, .a p, .back p, .answer p { margin: 0 0 8px; }
+ul, ol { padding-left: 1.35em; }
+li { margin: 0 0 8px; padding-left: 2px; }
+li:last-child { margin-bottom: 0; }
+.a li::marker, .back li::marker, .answer li::marker { color: #a06a22; font-weight: 700; }
+
+/* 4) 题型标签做成淡底徽标；页脚 / 说明块 / 选项块 */
+.typetag, .t, .tag {
+  padding: 1px 9px 2px;
+  border-radius: 999px;
+  background: #f5ead2;
+  color: #7a5f30;
+  font-size: 12.5px;
+  line-height: 1.5;
+  margin: 0 6px 7px 0;
+}
+.tags, .typetag, .t, .tag, .type, .tagline, .chapter, .kicker, .front-title,
+.back-title, .s-title, .deck-tag, .qtype, .hd, .cat, .chaptag { font-size: 12.5px; line-height: 1.45; }
+.footer, .meta, .b { font-size: 12px; line-height: 1.5; color: #756d60; font-style: italic; margin-top: 10px; padding-top: 6px; border-top-color: #ece4d4; }
+.meta .layer { font-size: 12px; color: #5f6a78; border-color: rgba(128, 128, 128, .22); }
+.meta .cat, .meta .date { margin-right: 10px; }
+.extra, .note, .tip, .summary, .expl, .exp, .analysis, .explanation,
+.keybox, .key, .sit { padding: 8px 11px; line-height: 1.62; }
+
+/* 5) 题型定制：单选 / 多选 / 判断 */
+.opts, .options { margin-top: 10px; }
+.opt, .mcq-opt, .option, .opts > div {
+  display: block;
+  margin: 6px 0;
+  padding: 8px 11px;
+  border-radius: 9px;
+  line-height: 1.55;
+}
+.verdict {
+  display: inline-block;
+  padding: 1px 10px 2px;
+  border-radius: 7px;
+  background: #f7e8c9;
+  color: #7a4b12;
+}
+.summary { border-radius: 0 9px 9px 0; }
+.summary strong { display: inline-block; margin-bottom: 2px; }
+
+/* 6) 代码 / 表格 / 图片 */
+pre.code { font-size: 13px; line-height: 1.58; padding: 9px 10px; border-radius: 9px; }
+.codebar, .codenotes-h { font-size: 12px; }
+.codenote { font-size: 14px; line-height: 1.5; }
+.codenote-ln { font-size: 12px; }
+.card table { font-size: .88em; }
+.card th, .card td { min-width: 96px; padding: 6px 7px; }
+.figure, .f, .imgbox { margin-top: 10px; }
+.figure .hint, .f .g, .hint, .g { font-size: 12px; }
+
+/* 7) 挖空：答案页高亮 */
+.cloze { background: #f6e8c9; padding: 0 3px; border-radius: 4px; border-bottom: 0; }
+.cloze-inactive { font-weight: 600; }
+
+/* 8) 夜间模式：沿用同一套题/答区分 */
+.nightMode .sheet:first-of-type { background: #2e3138; border-color: #4b4532; border-left-color: #c8923f; }
+.nightMode .sheet ~ .sheet { background: #242a31; border-color: #3b434c; border-left-color: #3b434c; }
+.nightMode .sheet ~ .sheet::before { background: #c8923f; color: #1b1f24; }
+.nightMode .typetag, .nightMode .t, .nightMode .tag { background: #3a3527; color: #d6b16b; }
+.nightMode .verdict { background: #3d3421; color: #e0c084; }
+.nightMode .cloze { background: #3d3421; padding: 0 3px; }
+
+/* D. 手机端（≤480px）专属：安全区留白（版式本身已全宽度生效） */
 @media (max-width: 480px) {
-
-  html, body { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
-
-  /* 1) 版心与留白：左右至少 10px，底部避开手势条 */
-  .card {
-    padding: 10px max(10px, env(safe-area-inset-right))
-             calc(14px + env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
-    font-size: 16.5px;
-    line-height: 1.62;
-  }
-  .sheet { padding: 13px 15px 12px; border-radius: 12px; }
-  .sheet ~ .sheet { margin-top: 10px; }
-
-  /* 2) 问题卡 vs 答案卡：底色 + 左侧识别条 + “答案”胶囊 三重区分 */
-  .sheet:first-of-type {                     /* 问题卡：暖米黄底 + 左侧 4px 金棕条 */
-    background: #fdf3dd;
-    border-color: #e7d2a8;
-    border-left: 4px solid #c8923f;
-    padding-left: 12px;
-  }
-  .sheet ~ .sheet {                          /* 答案卡：近纯白底 */
-    background: #fffefb;
-    border-color: #e2d8c3;
-    border-left: 1px solid #e2d8c3;
-  }
-  .sheet ~ .sheet::before {                  /* 答案卡顶部：白字胶囊“答案” */
-    content: "答案";
-    display: inline-block;
-    margin: 0 0 9px;
-    padding: 1px 12px 2px;
-    font-size: 12.5px;
-    font-weight: 600;
-    line-height: 1.55;
-    letter-spacing: .14em;
-    color: #fff;
-    background: #8f5e1c;
-    border-radius: 999px;
-  }
-  .sheet ~ .sheet .divider { display: none; } /* 原“答案”分隔线改用上面胶囊，避免重复 */
-
-  /* 3) 字号 / 字体 / 行距：题干无衬线加粗 19px；答案 17px 舒展行距 */
-  .q, .front, .question, .stem {
-    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "MiSans",
-      "HarmonyOS Sans SC", "Noto Sans CJK SC", "Source Han Sans SC", "Microsoft YaHei", sans-serif;
-    font-size: 19px;
-    font-weight: 700;
-    line-height: 1.5;
-  }
-  .a, .back, .answer { font-size: 17px; line-height: 1.68; }
-  .q p, .front p, .a p, .back p, .answer p { margin: 0 0 8px; }
-  ul, ol { padding-left: 1.35em; }
-  li { margin: 0 0 8px; padding-left: 2px; }
-  li:last-child { margin-bottom: 0; }
-  .a li::marker, .back li::marker, .answer li::marker { color: #a06a22; font-weight: 700; }
-
-  /* 4) 题型标签做成淡底徽标；页脚 / 说明块 / 选项块 */
-  .typetag, .t, .tag {
-    padding: 1px 9px 2px;
-    border-radius: 999px;
-    background: #f5ead2;
-    color: #7a5f30;
-    font-size: 12.5px;
-    line-height: 1.5;
-    margin: 0 6px 7px 0;
-  }
-  .tags, .typetag, .t, .tag, .type, .tagline, .chapter, .kicker, .front-title,
-  .back-title, .s-title, .deck-tag, .qtype, .hd, .cat, .chaptag { font-size: 12.5px; line-height: 1.45; }
-  .footer, .meta, .b { font-size: 12px; line-height: 1.5; color: #756d60; font-style: italic; margin-top: 10px; padding-top: 6px; border-top-color: #ece4d4; }
-  .meta .layer { font-size: 12px; color: #5f6a78; border-color: rgba(128, 128, 128, .22); }
-  .meta .cat, .meta .date { margin-right: 10px; }
-  .extra, .note, .tip, .summary, .expl, .exp, .analysis, .explanation,
-  .keybox, .key, .sit { padding: 8px 11px; line-height: 1.62; }
-
-  /* 5) 题型定制：单选 / 多选 / 判断 */
-  .opts, .options { margin-top: 10px; }
-  .opt, .mcq-opt, .option, .opts > div {
-    display: block;
-    margin: 6px 0;
-    padding: 8px 11px;
-    border-radius: 9px;
-    line-height: 1.55;
-  }
-  .verdict {
-    display: inline-block;
-    padding: 1px 10px 2px;
-    border-radius: 7px;
-    background: #f7e8c9;
-    color: #7a4b12;
-  }
-  .summary { border-radius: 0 9px 9px 0; }
-  .summary strong { display: inline-block; margin-bottom: 2px; }
-
-  /* 6) 代码 / 表格 / 图片 */
-  pre.code { font-size: 13px; line-height: 1.58; padding: 9px 10px; border-radius: 9px; }
-  .codebar, .codenotes-h { font-size: 12px; }
-  .codenote { font-size: 14px; line-height: 1.5; }
-  .codenote-ln { font-size: 12px; }
-  .card table { font-size: .88em; }
-  .card th, .card td { min-width: 96px; padding: 6px 7px; }
-  .figure, .f, .imgbox { margin-top: 10px; }
-  .figure .hint, .f .g, .hint, .g { font-size: 12px; }
-
-  /* 7) 挖空：答案页高亮 */
-  .cloze { background: #f6e8c9; padding: 0 3px; border-radius: 4px; border-bottom: 0; }
-  .cloze-inactive { font-weight: 600; }
-
-  /* 8) 夜间模式：沿用同一套题/答区分 */
-  .nightMode .sheet:first-of-type { background: #2e3138; border-color: #4b4532; border-left-color: #c8923f; }
-  .nightMode .sheet ~ .sheet { background: #242a31; border-color: #3b434c; border-left-color: #3b434c; }
-  .nightMode .sheet ~ .sheet::before { background: #c8923f; color: #1b1f24; }
-  .nightMode .typetag, .nightMode .t, .nightMode .tag { background: #3a3527; color: #d6b16b; }
-  .nightMode .verdict { background: #3d3421; color: #e0c084; }
-  .nightMode .cloze { background: #3d3421; padding: 0 3px; }
+.card {
+  padding: 10px max(10px, env(safe-area-inset-right))
+           calc(14px + env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+  font-size: 16.5px;
+  line-height: 1.62;
+}
 }

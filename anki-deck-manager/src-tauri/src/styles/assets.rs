@@ -121,8 +121,8 @@ mod tests {
         assert_eq!(manifest().assets.len(), 3);
         assert_eq!(default_id(), "paper-sheet-v2");
         let v2 = get("paper-sheet-v2").unwrap();
-        assert_eq!(v2.md5, "53a0c359e34c6dada1cb0477ff050dbf");
-        assert_eq!(v2.sha1_8, "7bfe7dd8");
-        assert_eq!(v2.chars, 19848);
+        assert_eq!(v2.md5, "97b49db59f0397d35c883970326af74e");
+        assert_eq!(v2.sha1_8, "e01da978");
+        assert_eq!(v2.chars, 19787);
     }
 }
