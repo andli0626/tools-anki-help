@@ -897,6 +897,7 @@ pub struct Health {
     api_version: i64,
     collection: String,
     deck_count: usize,
+    endpoint: String,
 }
 
 #[tauri::command]
@@ -917,6 +918,7 @@ pub async fn health() -> Result<Health, String> {
         api_version,
         collection: path.display().to_string(),
         deck_count,
+        endpoint: ankiconnect_connect_addr(),
     })
 }
 

@@ -45,7 +45,7 @@ const statusOpen = ref(new Set())
 // 选择范围筛选：关键词（匹配完整路径）+ 仅看有卡牌
 const statusQuery = ref('')
 const statusOnlyCards = ref(false)
-const health = ref({ connected: false, api: 0, collection: '', deckCount: 0 })
+const health = ref({ connected: false, api: 0, collection: '', deckCount: 0, endpoint: '127.0.0.1:8765' })
 // 自建同步服务状态（全局联动：侧栏连接卡 / 标题栏胶囊 / 概览环境与安全 / 牌组页脚）
 const selfsync = ref(null)
 const targetInfo = computed(() => selfsync.value?.current_target || null)
@@ -654,9 +654,9 @@ function onKeydown(e) {
 async function refreshHealth() {
   try {
     const h = await invoke('health')
-    health.value = { connected: true, api: h.api_version, collection: h.collection, deckCount: h.deck_count }
+    health.value = { connected: true, api: h.api_version, collection: h.collection, deckCount: h.deck_count, endpoint: h.endpoint || health.value.endpoint }
   } catch (e) {
-    health.value = { connected: false, api: 0, collection: health.value.collection, deckCount: 0 }
+    health.value = { connected: false, api: 0, collection: health.value.collection, deckCount: 0, endpoint: health.value.endpoint }
   }
 }
 
@@ -1438,7 +1438,7 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
           <span class="dot" :class="health.connected || syncActive ? '' : 'off'"></span>
           <span class="lbl">{{ health.connected ? '已连接' : (syncActive ? syncShortLabel : '未连接') }}</span>
         </div>
-        <div class="sub">{{ health.connected ? '127.0.0.1:8765' : (syncActive ? (selfsync?.anki_running ? 'Anki 已运行，等待 AnkiConnect…' : '服务在线 · Anki 未运行') : '请启动 Anki + AnkiConnect') }}</div>
+        <div class="sub">{{ health.connected ? health.endpoint : (syncActive ? (selfsync?.anki_running ? 'Anki 已运行，等待 AnkiConnect…' : '服务在线 · Anki 未运行') : '请启动 Anki + AnkiConnect') }}</div>
         <div class="sub" style="cursor:pointer">同步目标：{{ targetShortLabel }}<template v-if="syncActive"> · {{ syncAddr }}</template></div>
         <div class="sub">牌组 {{ deckCount }} 个 · 卡片 {{ fmt(stats.t) }} 张</div>
       </div>
