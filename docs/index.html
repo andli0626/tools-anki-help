@@ -3,11 +3,11 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>AnkiHub 1.1.7 — 备份与日志自动清理、一键清空</title>
+<title>AnkiHub 1.13.1 — 笔记样式一键替换 · 操作按钮执行坞</title>
 <meta name="description" content="AnkiHub 是 macOS 与 Windows 上的 Anki 桌面管理器：批量处理新卡与今日到期复习卡、移动分组、重命名、删除牌组，写前自动备份。">
 <meta name="theme-color" content="#f5f5f7">
 <link rel="icon" href="assets/icon.png">
-<meta property="og:title" content="AnkiHub 1.1.7 — Anki 牌组桌面管理器">
+<meta property="og:title" content="AnkiHub 1.13.1 — Anki 牌组桌面管理器">
 <meta property="og:description" content="批量新卡 / 复习卡、同步最新牌组、分组管理（移动 / 挂载 / 合并）、重命名与删除。macOS 与 Windows 免费下载。">
 <meta property="og:type" content="website">
 <meta property="og:image" content="https://andli0626.github.io/tools-anki-help/assets/icon-og.png">
@@ -469,7 +469,7 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
     <div class="nav-cta">
       <a class="ghost-link" href="https://github.com/andli0626/tools-anki-help" target="_blank" rel="noopener">GitHub</a>
       <a class="mini-cta" href="#download">
-        下载 1.1.7
+        <span data-ver="下载 {v}">下载 1.13.1</span>
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2v8m0 0 3-3m-3 3-3-3M3 12h10"/></svg>
       </a>
     </div>
@@ -484,7 +484,7 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
     <div class="hero-actions">
       <a class="btn btn-primary" href="#download">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2v8m0 0 3-3m-3 3-3-3M3 12h10"/></svg>
-        下载 AnkiHub 1.1.7
+        <span data-ver="下载 AnkiHub {v}">下载 AnkiHub 1.13.1</span>
       </a>
       <a class="btn btn-glass" href="#batch">先看怎么用</a>
     </div>
@@ -504,7 +504,7 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
         <div class="mock-title">AnkiHub</div>
         <div class="mock-status">
           <span class="conn-pill"><b></b>AnkiConnect v6</span>
-          <span>v1.1.7</span>
+          <span data-ver="v{v}">v1.13.1</span>
         </div>
       </div>
       <div class="mock-body">
@@ -790,11 +790,11 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
     <div class="download-head reveal">
       <div class="v">
         <img src="assets/icon.png" alt="AnkiHub 图标">
-        <div><b>AnkiHub</b><span>v1.1.7 · 2026-12-19</span></div>
+        <div><b>AnkiHub</b><span data-ver="v{v} · {date}">v1.13.1 · 2026-12-27</span></div>
       </div>
       <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
         <span class="badge-ver">LATEST</span>
-        <span style="font-size:11px;color:var(--faint)">macOS 13.8 MB · Windows 4.1 MB</span>
+        <span style="font-size:11px;color:var(--faint)" data-size="summary">macOS 19.3 MB · Windows 6.0 MB</span>
       </div>
     </div>
 
@@ -805,20 +805,20 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
           <span>macOS</span>
         </div>
         <h3>macOS · Universal</h3>
-        <p class="meta">AnkiHub_1.1.7_universal.dmg · 13.8 MB</p>
+        <p class="meta"><span data-asset="dmg">AnkiHub_1.13.1_universal.dmg</span> · <span data-size="dmg">19.3 MB</span></p>
         <div class="spec">
           <div>系统<b>macOS 11+</b></div>
           <div>架构<b>arm64 + x64</b></div>
           <div>签名<b>未公证</b></div>
         </div>
-        <a class="btn btn-primary" href="https://github.com/andli0626/tools-anki-help/releases/download/v1.1.7/AnkiHub_1.1.7_universal.dmg">
+        <a class="btn btn-primary" data-dl="dmg" href="https://github.com/andli0626/tools-anki-help/releases/download/v1.13.1/AnkiHub_1.13.1_universal.dmg">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2v8m0 0 3-3m-3 3-3-3M3 12h10"/></svg>
           下载 dmg
         </a>
         <div class="checks">
           <details>
             <summary>SHA-256</summary>
-            <div class="sha"><span>d83c38f37c41d445a549514dfffecc1ae7d6e480489d31c36e0985fbfbe0fd1f</span><button class="copy" data-copy="d83c38f37c41d445a549514dfffecc1ae7d6e480489d31c36e0985fbfbe0fd1f">复制</button></div>
+            <div class="sha"><span data-sha="dmg">7106d3aa0d42f8d24a44eb761bfccc7f27fef581e9ba1cedc34dd43e6e8dca2a</span><button class="copy" data-copy="7106d3aa0d42f8d24a44eb761bfccc7f27fef581e9ba1cedc34dd43e6e8dca2a">复制</button></div>
           </details>
         </div>
       </div>
@@ -829,21 +829,21 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
           <span>Windows</span>
         </div>
         <h3>Windows · x64</h3>
-        <p class="meta">AnkiHub_1.1.7_x64-setup.exe · 4.1 MB</p>
+        <p class="meta"><span data-asset="exe">AnkiHub_1.13.1_x64-setup.exe</span> · <span data-size="exe">6.0 MB</span></p>
         <div class="spec">
           <div>系统<b>Windows 10/11</b></div>
           <div>架构<b>x64</b></div>
           <div>安装<b>NSIS / MSI</b></div>
         </div>
-        <a class="btn btn-primary" href="https://github.com/andli0626/tools-anki-help/releases/download/v1.1.7/AnkiHub_1.1.7_x64-setup.exe">
+        <a class="btn btn-primary" data-dl="exe" href="https://github.com/andli0626/tools-anki-help/releases/download/v1.13.1/AnkiHub_1.13.1_x64-setup.exe">
           <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M8 2v8m0 0 3-3m-3 3-3-3M3 12h10"/></svg>
           下载 exe
         </a>
-        <a class="sub-link" href="https://github.com/andli0626/tools-anki-help/releases/download/v1.1.7/AnkiHub_1.1.7_x64_en-US.msi">也可下载 MSI · 5.9 MB ↗</a>
+        <a class="sub-link" data-dl="msi" href="https://github.com/andli0626/tools-anki-help/releases/download/v1.13.1/AnkiHub_1.13.1_x64_en-US.msi">也可下载 MSI · <span data-size="msi">8.6 MB</span> ↗</a>
         <div class="checks">
           <details>
             <summary>SHA-256</summary>
-            <div class="sha"><span>758648c7f58cf79e9c91a9cd7d16a056bb6c6006ef94bf457bfa198a8bf4a351</span><button class="copy" data-copy="758648c7f58cf79e9c91a9cd7d16a056bb6c6006ef94bf457bfa198a8bf4a351">复制</button></div>
+            <div class="sha"><span data-sha="exe">9723d0e2899c39fc54f8dd63a57d6e94128d2ac681b44c83f4e1c6e5a288fe89</span><button class="copy" data-copy="9723d0e2899c39fc54f8dd63a57d6e94128d2ac681b44c83f4e1c6e5a288fe89">复制</button></div>
           </details>
         </div>
       </div>
@@ -865,7 +865,7 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
       <div class="inst reveal">
         <h3>macOS <span class="os">UNIVERSAL DMG</span></h3>
         <ol>
-          <li>双击 <b>AnkiHub_1.1.7_universal.dmg</b> 挂载，把 <b>AnkiHub.app</b> 拖进「应用程序」。</li>
+          <li>双击 <b data-asset="dmg">AnkiHub_1.13.1_universal.dmg</b> 挂载，把 <b>AnkiHub.app</b> 拖进「应用程序」。</li>
           <li>首次打开用 <b>右键 → 打开 → 再点一次「打开」</b>。应用未做开发者签名与公证，Gatekeeper 会拦一次。</li>
           <li>确认 Anki 正在运行、AnkiConnect 已安装，打开 AnkiHub，顶部出现「已连接」即成功。</li>
           <li>先点「立即备份」跑一次，再执行第一条批量操作。</li>
@@ -874,7 +874,7 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
       <div class="inst reveal">
         <h3>Windows <span class="os">X64 SETUP</span></h3>
         <ol>
-          <li>运行 <b>AnkiHub_1.1.7_x64-setup.exe</b>，按向导完成安装；也可以改用 msi。</li>
+          <li>运行 <b data-asset="exe">AnkiHub_1.13.1_x64-setup.exe</b>，按向导完成安装；也可以改用 msi。</li>
           <li>若 SmartScreen 提示「Windows 已保护你的电脑」，点 <b>更多信息 → 仍要运行</b>。</li>
           <li>确认 Anki 正在运行、AnkiConnect 已安装，打开 AnkiHub，顶部出现「已连接」即成功。</li>
           <li>先点「立即备份」跑一次，再执行第一条批量操作。</li>
@@ -886,19 +886,19 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
   <section class="section" id="updates">
     <div class="reveal">
       <div class="eyebrow">07 / 版本更新</div>
-      <h2>1.1.7：备份与日志<em>自动清理</em>。</h2>
-      <p class="lead">这一版为「备份与日志」加上默认保留 7 天的自动清理与一键清空；同时把「状态设置」「分组管理」的选择范围整体放大，支持关键词筛选、仅看有卡牌与批量选择。安装包与更新包全量重建。</p>
+      <h2><span data-ver="{v}">1.13.1</span>：笔记样式<em>一键替换</em>，主按钮<em>常驻底部</em>。</h2>
+      <p class="lead">进入「笔记样式」即可按默认样式（含已保存微调）一键全库替换；「状态设置」「分组管理」「牌组删除」的主操作按钮移入底部常驻执行坞，无需再向下滚。此前 1.13.0 精简了侧栏并把体检压缩 / 同步服务 / 备份与日志整合进「设置」。</p>
     </div>
     <div class="log">
       <div class="log-item now reveal">
-        <div class="log-top"><b>1.1.7</b><em>当前版本</em><time>2026-12-19</time></div>
-        <h4>备份与日志自动清理、一键清空</h4>
+        <div class="log-top"><b data-ver="{v}">1.13.1</b><em>当前版本</em><time data-ver="{date}">2026-12-27</time></div>
+        <h4>笔记样式一键替换、操作按钮执行坞</h4>
         <ul>
-          <li>整库备份与操作日志默认只保留最近 7 天，可在「备份与日志 → 自动清理」手动设置 1–365 天，或使用 3 / 7 / 14 / 30 天快捷按钮，保存后立即生效</li>
-          <li>每次备份成功后、打开「备份与日志」页以及应用启动读取备份与日志时，自动清理过期的时间戳备份目录与过期日志记录</li>
-          <li>仅删除时间戳命名（<code>YYYYMMDD-HHMMSS</code>）的备份目录与早于保留天数的日志记录，无法解析时间的日志行保留，不误删当前 Anki 集合或其他文件</li>
-          <li>页面右上角新增「清空全部」，二次确认后删除全部备份目录与 <code>operations.jsonl</code>，保留备份根目录与设置文件</li>
-          <li>备份表与日志表改为固定高度滚动区域、表头吸顶，数据较多时不再把页面撑长</li>
+          <li>「笔记样式」默认进入「一键替换」页签：按默认样式（默认资产 + 已保存微调）对全库有笔记的笔记类型做一次全库替换，确认弹窗标明目标样式、范围、目标 CSS 指纹、模板风险与备份信息，结果与进度就地可见</li>
+          <li>状态设置、分组管理的卡片移动 / 牌组挂载 / 整组合并、牌组删除新增底部常驻「执行坞」：主按钮首屏可见、禁用时直接给出原因，长表格滚动时吸底可点</li>
+          <li>状态设置 / 分组页布局修正：右栏不再把整页撑长、独立滚动；窄窗单列模式消除横向滚动条</li>
+          <li>1.13.0：侧栏精简为「工作流 / 内容与牌组 / 系统」三组，体检压缩、同步服务、备份与日志整合进「设置」一级 Tab，笔记样式上移到状态设置下方，旧入口与深链兼容</li>
+          <li>1.12.0：样式微调新增「文字上下间距」（9 类内容块段前 / 段后、总控缩放与快捷档、对称 / 拆分模式）</li>
         </ul>
       </div>
       <div class="log-item reveal">
@@ -1133,10 +1133,10 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
     <h2>把整理牌组的时间，<br><em>还给复习</em>。</h2>
     <p>免费、本地、不登录。装好之后，它就在桌面里安静地等你。</p>
     <div class="hero-actions">
-      <a class="btn btn-primary" href="#download">下载 AnkiHub 1.1.7</a>
+      <a class="btn btn-primary" href="#download"><span data-ver="下载 AnkiHub {v}">下载 AnkiHub 1.13.1</span></a>
       <a class="btn btn-glass" href="https://github.com/andli0626/tools-anki-help" target="_blank" rel="noopener">查看源码</a>
     </div>
-    <div class="final-meta">macOS 11+ · Windows 10/11 x64 · v1.1.7 · 2026-12-19</div>
+    <div class="final-meta" data-ver="macOS 11+ · Windows 10/11 x64 · v{v} · {date}">macOS 11+ · Windows 10/11 x64 · v1.13.1 · 2026-12-27</div>
   </div>
 </section>
 
@@ -1173,6 +1173,57 @@ footer{border-top:1px solid var(--line);padding:34px 0 46px;font-size:11.5px;col
       }
     });
   });
+
+  // 发布版本与下载信息以 GitHub 最新 Release 为准；静态内容为最近一次同步的兜底
+  var OWNER='andli0626',REPO='tools-anki-help';
+  function fmtDate(iso){
+    if(!iso)return '';
+    var d=new Date(iso);if(isNaN(d.getTime()))return '';
+    function p(n){return (n<10?'0':'')+n}
+    return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate());
+  }
+  function fmtSize(bytes){return bytes?(bytes/1048576).toFixed(1)+' MB':''}
+  function syncRelease(rel){
+    if(!rel||!rel.tag_name)return;
+    var ver=String(rel.tag_name).replace(/^v/,'');
+    var date=fmtDate(rel.publishedAt||rel.published_at);
+    document.querySelectorAll('[data-ver]').forEach(function(el){
+      var tpl=el.getAttribute('data-ver');
+      el.textContent=tpl.replace('{v}',ver).replace('{date}',date);
+    });
+    if(ver){
+      document.title=document.title.replace(/AnkiHub\s+v?[\d.]+/,'AnkiHub '+ver);
+      var og=document.querySelector('meta[property="og:title"]');
+      if(og)og.setAttribute('content',og.getAttribute('content').replace(/AnkiHub\s+v?[\d.]+/,'AnkiHub '+ver));
+    }
+    var assets=Array.isArray(rel.assets)?rel.assets:[];
+    function pick(re){for(var i=0;i<assets.length;i++){if(re.test(assets[i].name))return assets[i]}return null}
+    var map={dmg:pick(/_universal\.dmg$/),exe:pick(/_x64-setup\.exe$/),msi:pick(/_x64_en-US\.msi$/)};
+    Object.keys(map).forEach(function(k){
+      var a=map[k];if(!a)return;
+      document.querySelectorAll('[data-asset="'+k+'"]').forEach(function(el){el.textContent=a.name});
+      document.querySelectorAll('[data-size="'+k+'"]').forEach(function(el){var t=fmtSize(a.size);if(t)el.textContent=t});
+      if(a.browser_download_url){
+        document.querySelectorAll('[data-dl="'+k+'"]').forEach(function(el){el.setAttribute('href',a.browser_download_url)});
+      }
+      var digest=(a.digest||'').replace(/^sha256:/,'');
+      if(digest){
+        document.querySelectorAll('[data-sha="'+k+'"]').forEach(function(el){
+          el.textContent=digest;
+          var btn=el.parentNode&&el.parentNode.querySelector('[data-copy]');
+          if(btn)btn.setAttribute('data-copy',digest);
+        });
+      }
+    });
+    var sum=document.querySelector('[data-size="summary"]');
+    if(sum&&map.dmg&&map.exe){sum.textContent='macOS '+fmtSize(map.dmg.size)+' · Windows '+fmtSize(map.exe.size)}
+  }
+  if(window.fetch){
+    fetch('https://api.github.com/repos/'+OWNER+'/'+REPO+'/releases/latest',{cache:'no-store',headers:{Accept:'application/vnd.github+json'}})
+      .then(function(r){return r.ok?r.json():null})
+      .then(function(rel){if(rel)syncRelease(rel)})
+      .catch(function(){});
+  }
 })();
 </script>
 </body>
