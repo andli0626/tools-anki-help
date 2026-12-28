@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>笔记样式 · 历史笔记未统一问题修复 · 逐页改前/改后对比（静态稿）</title>
+<style>
+:root{--bg:#f2f4f8;--card:#fff;--line:#dfe4ec;--t1:#1c2430;--t2:#4b5666;--t3:#8490a2;--blue:#0a84ff;--green:#1c8a3e;--warn:#b25000;--warnbg:#fff4e0;--warnline:#ffbd66;--okbg:#e9f8ee;--okline:#8bd8a5;--purple:#5b5bd6}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--t1);font:13px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}
+.wrap{max-width:1320px;margin:0 auto;padding:22px 24px 60px}
+h1{font-size:20px;margin:0 0 6px}
+.sub{color:var(--t3);font-size:12.5px}
+h2{font-size:16px;margin:34px 0 4px}
+h2 .n{display:inline-block;width:22px;height:22px;line-height:22px;text-align:center;border-radius:7px;background:var(--blue);color:#fff;font-size:12px;margin-right:8px;vertical-align:2px}
+.lead{color:var(--t2);font-size:12.5px;margin:0 0 12px}
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+@media(max-width:980px){.pair{grid-template-columns:1fr}}
+.side{border:1px solid var(--line);border-radius:14px;background:var(--card);overflow:hidden;box-shadow:0 12px 30px -24px rgba(0,30,80,.28)}
+.side-hd{display:flex;align-items:center;gap:8px;padding:9px 14px;font-size:12px;font-weight:650;border-bottom:1px solid var(--line)}
+.side.before .side-hd{background:#f6f2ee;color:#7a4a1a}
+.side.after .side-hd{background:#eaf5ff;color:#0a5bbf}
+.side-body{padding:12px;background:linear-gradient(180deg,#fbfcfe,#f5f7fb)}
+.tag{display:inline-block;padding:1px 7px;border-radius:20px;font-size:11px;border:1px solid var(--line);color:var(--t2);background:#fff;white-space:nowrap}
+.tag.green{background:var(--okbg);border-color:var(--okline);color:var(--green)}
+.tag.warn{background:var(--warnbg);border-color:var(--warnline);color:var(--warn)}
+.tag.blue{background:#e8f2ff;border-color:#b6d4ff;color:#0a5bbf}
+.tag.outline{background:transparent;color:var(--t3)}
+.card{border:1px solid var(--line);border-radius:12px;background:rgba(255,255,255,.86);padding:12px 14px}
+.card+.card{margin-top:10px}
+.card h3{font-size:13.5px;margin:0 0 2px}
+.card .desc{color:var(--t3);font-size:11.5px;margin-bottom:8px;display:block}
+.kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.kpi{border:1px solid var(--line);border-radius:10px;padding:8px 10px;background:rgba(255,255,255,.7);min-width:0}
+.kpi .k{font-size:11px;color:var(--t3)}
+.kpi .v{font-size:19px;font-weight:650;letter-spacing:-.3px;line-height:1.3;font-variant-numeric:tabular-nums}
+.kpi .v small{font-size:11px;font-weight:500;color:var(--t3)}
+.kpi .s{font-size:10.5px;color:var(--t3);line-height:1.45}
+.kpi.hi{border-color:#c8993f66;background:#fdf3dd}
+.kpi.warn{border-color:#ff9f0a66;background:#fff7e8}
+.note{display:flex;gap:8px;align-items:flex-start;border-radius:9px;padding:7px 10px;font-size:11.8px;margin-top:8px;border:1px solid transparent}
+.note.ok{background:var(--okbg);border-color:#c5ebd2;color:#146c31}
+.note.warn{background:var(--warnbg);border-color:#ffd79e;color:#8a4300}
+.note.info{background:#eef5ff;border-color:#c9deff;color:#22558f}
+.note.danger{background:#fff0ee;border-color:#ffc4bd;color:#a8231b}
+.note b{font-weight:650}
+.btn{display:inline-block;border:1px solid var(--line);background:#fff;border-radius:8px;padding:4px 10px;font-size:11.5px;color:var(--t1)}
+.btn.primary{background:var(--blue);border-color:var(--blue);color:#fff}
+.btn.small{padding:2px 8px;font-size:11px}
+.btn.dis{opacity:.45}
+.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:10px}
+.muted{color:var(--t3)}
+.small{font-size:11px}
+.mono{font-family:ui-monospace,Menlo,monospace}
+.tabs{display:flex;gap:4px;flex-wrap:wrap;border-bottom:1px solid var(--line);padding:0 6px}
+.tab{padding:8px 11px;font-size:12px;color:var(--t2);border-bottom:2px solid transparent}
+.tab.on{color:var(--blue);border-bottom-color:var(--blue);font-weight:600}
+.tab .n{display:inline-block;min-width:16px;text-align:center;border-radius:9px;background:#eef1f6;color:var(--t2);font-size:10px;padding:0 3px;margin-left:2px}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;font-size:11.5px;padding:6px 7px;border-bottom:1px solid #edf0f5;vertical-align:top}
+th{color:var(--t3);font-weight:600}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+details{border:1px solid var(--line);border-radius:10px;padding:7px 11px;background:rgba(255,255,255,.55);margin-top:8px}
+summary{cursor:pointer;font-size:12px;font-weight:600;color:var(--t2)}
+.stack{display:flex;flex-direction:column;gap:8px}
+.chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:6px}
+.old-flag{display:inline-block;background:#ffe9e6;color:#a8231b;border:1px solid #ffc4bd;border-radius:6px;padding:0 5px;font-size:10.5px;margin-left:4px}
+.new-flag{display:inline-block;background:#e9f8ee;color:#146c31;border:1px solid #8bd8a5;border-radius:6px;padding:0 5px;font-size:10.5px;margin-left:4px}
+.tpl-item{border:1px solid var(--line);border-radius:11px;padding:10px 12px;background:rgba(255,255,255,.6);margin-top:10px}
+.mock-frame{border:1px solid var(--line);border-radius:10px;background:#f3f5f8;padding:10px}
+.mock-sheet{max-width:330px;margin:0 auto;background:#fff;border-radius:12px;padding:12px 14px;border:1px solid #e6ebf2;box-shadow:0 8px 18px -14px rgba(0,30,80,.35)}
+.mock-q{font-size:13px;font-weight:600;color:#1c2430}
+.mock-divider{display:flex;align-items:center;gap:8px;margin:12px 0 8px;color:#4b5666;font-size:11px}
+.mock-divider:before,.mock-divider:after{content:"";flex:1;height:1px;background:#dfe4ec}
+.mock-divider span{background:#e8f2ff;color:#0a5bbf;border-radius:20px;padding:0 9px;font-size:10.5px}
+.mock-a{font-size:12.5px;color:#2b3442}
+.mock-meta{margin-top:8px;font-size:10.5px;color:#8490a2;font-style:italic}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+@media(max-width:700px){.grid2{grid-template-columns:1fr}.kpis{grid-template-columns:1fr 1fr}}
+.tpl-pair{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.tpl-col{display:flex;flex-direction:column;gap:4px;font-size:10.5px;color:var(--t3)}
+.raw{border:1px dashed #cfd6e2;border-radius:8px;padding:8px;background:#fbfcfe;font-size:11px;color:#4b5666}
+.checklist{margin:10px 0 0;padding-left:18px;font-size:12px;line-height:1.9;color:var(--t2)}
+.pill-row{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+.foot{margin-top:26px;font-size:11.5px;color:var(--t3)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>笔记样式 · 历史笔记未统一问题修复 · 逐页改前 / 改后对比</h1>
+  <div class="sub">静态稿（模拟本机真实数据：351 个笔记类型，296 个有笔记 250,026 条，目标 CSS = paper-sheet-v2 + 21 项微调，md5 2312f90e）· 确认后再改源码</div>
+
+  <!-- ============================================================ 1 -->
+  <h2><span class="n">1</span>一键替换页 · 库内盘点卡</h2>
+  <p class="lead">问题：旧盘点把「含微调的默认样式」归到「其他」，界面显示 <b>0 = v2 / 其他 296</b>，让人误以为 296 个类型都没替换；同时完全看不出「CSS 对了但模板不是 sheet」的 2 个历史类型（52,606 条笔记）。</p>
+  <div class="pair">
+    <div class="side before">
+      <div class="side-hd">改前 <span class="old-flag">口径错误 · 漏报</span></div>
+      <div class="side-body">
+        <div class="card">
+          <h3>库内样式盘点</h3><span class="desc">只读快照统计，不含任何写操作</span>
+          <div class="kpis">
+            <div class="kpi"><div class="k">笔记类型</div><div class="v">351</div><div class="s">有笔记 296 · paper-sheet 家族 294</div></div>
+            <div class="kpi"><div class="k">笔记总数</div><div class="v">250,026</div><div class="s">卡片 250,368 · 牌组 272</div></div>
+            <div class="kpi hi"><div class="k">当前 CSS 分布</div><div class="v">0 <small>= v2</small></div><div class="s">v1 0 · 标准 0 · 其他 296</div></div>
+            <div class="kpi"><div class="k">当前默认样式</div><div class="v" style="font-size:14px">paper-sheet-v2</div><div class="s">用户指定 · 备份保留 5 份</div></div>
+          </div>
+          <div class="note danger" style="display:none"></div>
+          <div class="chips"><span class="tag outline">没有：未统一清单</span><span class="tag outline">没有：模板未统一提示</span><span class="tag outline">没有：A/B/C/D/E 审计</span></div>
+        </div>
+        <div class="note warn"><span>!</span><span>用户观感：明明显示「其他 296」，到底哪些没替换？是不是有 296 个历史笔记样式没换掉？</span></div>
+      </div>
+    </div>
+    <div class="side after">
+      <div class="side-hd">改后 <span class="new-flag">真实口径 · 可下钻</span></div>
+      <div class="side-body">
+        <div class="card">
+          <h3>库内样式盘点</h3><span class="desc">只读快照统计 · 目标 = 当前默认样式（基础 + 已保存微调）</span>
+          <div class="kpis">
+            <div class="kpi"><div class="k">笔记类型</div><div class="v">351</div><div class="s">有笔记 296 · 无笔记历史类型 55 · paper-sheet 家族 294</div></div>
+            <div class="kpi"><div class="k">笔记总数</div><div class="v">250,026</div><div class="s">卡片 250,368 · 牌组 272</div></div>
+            <div class="kpi hi"><div class="k">已是当前默认样式（CSS 一致）</div><div class="v">296 <small>/ 351 个类型</small></div><div class="s">250,026 条笔记 · 模板也统一 294 个类型 / 197,420 条笔记 · <b style="color:var(--warn)">未统一 2 个（52,606 条笔记）</b></div></div>
+            <div class="kpi warn"><div class="k">非当前默认样式（需替换）</div><div class="v">0 <small>个类型</small></div><div class="s">v2 基础 0 · v1 0 · 标准 0 · 旧微调 0 · 其他 0 <span class="muted">（55 个无笔记历史类型 CSS 未统一，全库替换一并处理）</span></div></div>
+          </div>
+          <div class="chips">
+            <span class="tag warn">无笔记历史类型 55 个（CSS 未统一 55 个）</span>
+            <span class="tag warn">模板不含 sheet 2 个 / 52,606 条笔记</span>
+            <span class="tag">非 paper 家族 2 个类型（已纳入全库替换）</span>
+            <span class="tag outline">当前默认 paper-sheet-v2 · md5 2312f90e · 含微调</span>
+          </div>
+          <details open>
+            <summary>查看未统一清单（2 个类型 / 52,606 条笔记）</summary>
+            <table>
+              <thead><tr><th>笔记类型</th><th class="num">笔记</th><th>未统一原因</th><th>分组</th></tr></thead>
+              <tbody>
+                <tr><td>MarginNote3New</td><td class="num">52,574</td><td><span class="tag blue">模板无 sheet</span></td><td>MarginNote3</td></tr>
+                <tr><td>MarginNote3（优化）</td><td class="num">32</td><td><span class="tag blue">模板无 sheet</span></td><td>MarginNote3</td></tr>
+              </tbody>
+            </table>
+            <div class="row" style="margin-top:6px"><span class="btn small">去模板统一 →</span><span class="muted small">跳转到「模板统一」页签</span></div>
+          </details>
+          <details>
+            <summary>只读审计（A/B/C/D/E 分桶）</summary>
+            <div class="pill-row">
+              <span class="tag green">A 已完全统一 294 / 197,420</span>
+              <span class="tag warn">B 模板无 sheet 2 / 52,606</span>
+              <span class="tag">C 无笔记历史类型 55</span>
+              <span class="tag">D CSS 偏离 0</span>
+              <span class="tag">E 引用缺失字段 0</span>
+            </div>
+          </details>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================================================ 2 -->
+  <h2><span class="n">2</span>一键替换页 · 顶部 Hero 与提示拆分</h2>
+  <p class="lead">把「将替换的非 sheet 模板（需勾选同意）」与「CSS 已一致、但模板仍不是双卡的历史类型（需要去统一模板）」拆成两条提示；全库已是默认样式时不再一句绿条了事。</p>
+  <div class="pair">
+    <div class="side before">
+      <div class="side-hd">改前 <span class="old-flag">一句绿条，掩盖模板问题</span></div>
+      <div class="side-body">
+        <div class="card">
+          <h3>按默认样式一键替换（全库）</h3><span class="desc">目标固定为「已设置的默认样式 + 已保存微调」，一次替换库内全部有笔记的笔记类型</span>
+          <div class="row" style="margin-top:4px"><span class="tag blue">paper-sheet 紧凑版 v2</span><span class="tag warn">已微调</span></div>
+          <div class="kpis" style="margin-top:8px;grid-template-columns:repeat(3,1fr)">
+            <div class="kpi hi"><div class="k">将替换</div><div class="v">0 <small>个类型</small></div><div class="s"><b>0</b> 条笔记</div></div>
+            <div class="kpi"><div class="k">已是目标样式（跳过）</div><div class="v">296 <small>个类型</small></div><div class="s">250,026 条笔记</div></div>
+            <div class="kpi"><div class="k">模板兼容提示</div><div class="v">0 <small>个非 sheet 模板</small></div><div class="s">0 条笔记 · 无需额外确认</div></div>
+          </div>
+          <div class="note ok"><span>✓</span><span>全库笔记类型已是默认样式（296 个类型 / 250,026 条笔记），无需替换。</span></div>
+          <div class="row"><span class="btn primary dis">全库已是默认样式</span><span class="btn">先看替换前后对比</span><span class="btn">微调默认样式</span><span class="btn">只替换指定牌组</span><span class="btn">换默认样式</span></div>
+        </div>
+      </div>
+    </div>
+    <div class="side after">
+      <div class="side-hd">改后 <span class="new-flag">提示拆分 · 可直达修复</span></div>
+      <div class="side-body">
+        <div class="card">
+          <h3>按默认样式一键替换（全库）</h3><span class="desc">目标固定为「已设置的默认样式 + 已保存微调」，一次替换库内全部笔记类型（含无笔记历史类型）</span>
+          <div class="row" style="margin-top:4px"><span class="tag blue">paper-sheet 紧凑版 v2</span><span class="tag warn">已微调</span></div>
+          <div class="kpis" style="margin-top:8px;grid-template-columns:repeat(3,1fr)">
+            <div class="kpi hi"><div class="k">将替换</div><div class="v">0 <small>个类型</small></div><div class="s"><b>0</b> 条笔记（55 个无笔记历史类型 CSS 也已统一）</div></div>
+            <div class="kpi"><div class="k">已是当前默认样式（CSS 一致）</div><div class="v">296 <small>个类型</small></div><div class="s">250,026 条笔记 · <b style="color:var(--warn)">2 个模板未统一</b></div></div>
+            <div class="kpi warn"><div class="k">模板不含 sheet</div><div class="v">2 <small>个类型</small></div><div class="s">待替换 0 个 · CSS 已一致但模板未统一 2 个</div></div>
+          </div>
+          <div class="note ok"><span>✓</span><span>全库笔记类型 CSS 已是当前默认样式（296 个类型 / 250,026 条笔记），无需替换。</span></div>
+          <div class="note warn"><span>!</span><div><b>CSS 已统一，但 2 个历史类型（52,606 条笔记）的模板仍不含 &lt;div class="sheet"&gt;，在 Anki 里看不到双卡 + 答案胶囊效果：</b><div class="small">MarginNote3New、MarginNote3（优化）</div><div style="margin-top:6px"><span class="btn primary small">去统一历史模板 →</span></div></div></div>
+          <div class="note info"><span>i</span><span>顶部（任意页签）另加<b>漂移提醒</b>：若上次一键替换后 CSS 又被改回旧版，显示「上次替换于 …，现有 N 个类型偏离默认样式」。</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================================================ 3 -->
+  <h2><span class="n">3</span>新增「模板统一」页签（历史类型双卡适配）</h2>
+  <p class="lead">干跑只读：逐类型展示字段映射、改前/改后简化预览（真实第一条笔记）、改后模板原文；确认后执行：模板备份 → Anki 整库备份 → updateModelTemplates → 回读校验 → 自动同步；可回滚。</p>
+  <div class="side after">
+    <div class="side-hd">改后 · 新页签「模板统一 <span class="muted">2</span>」 <span class="new-flag">本次新增</span></div>
+    <div class="side-body">
+      <div class="tabs"><span class="tab">一键替换</span><span class="tab">样式库</span><span class="tab">替换范围</span><span class="tab">模拟对比与执行</span><span class="tab on">模板统一 <span class="n">2</span></span><span class="tab">备份与记录 <span class="n">3</span></span><span class="tab">技能发布</span></div>
+      <div class="card" style="margin-top:10px">
+        <h3>历史模板统一（未替换掉的历史类型）</h3>
+        <span class="desc">CSS 已是当前默认样式，但模板仍不含 &lt;div class="sheet"&gt;（如 MarginNote）的类型：按字段自动适配成「题面双卡 + 答案胶囊 + 条件块」结构，缺字段按条件块简化，仅保留有内容的块</span>
+        <div class="kpis">
+          <div class="kpi hi"><div class="k">待统一类型</div><div class="v">2 <small>个类型</small></div><div class="s">52,606 条笔记</div></div>
+          <div class="kpi"><div class="k">需人工确认</div><div class="v">0 <small>个类型</small></div><div class="s">字段均可自动识别</div></div>
+          <div class="kpi"><div class="k">目标 CSS（沿用当前默认）</div><div class="v mono" style="font-size:15px">2312f90e</div><div class="s">paper-sheet-v2 · 模板统一只改模板文本，不改 CSS</div></div>
+          <div class="kpi"><div class="k">集合 scm</div><div class="v" style="font-size:15px">176…</div><div class="s">干跑快照 2026-12-28 12:xx</div></div>
+        </div>
+        <div class="row"><span class="btn primary">执行模板统一…</span><span class="muted small">执行前自动备份模板（可回滚）并创建 Anki 整库备份；逐类型写入模板 → 回读校验双卡结构 → 自动同步</span></div>
+
+        <div class="tpl-item">
+          <div class="row" style="margin-top:0"><b>MarginNote3New</b><span class="tag blue">52,574 条笔记</span><span class="tag">MarginNote3</span><span class="tag outline">cloze</span><span class="tag green">自动适配</span><span class="tag green">CSS 已是默认</span><span class="tag outline">模板 1 个</span><span class="muted small mono">mid 20181791030036</span></div>
+          <div class="muted small" style="margin:4px 0">检测到 cloze 字段：题面用 {{cloze:…}}，答案复用同字段；辅助字段按条件块简化：补充 Remarks，信息条 MNLink、MNMindMap</div>
+          <div class="pill-row" style="margin:4px 0 8px">
+            <span class="tag outline">题面字段 Front（回退 ClozeFront / TextFront）</span>
+            <span class="tag outline">答案字段 Back（回退 ClozeBack / TextBack）</span>
+            <span class="tag outline">Remarks → 补充块</span><span class="tag outline">MNLink / MNMindMap → 信息条</span>
+          </div>
+          <div class="tpl-pair">
+            <div class="tpl-col"><span class="tag outline">题面 · 改前</span><div class="mock-frame"><div class="raw">&lt;div class="section"&gt;&lt;div&gt;学习的2种思维模式…&lt;/div&gt;&lt;/div&gt;</div><div class="small muted">无 sheet 容器 → 默认 CSS 的题卡底色 / 边距不生效</div></div></div>
+            <div class="tpl-col"><span class="tag green">题面 · 改后（双卡）</span><div class="mock-frame"><div class="mock-sheet"><div class="mock-q">学习的2种思维模式</div></div></div></div>
+            <div class="tpl-col"><span class="tag outline">答案 · 改前</span><div class="mock-frame"><div class="raw">学习的2种思维模式 #学习方法 … &lt;a href="marginnote3app://…"&gt;《HTML5布局之路》- 321&lt;/a&gt;</div></div></div>
+            <div class="tpl-col"><span class="tag green">答案 · 改后（答案胶囊）</span><div class="mock-frame"><div class="mock-sheet"><div class="mock-q">学习的2种思维模式</div><div class="mock-divider"><span>答案</span></div><div class="mock-a">学习的2种思维模式 #学习方法 …</div><div class="mock-meta">marginnote3app://note/ADDD551C…（信息条）</div></div></div></div>
+          </div>
+          <details><summary>查看改后模板原文（Forward）</summary><div class="raw mono" style="margin-top:6px">&lt;div class="sheet"&gt;&lt;div class="q"&gt;{{#Front}}{{Front}}{{/Front}}{{^Front}}{{#ClozeFront}}{{cloze:ClozeFront}}{{/ClozeFront}}{{^ClozeFront}}{{TextFront}}{{/ClozeFront}}{{/Front}}&lt;/div&gt;&lt;/div&gt;</div><div class="raw mono" style="margin-top:6px">{{FrontSide}} / &lt;div class="sheet"&gt;&lt;div class="divider"&gt;&lt;span&gt;答案&lt;/span&gt;&lt;/div&gt;&lt;div class="a"&gt;…Back…&lt;/div&gt;{{#Remarks}}&lt;div class="extra"&gt;…&lt;/div&gt;{{/Remarks}}…&lt;/div&gt;</div></details>
+        </div>
+
+        <div class="tpl-item">
+          <div class="row" style="margin-top:0"><b>MarginNote3（优化）</b><span class="tag blue">32 条笔记</span><span class="tag">MarginNote3</span><span class="tag green">自动适配</span><span class="tag green">CSS 已是默认</span><span class="tag outline">模板 1 个</span><span class="muted small mono">mid 1723172121627</span></div>
+          <div class="muted small" style="margin:4px 0">辅助字段按条件块简化：补充 —，信息条 MNLink（仅 1/32 条有内容，空则整块隐藏）</div>
+          <div class="tpl-pair">
+            <div class="tpl-col"><span class="tag outline">题面 · 改前</span><div class="mock-frame"><div class="raw"><span style="color:#d00">【安全整改点】数据传输加密</span>（.section 裸排）</div></div></div>
+            <div class="tpl-col"><span class="tag green">题面 · 改后（双卡）</span><div class="mock-frame"><div class="mock-sheet"><div class="mock-q">【安全整改点】数据传输加密</div></div></div></div>
+          </div>
+        </div>
+
+        <div class="grid2" style="margin-top:10px">
+          <div class="note info" style="margin-top:0"><span>↺</span><span>执行确认弹窗：列出将改写的类型与笔记数、目标 CSS md5、需人工确认（自动跳过）数量、scm；执行顺序：模板备份 → Anki 整库备份 → updateModelTemplates（失败重试 1 次）→ 回读快照校验双卡 → 自动同步。</span></div>
+          <div class="note warn" style="margin-top:0"><span>!</span><span>按偏好仅保留一个入口：本次实现后「一键替换」只负责 CSS（含 55 个无笔记历史类型），模板统一单独在「模板统一」页确认执行；两者都带备份与回读校验。</span></div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:10px">
+        <h3>模板备份与回滚</h3><span class="desc">每次模板统一前自动保存所有被改类型的改前模板原文；回滚会写回 Anki 并回读校验</span>
+        <table>
+          <thead><tr><th>时间</th><th class="num">类型</th><th class="num">笔记</th><th>备份目录</th><th>状态</th><th>操作</th></tr></thead>
+          <tbody>
+            <tr><td>2026-12-28 12:30:05<div class="muted small mono">20261228-123005-1a2b</div></td><td class="num">2</td><td class="num">52,606</td><td class="mono small">…/90-备份/style-template-backups/20261228-123005-1a2b</td><td><span class="tag green">可回滚</span></td><td><span class="btn small">回滚</span></td></tr>
+            <tr><td colspan="6" class="muted small">还没有模板备份。首次执行模板统一时会自动创建。（改前状态）</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================================================ 4 -->
+  <h2><span class="n">4</span>其它联动改动（文案 / 口径）</h2>
+  <div class="card">
+    <ul class="checklist">
+      <li><b>替换范围 · 全库说明：</b>「全量范围 = 库内全部笔记类型（351 个 = 有笔记 296 + 无笔记历史类型 55），CSS 一并统一为当前默认样式」。</li>
+      <li><b>模拟对比 · 非 paper 家族提示：</b>不再说“只统一 CSS、无法双卡”，改为“替换后统一为当前默认 CSS；模板不含 sheet 的类型可在『模板统一』页补齐双卡结构”。</li>
+      <li><b>模拟对比 · 已一致列表：</b>「已是目标样式」表把模板无 sheet 的类型排前面并打标；最多展示 8 条。</li>
+      <li><b>模拟对比 · 模拟题型基准下拉：</b>不再显示内部 id / “自定义/旧版 CSS”，显示资产中文名（如「paper-sheet 紧凑版 v2」）。</li>
+      <li><b>记录：</b>一键替换成功后写入「上次一键替换：时间 · 类型数 / 笔记数」；若之后库内 CSS 再偏离默认样式，顶部出现漂移提醒。</li>
+      <li><b>后端审计命令：</b>style_audit（A/B/C/D/E 分桶 + C 桶空类型清单），只读，不写入。</li>
+    </ul>
+  </div>
+
+  <div class="foot">静态对比稿 · 数据来自 2026-12-28 本机只读审计（audit.json + template_plan 干跑）· 用于确认页面改版方案，确认后同步到 StylesPage.vue</div>
+</div>
+</body>
+</html>

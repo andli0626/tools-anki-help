@@ -108,15 +108,17 @@ pub struct PlannedType {
 }
 
 /// 依据范围统计与目标 CSS，得到范围内需要替换的类型清单。
-/// 口径：范围内至少有 1 条笔记的类型才纳入；CSS 与目标字节完全一致 → 已应用（changed=false）。
-pub fn plan_types(types: &[TypeInfo], sc: &ScopeData, target_css: &str) -> Vec<PlannedType> {
+/// 口径：范围内至少有 1 条笔记的类型才纳入；`include_empty && 全库` 时额外纳入「无笔记的历史类型」
+/// （total_notes == 0），让所有笔记类型都统一 CSS。CSS 与目标字节完全一致 → 已应用（changed=false）。
+pub fn plan_types(types: &[TypeInfo], sc: &ScopeData, target_css: &str, include_empty: bool) -> Vec<PlannedType> {
     let mut out = Vec::new();
     for t in types {
         let scope_notes = sc.in_scope_by_mid.get(&t.id).copied().unwrap_or(0);
-        if scope_notes <= 0 {
+        let total_notes = sc.totals_by_mid.get(&t.id).copied().unwrap_or(scope_notes);
+        let include_empty_type = include_empty && sc.is_all && total_notes == 0;
+        if scope_notes <= 0 && !include_empty_type {
             continue;
         }
-        let total_notes = sc.totals_by_mid.get(&t.id).copied().unwrap_or(scope_notes);
         let outside_notes = sc.outside_notes_by_mid.get(&t.id).copied().unwrap_or(0);
         let outside_cards = sc.outside_cards_by_mid.get(&t.id).copied().unwrap_or(0);
         let paper_family = detect::is_paper_family(&t.name, t.has_sheet_template);
@@ -229,7 +231,7 @@ pub async fn execute(app: Option<&AppHandle>, req: &ApplyReq) -> Result<ApplyRes
     let (scm_before, notes_before, cards_before) = read_col_stats(&snap.conn);
     drop(snap);
 
-    let plan = plan_types(&types, &sc, &target_css);
+    let plan = plan_types(&types, &sc, &target_css, scope_req.include_empty_types);
     if plan.is_empty() {
         return Err(format!(
             "范围「{}」内没有任何带笔记的笔记类型（范围内笔记数 {}），无需替换",
@@ -243,9 +245,10 @@ pub async fn execute(app: Option<&AppHandle>, req: &ApplyReq) -> Result<ApplyRes
     let changed_notes: i64 = changed.iter().map(|p| p.scope_notes).sum();
     let already_notes: i64 = already.iter().map(|p| p.scope_notes).sum();
     let non_paper: Vec<&PlannedType> = plan.iter().filter(|p| !p.paper_family).collect();
+    // 仅「有笔记」的变更类型需要模板风险确认；无笔记历史类型只统一 CSS，不呈现卡片
     let risk: Vec<&PlannedType> = plan
         .iter()
-        .filter(|p| p.changed && !p.template_ok)
+        .filter(|p| p.changed && !p.template_ok && p.scope_notes > 0)
         .collect();
 
     // ---------- 2) 模板风险门禁 ----------
@@ -275,7 +278,7 @@ pub async fn execute(app: Option<&AppHandle>, req: &ApplyReq) -> Result<ApplyRes
         already_notes,
         non_paper_types: non_paper.len(),
         non_paper_notes: non_paper.iter().map(|p| p.scope_notes).sum(),
-        template_risk_types: plan.iter().filter(|p| p.changed && !p.template_ok).count(),
+        template_risk_types: plan.iter().filter(|p| p.changed && !p.template_ok && p.scope_notes > 0).count(),
         template_risk_notes: risk.iter().map(|p| p.scope_notes).sum(),
         backup_id: None,
         backup_dir: None,
@@ -311,6 +314,13 @@ pub async fn execute(app: Option<&AppHandle>, req: &ApplyReq) -> Result<ApplyRes
         settings
             .style_tweaks
             .insert(asset.id.clone(), tweak::doc_to_value(&doc));
+        settings.last_style_apply = Some(serde_json::json!({
+            "assetId": asset.id,
+            "targetMd5": target_md5,
+            "appliedAt": applied_at,
+            "changedTypes": 0,
+            "scopeLabel": scope_label(&sc),
+        }));
         anki::save_settings(&settings)?;
         result.default_set = true;
         result.default_note = format!(
@@ -413,6 +423,19 @@ pub async fn execute(app: Option<&AppHandle>, req: &ApplyReq) -> Result<ApplyRes
                 }
             }
         }
+        if !ok {
+            // 空类型模板本身不合法（多个模板完全相同）时 Anki 会拒绝写入 CSS：
+            // 自动按字段适配为合法双卡模板（重复模板改为反向）后再写一次 CSS。
+            if p.scope_notes == 0 && (last_err.contains("内容模板") || last_err.contains("模板")) {
+                match crate::styles::template_ops::repair_invalid_empty_template(&p.name, &target_css).await {
+                    Ok(_) => {
+                        ok = true;
+                        last_err.clear();
+                    }
+                    Err(e) => last_err = format!("{last_err}；自动修复模板失败：{e}"),
+                }
+            }
+        }
         if ok {
             written += 1;
         } else {
@@ -475,6 +498,14 @@ pub async fn execute(app: Option<&AppHandle>, req: &ApplyReq) -> Result<ApplyRes
         settings
             .style_tweaks
             .insert(asset.id.clone(), tweak::doc_to_value(&doc));
+        settings.last_style_apply = Some(serde_json::json!({
+            "assetId": asset.id,
+            "targetMd5": target_md5,
+            "appliedAt": applied_at,
+            "changedTypes": result.changed,
+            "changedNotes": result.changed_notes,
+            "scopeLabel": scope_label(&sc),
+        }));
         anki::save_settings(&settings)?;
         result.default_set = true;
         result.default_note = format!("已将「{}」设为默认样式（并保存当前微调参数）", asset.name);
@@ -572,6 +603,10 @@ mod tests {
             name: name.into(),
             css: css.into(),
             has_sheet_template: sheet,
+            q_sheet: sheet,
+            a_sheet: sheet,
+            fields: vec![],
+            templates: vec![],
         }
     }
 
@@ -592,7 +627,7 @@ mod tests {
         sc.in_scope_by_mid.insert(3, 2);
         sc.outside_notes_by_mid.insert(1, 6);
         sc.outside_cards_by_mid.insert(1, 7);
-        let plan = plan_types(&types, &sc, "target");
+        let plan = plan_types(&types, &sc, "target", false);
         assert_eq!(plan.len(), 3);
         let p1 = plan.iter().find(|p| p.name == "1_paper-sheet_问答").unwrap();
         assert!(p1.changed && p1.paper_family && p1.template_ok);

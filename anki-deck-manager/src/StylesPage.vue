@@ -42,7 +42,7 @@ const riskChecked = ref(false)
 const syncAfter = ref(true)
 
 // 一键替换（按已设置的默认样式 + 全库）：独立模拟结果与确认上下文
-const ALL_SCOPE = { mode: 'all', deckIds: [], deckNames: [] }
+const ALL_SCOPE = { mode: 'all', deckIds: [], deckNames: [], includeEmptyTypes: true }
 const quickSim = ref(null)
 const quickSimLoading = ref(false)
 const quickSimErr = ref('')
@@ -59,6 +59,10 @@ const rb = ref({ open: false, meta: null, preview: null, loading: false, running
 const skillPub = ref({ loading: false, err: '', data: null })
 const skillPublish = ref({ confirmOpen: false, pushRemote: true, running: false, log: [], result: null, err: '' })
 
+// 历史模板统一（B 桶：CSS 已是默认样式但模板不含 sheet）
+const tpl = ref({ loading: false, err: '', plan: null, backups: { keepCount: 0, backups: [] }, audit: null, auditLoading: false, confirmOpen: false, running: false, result: null, errApply: '' })
+const tplRb = ref({ open: false, meta: null, preview: null, loading: false, running: false, result: null, syncAfter: true, err: '' })
+
 const unlisteners = []
 let simTimer = null
 
@@ -70,6 +74,14 @@ const tweaks = computed(() => catalog.value.tweaks || {})
 const effectiveDefault = computed(() => catalog.value.defaultAssetId || 'paper-sheet-v2')
 const defaultAsset = computed(() => assets.value.find(a => a.id === effectiveDefault.value) || null)
 const cssDist = computed(() => inv.value?.css || {})
+const tplPlans = computed(() => tpl.value.plan?.plans || [])
+const invNonSheet = computed(() => inv.value?.nonSheetTypes || [])
+const invPending = computed(() => inv.value?.pendingTypesList || [])
+const assetLabel = id => (assets.value.find(a => a.id === id) || {}).shortName || id || '—'
+function familyLabel(fp) {
+  if (!fp || fp === 'other' || fp === 'legacyTweak') return '自定义/旧版 CSS'
+  return assetLabel(fp)
+}
 
 const filteredDecks = computed(() => {
   const q = deckQuery.value.trim().toLowerCase()
@@ -79,14 +91,14 @@ const filteredDecks = computed(() => {
 const selectedDeckCount = computed(() => selectedDecks.value.size)
 
 const scopePayload = computed(() => {
-  if (scopeMode.value === 'all') return { mode: 'all', deckIds: [], deckNames: [] }
+  if (scopeMode.value === 'all') return { mode: 'all', deckIds: [], deckNames: [], includeEmptyTypes: true }
   const deckIds = []
   const deckNames = []
   for (const key of selectedDecks.value) {
     if (key.startsWith('d')) deckIds.push(Number(key.slice(1)))
     else if (key.startsWith('v:')) deckNames.push(key.slice(2))
   }
-  return { mode: 'decks', deckIds, deckNames }
+  return { mode: 'decks', deckIds, deckNames, includeEmptyTypes: false }
 })
 
 function flatten(nodes, depth = 0, out = []) {
@@ -152,6 +164,7 @@ async function init(silent = false) {
     await loadAltBase()
     await Promise.all([refreshSim(), refreshQuickSim()])
     await refreshSample()
+    await loadTemplateData()
   } catch (e) {
     err.value = String(e)
   } finally {
@@ -169,7 +182,7 @@ async function refreshInventoryAndBackups() {
 // 变更后统一刷新：catalog/盘点/备份 + 一键替换汇总 + 自定义模拟与样卡
 async function refreshAllData() {
   await refreshInventoryAndBackups()
-  await Promise.all([refreshQuickSim(), refreshSim(), refreshSample()])
+  await Promise.all([refreshQuickSim(), refreshSim(), refreshSample(), loadTemplateData()])
 }
 
 // 一键替换汇总：始终针对「默认样式 + 已保存微调 + 全库」，与 activeAsset / 范围选择无关
@@ -376,7 +389,7 @@ const mockBaseLabel = computed(() => {
   if (mockBase.value === 'v1') return '上一代紧凑版 v1（回退用）'
   if (mockBase.value === 'standard') return '标准版（宽屏）'
   const s = sim.value
-  if (s?.currentFamilyNotes > 0) return `库内当前样式 · ${s.currentFamilyFp === 'other' ? '自定义/旧版 CSS' : s.currentFamilyFp}（${fmt(s.currentFamilyTypes)} 个类型 / ${fmt(s.currentFamilyNotes)} 条笔记）`
+  if (s?.currentFamilyNotes > 0) return `库内当前样式 · ${familyLabel(s.currentFamilyFp)}（${fmt(s.currentFamilyTypes)} 个类型 / ${fmt(s.currentFamilyNotes)} 条笔记）`
   return '库内当前样式'
 })
 const mockPairScale = computed(() => Math.min(1, 392 / previewWidth.value))
@@ -521,6 +534,79 @@ async function doRollback() {
   }
 }
 
+// ---------------------------------------------------------------- 历史模板统一
+
+async function loadTemplateData() {
+  tpl.value.loading = true
+  tpl.value.err = ''
+  try {
+    const [plan, bk] = await Promise.all([invoke('style_template_plan'), invoke('style_template_backups')])
+    tpl.value.plan = plan
+    tpl.value.backups = bk
+  } catch (e) {
+    tpl.value.err = String(e)
+  } finally {
+    tpl.value.loading = false
+  }
+}
+
+async function loadAudit() {
+  tpl.value.auditLoading = true
+  try {
+    tpl.value.audit = await invoke('style_audit')
+  } catch (e) { message.error(String(e)) } finally { tpl.value.auditLoading = false }
+}
+
+async function doTemplateApply() {
+  tpl.value.confirmOpen = false
+  tpl.value.running = true
+  tpl.value.errApply = ''
+  tpl.value.result = null
+  try {
+    const r = await invoke('style_template_apply', { req: { syncAfter: true, onlyNames: [] } })
+    tpl.value.result = r
+    if (r.failed?.length || r.verifyMismatch?.length) message.warning(`部分完成：成功 ${r.updatedTypes} / 计划 ${r.plannedTypes}，回读不一致 ${r.verifyMismatch?.length || 0}`)
+    else message.success(`已统一 ${r.updatedTypes} 个历史类型模板（${fmt(r.plannedNotes)} 条笔记）`)
+    emit('changed')
+    await refreshAllData()
+  } catch (e) {
+    tpl.value.errApply = String(e)
+    message.error(String(e))
+  } finally {
+    tpl.value.running = false
+  }
+}
+
+async function openTplRollback(meta) {
+  tplRb.value = { open: true, meta, preview: null, loading: true, running: false, result: null, syncAfter: true, err: '' }
+  try {
+    tplRb.value.preview = await invoke('style_template_rollback_preview', { backupId: meta.id })
+  } catch (e) { tplRb.value.err = String(e) } finally { tplRb.value.loading = false }
+}
+
+async function doTplRollback() {
+  if (tplRb.value.running || !tplRb.value.meta) return
+  tplRb.value.running = true
+  tplRb.value.err = ''
+  try {
+    const res = await invoke('style_template_rollback', { backupId: tplRb.value.meta.id, syncAfter: tplRb.value.syncAfter })
+    tplRb.value.result = res
+    if (res.failed?.length || res.verifyMismatch?.length) message.warning(`部分回滚：成功 ${res.restored} 个`)
+    else message.success(`已回滚 ${res.restored} 个类型的模板`)
+    emit('changed')
+    await refreshAllData()
+  } catch (e) {
+    tplRb.value.err = String(e)
+    message.error(String(e))
+  } finally {
+    tplRb.value.running = false
+  }
+}
+
+function tplDoc(css, html) {
+  return `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;padding:10px;background:#f3f5f8;font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}body{display:flex;justify-content:center}.card{width:100%;max-width:390px}${css || ''}</style></head><body><div class="card">${html || ''}</div></body></html>`
+}
+
 // ---------------------------------------------------------------- 技能同步发布（仅手动触发）
 
 async function loadSkillStatus() {
@@ -611,6 +697,7 @@ onUnmounted(() => {
       <button role="tab" class="tab" :class="{ on: styleTab === 'lib' }" :aria-selected="styleTab === 'lib'" @click="styleTab = 'lib'">样式库</button>
       <button role="tab" class="tab" :class="{ on: styleTab === 'scope' }" :aria-selected="styleTab === 'scope'" @click="styleTab = 'scope'">替换范围</button>
       <button role="tab" class="tab" :class="{ on: styleTab === 'sim' }" :aria-selected="styleTab === 'sim'" @click="styleTab = 'sim'">模拟对比与执行</button>
+      <button role="tab" class="tab" :class="{ on: styleTab === 'tpl' }" :aria-selected="styleTab === 'tpl'" @click="styleTab = 'tpl'">模板统一 <span v-if="inv?.nonSheetTypeCount" class="tab-n">{{ inv.nonSheetTypeCount }}</span></button>
       <button role="tab" class="tab" :class="{ on: styleTab === 'bak' }" :aria-selected="styleTab === 'bak'" @click="styleTab = 'bak'">备份与记录 <span class="tab-n">{{ backupsData.backups.length }}</span></button>
       <button role="tab" class="tab" :class="{ on: styleTab === 'skill' }" :aria-selected="styleTab === 'skill'" @click="styleTab = 'skill'">技能发布</button>
     </div>
@@ -669,6 +756,11 @@ onUnmounted(() => {
       </div>
     </div>
 
+    <div v-if="quickSim?.driftDetected" class="note warn drift-note">
+      <span>!</span>
+      <span><b>检测到样式漂移：</b>最近一次一键替换在 {{ quickSim.lastApply?.appliedAt || '—' }}，但当前有 <b>{{ fmt(quickSim.changeTypes) }} 个类型</b>（{{ fmt(quickSim.changeNotes) }} 条笔记）的 CSS 又偏离了「{{ defaultAsset?.shortName || effectiveDefault }}」默认样式（可能被历史导入或技能回写）。点击「一键替换为默认样式」即可重新统一。</span>
+    </div>
+
     <div class="tab-panels">
 
     <div v-show="styleTab === 'quick'" class="tab-panel">
@@ -710,17 +802,25 @@ onUnmounted(() => {
       </div>
 
       <div v-if="quickSim && !quickSimErr" class="stats quick-kpis">
-        <div class="stat hi"><div class="k">将替换</div><div class="v">{{ fmt(quickSim.changeTypes) }} <span class="unit">个类型</span></div><div class="s"><b>{{ fmt(quickSim.changeNotes) }}</b> 条笔记</div></div>
-        <div class="stat"><div class="k">已是目标样式（跳过）</div><div class="v">{{ fmt(quickSim.alreadyTypes) }} <span class="unit">个类型</span></div><div class="s">{{ fmt(quickSim.alreadyNotes) }} 条笔记</div></div>
-        <div class="stat" :class="{ warn: (quickSim.templateRisk?.typeCount || 0) > 0 }"><div class="k">模板兼容提示</div><div class="v">{{ fmt(quickSim.templateRisk?.typeCount || 0) }} <span class="unit">个非 sheet 模板</span></div><div class="s">{{ fmt(quickSim.templateRisk?.noteCount || 0) }} 条笔记 · {{ (quickSim.templateRisk?.typeCount || 0) > 0 ? '确认时需勾选同意' : '无需额外确认' }}</div></div>
+        <div class="stat hi"><div class="k">将替换</div><div class="v">{{ fmt(quickSim.changeTypes) }} <span class="unit">个类型</span></div><div class="s"><template v-if="quickSim.changeNotes > 0"><b>{{ fmt(quickSim.changeNotes) }}</b> 条笔记</template><template v-else>仅统一无笔记历史类型的 CSS</template></div></div>
+        <div class="stat"><div class="k">已是当前默认样式（CSS 一致）</div><div class="v">{{ fmt(quickSim.alreadyTypes) }} <span class="unit">个类型</span></div><div class="s">{{ fmt(quickSim.alreadyNotes) }} 条笔记<template v-if="(quickSim.alreadyNonSheet?.typeCount || 0) > 0"> · <b class="warn-txt">{{ fmt(quickSim.alreadyNonSheet.typeCount) }} 个模板未统一</b></template></div></div>
+        <div class="stat" :class="{ warn: ((quickSim.templateRisk?.typeCount || 0) + (quickSim.alreadyNonSheet?.typeCount || 0)) > 0 }"><div class="k">模板不含 sheet</div><div class="v">{{ fmt((quickSim.templateRisk?.typeCount || 0) + (quickSim.alreadyNonSheet?.typeCount || 0)) }} <span class="unit">个类型</span></div><div class="s">待替换 {{ fmt(quickSim.templateRisk?.typeCount || 0) }} 个 · CSS 已一致但模板未统一 {{ fmt(quickSim.alreadyNonSheet?.typeCount || 0) }} 个</div></div>
       </div>
       <div v-else-if="quickSimErr" class="note danger quick-note"><span>✕</span><span>全库核对失败：{{ quickSimErr }}</span><button class="btn small" style="margin-left:auto" :disabled="quickSimLoading" @click="retryQuickSim">重试</button></div>
       <div v-else class="stats quick-kpis quick-skel"><div class="stat"><div class="k">正在核对全库…</div><div class="v">—</div><div class="s">读取只读快照 · 计算将替换类型与模板兼容性</div></div></div>
 
-      <div v-if="quickClean" class="note ok quick-note"><span>✓</span><span>全库笔记类型已是默认样式（{{ fmt(quickSim.selectedTypes) }} 个类型 / {{ fmt(quickSim.selectedNotes) }} 条笔记），无需替换。</span></div>
+      <div v-if="quickClean" class="note ok quick-note"><span>✓</span><span>全库笔记类型 CSS 已是当前默认样式（{{ fmt(quickSim.selectedTypes) }} 个类型 / {{ fmt(quickSim.selectedNotes) }} 条笔记），无需替换。</span></div>
       <div v-else-if="quickSim && (quickSim.templateRisk?.typeCount || 0) > 0" class="note warn quick-note">
         <span>!</span>
         <span>其中 <b>{{ fmt(quickSim.templateRisk.typeCount) }} 个模板不含 &lt;div class="sheet"&gt;（{{ fmt(quickSim.templateRisk.noteCount) }} 条笔记）</b>，替换后仅统一 CSS、不呈现双卡版式；确认替换时需勾选同意：{{ quickSim.templateRisk.typeNames?.join('、') }}</span>
+      </div>
+      <div v-if="quickSim && (quickSim.alreadyNonSheet?.typeCount || 0) > 0" class="note warn quick-note already-nonsheet">
+        <span>!</span>
+        <div>
+          <b>CSS 已统一，但 {{ fmt(quickSim.alreadyNonSheet.typeCount) }} 个历史类型（{{ fmt(quickSim.alreadyNonSheet.noteCount) }} 条笔记）的模板仍不含 &lt;div class="sheet"&gt;，在 Anki 里看不到双卡 + 答案胶囊效果：</b>
+          <div class="small" style="margin-top:2px">{{ quickSim.alreadyNonSheet.typeNames?.join('、') }}<template v-if="quickSim.alreadyNonSheet.typeCount > quickSim.alreadyNonSheet.typeNames.length"> 等</template></div>
+          <div style="margin-top:6px"><button class="btn small primary" @click="styleTab = 'tpl'">去统一历史模板 →</button></div>
+        </div>
       </div>
       <div v-else-if="quickSim?.emptyScope" class="note warn quick-note"><span>!</span><span>库内暂无可替换的笔记类型（请确认 Anki 集合可读取）。</span></div>
 
@@ -738,6 +838,10 @@ onUnmounted(() => {
       </div>
 
       <div class="quick-recent">
+        <template v-if="quickSim?.lastApply">
+          <span>上次一键替换：<b>{{ quickSim.lastApply.appliedAt }}</b><template v-if="quickSim.lastApply.changedTypes != null"> · {{ fmt(quickSim.lastApply.changedTypes) }} 个类型</template><template v-if="quickSim.lastApply.changedNotes != null"> / {{ fmt(quickSim.lastApply.changedNotes) }} 条笔记</template></span>
+          <span class="sp"></span>
+        </template>
         <template v-if="latestBackup">
           <span>最近一次备份：<b>{{ latestBackup.createdAt }}</b> · {{ latestBackup.assetName }} · {{ fmt(latestBackup.totals?.notetypes) }} 个类型 / {{ fmt(latestBackup.totals?.notes) }} 条笔记</span>
           <span class="sp"></span>
@@ -759,10 +863,67 @@ onUnmounted(() => {
         </div>
       </div>
       <div v-if="inv" class="stats kpi-row">
-        <div class="stat"><div class="k">笔记类型</div><div class="v">{{ fmt(inv.totalTypes) }}</div><div class="s">有笔记 {{ fmt(inv.typesWithNotes) }} · paper-sheet 家族 {{ fmt(inv.paperTypes) }}</div></div>
+        <div class="stat"><div class="k">笔记类型</div><div class="v">{{ fmt(inv.totalTypes) }}</div><div class="s">有笔记 {{ fmt(inv.typesWithNotes) }} · 无笔记历史类型 {{ fmt(inv.noNoteTypes) }} · paper-sheet 家族 {{ fmt(inv.paperTypes) }}</div></div>
         <div class="stat"><div class="k">笔记总数</div><div class="v">{{ fmt(inv.totalNotes) }}</div><div class="s">卡片 {{ fmt(inv.totalCards) }} · 牌组 {{ fmt(inv.deckCount) }}</div></div>
-        <div class="stat"><div class="k">当前 CSS 分布</div><div class="v">{{ fmt(cssDist['paper-sheet-v2']?.typeCount || 0) }} <span class="unit">= v2</span></div><div class="s">v1 {{ fmt(cssDist['paper-sheet-compact-v1']?.typeCount || 0) }} · 标准 {{ fmt(cssDist['paper-sheet-standard']?.typeCount || 0) }} · 其他 {{ fmt(cssDist['other']?.typeCount || 0) }}</div></div>
-        <div class="stat"><div class="k">当前默认样式</div><div class="v smv">{{ effectiveDefault }}</div><div class="s">{{ inv.defaultSource === 'user' ? '用户指定' : '清单默认' }} · 备份保留 {{ inv.keepCount }} 份</div></div>
+        <div class="stat hi"><div class="k">已是当前默认样式（CSS 一致）</div><div class="v">{{ fmt(inv.css?.target?.typeCount || 0) }} <span class="unit">/ {{ fmt(inv.totalTypes) }} 个类型</span></div><div class="s">{{ fmt(inv.css?.target?.noteCount || 0) }} 条笔记 · 模板也统一 {{ fmt(inv.unifiedTypes) }} 个类型 / {{ fmt(inv.unifiedNotes) }} 条笔记<template v-if="inv.pendingTypes > 0"> · <b class="warn-txt">未统一 {{ fmt(inv.pendingTypes) }} 个（{{ fmt(inv.pendingNotes) }} 条笔记）</b></template></div></div>
+        <div class="stat" :class="{ warn: (inv.pendingTypes || 0) > 0 }"><div class="k">非当前默认样式（需替换）</div><div class="v">{{ fmt((inv.css?.paper-sheet-v2?.typeCount || 0) + (inv.css?.['paper-sheet-compact-v1']?.typeCount || 0) + (inv.css?.['paper-sheet-standard']?.typeCount || 0) + (inv.css?.legacyTweak?.typeCount || 0) + (inv.css?.other?.typeCount || 0)) }} <span class="unit">个类型</span></div><div class="s">v2 基础 {{ fmt(inv.css?.paper-sheet-v2?.typeCount || 0) }} · v1 {{ fmt(inv.css?.['paper-sheet-compact-v1']?.typeCount || 0) }} · 标准 {{ fmt(inv.css?.['paper-sheet-standard']?.typeCount || 0) }} · 旧微调 {{ fmt(inv.css?.legacyTweak?.typeCount || 0) }} · 其他 {{ fmt(inv.css?.other?.typeCount || 0) }}</div></div>
+      </div>
+      <div v-if="inv" class="inv-extra">
+        <div class="inv-tags">
+          <span class="tag" :class="inv.noNoteTypesNonTarget ? 'warn' : 'green'">无笔记历史类型 {{ fmt(inv.noNoteTypes) }} 个（CSS 未统一 {{ fmt(inv.noNoteTypesNonTarget) }} 个）</span>
+          <span v-if="inv.nonSheetTypeCount" class="tag warn">模板不含 sheet {{ fmt(inv.nonSheetTypeCount) }} 个 / {{ fmt(inv.nonSheetNoteCount) }} 条笔记</span>
+          <span v-if="inv.missingFieldTypes?.length" class="tag warn">模板引用缺失字段 {{ fmt(inv.missingFieldTypes.length) }} 个类型</span>
+          <span v-if="inv.otherTypeCount" class="tag">非 paper 家族 {{ fmt(inv.otherTypeCount) }} 个类型（已纳入全库替换）</span>
+          <span class="tag outline">当前默认 {{ inv.targetAssetId }} · md5 {{ (inv.targetMd5 || '').slice(0, 8) }}<template v-if="inv.tweakOverridden"> · 含微调</template></span>
+        </div>
+
+        <details v-if="invNonSheet.length || invPending.length" class="inv-details">
+          <summary>查看未统一清单（{{ fmt(inv.pendingTypes) }} 个类型 / {{ fmt(inv.pendingNotes) }} 条笔记）</summary>
+          <table class="table mini-table" style="margin-top:8px">
+            <thead><tr><th>笔记类型</th><th class="num">笔记</th><th>未统一原因</th><th>分组</th></tr></thead>
+            <tbody>
+              <tr v-for="p in invPending.slice(0, 40)" :key="p.name">
+                <td>{{ p.name }}</td>
+                <td class="num">{{ fmt(p.noteCount) }}</td>
+                <td>
+                  <span v-for="r in p.reasons" :key="r" class="tag" :class="r === 'css' ? 'warn' : 'blue'" style="margin-right:4px">{{ r === 'css' ? 'CSS≠默认' : '模板无 sheet' }}</span>
+                </td>
+                <td>{{ p.group }}</td>
+              </tr>
+              <tr v-if="!invPending.length"><td colspan="4" class="empty">没有待统一类型</td></tr>
+            </tbody>
+          </table>
+          <div v-if="invPending.length > 40" class="muted small" style="margin-top:4px">仅展示前 40 个；完整清单见「模板统一」页或导出审计。</div>
+        </details>
+
+        <details class="inv-details">
+          <summary>只读审计（A/B/C/D/E 分桶{{ tpl.audit ? ' · 已加载' : '' }}）</summary>
+          <div style="margin:8px 0"><button class="btn small" :disabled="tpl.auditLoading" @click="loadAudit">{{ tpl.auditLoading ? '审计中…' : (tpl.audit ? '重新审计' : '运行只读审计') }}</button></div>
+          <template v-if="tpl.audit">
+            <div class="audit-buckets">
+              <div v-for="k in ['a','b','c','d','e']" :key="k" class="audit-b">
+                <b>{{ k.toUpperCase() }} 桶</b>
+                <span>{{ fmt(tpl.audit.buckets?.[k]?.typeCount) }} 个类型<template v-if="tpl.audit.buckets?.[k]?.noteCount"> / {{ fmt(tpl.audit.buckets[k].noteCount) }} 条笔记</template></span>
+                <span class="muted small">{{ tpl.audit.buckets?.[k]?.label }}</span>
+              </div>
+            </div>
+            <details v-if="tpl.audit.cTypes?.length" class="inv-details">
+              <summary>无笔记历史类型（C 桶，{{ tpl.audit.cTypes.length }} 个）</summary>
+              <table class="table mini-table" style="margin-top:6px">
+                <thead><tr><th>笔记类型</th><th>字段</th><th class="num">CSS 字符</th><th>CSS 状态</th><th>模板 sheet</th></tr></thead>
+                <tbody>
+                  <tr v-for="c in tpl.audit.cTypes" :key="c.name">
+                    <td>{{ c.name }}</td>
+                    <td class="small">{{ (c.fields || []).join(' / ') }}</td>
+                    <td class="num">{{ fmt(c.cssLen) }}</td>
+                    <td><span class="tag" :class="c.cssStatus === 'target' ? 'green' : 'warn'">{{ c.cssStatus }}</span></td>
+                    <td><span class="tag" :class="c.sheet ? 'green' : 'outline'">{{ c.sheet ? '含 sheet' : '无' }}</span></td>
+                  </tr>
+                </tbody>
+              </table>
+            </details>
+          </template>
+        </details>
       </div>
       <div v-else class="empty">加载中…</div>
     </div>
@@ -842,7 +1003,7 @@ onUnmounted(() => {
 
       <div v-if="scopeMode === 'all'" class="note info">
         <span>ℹ</span>
-        <span>全量范围 = 库内所有「至少有一条笔记」的笔记类型（当前 {{ fmt(inv?.typesWithNotes || 0) }} 个类型 / {{ fmt(inv?.totalNotes || 0) }} 条笔记）。其中模板不含 <code>&lt;div class="sheet"&gt;</code> 的非 paper-sheet 家族类型会在下方模拟与确认步骤单独列出并二次确认。</span>
+        <span>全量范围 = 库内<strong>全部笔记类型</strong>（当前共 {{ fmt(inv?.totalTypes || 0) }} 个：有笔记 {{ fmt(inv?.typesWithNotes || 0) }} 个 / {{ fmt(inv?.totalNotes || 0) }} 条笔记，另含无笔记历史类型 {{ fmt(inv?.noNoteTypes || 0) }} 个，CSS 一并统一为当前默认样式）。模板不含 <code>&lt;div class="sheet"&gt;</code> 的历史类型会在模拟/确认步骤单独列出，并可在「模板统一」页补齐双卡结构。</span>
       </div>
 
       <div v-else class="scope-grid">
@@ -938,7 +1099,7 @@ onUnmounted(() => {
 
         <div v-if="sim.nonPaperTypes > 0" class="note warn" style="margin-top:10px">
           <span>!</span>
-          <span>本次范围包含 <b>{{ fmt(sim.nonPaperTypes) }} 个非 paper-sheet 家族类型（{{ fmt(sim.nonPaperNotes) }} 条笔记）</b>：它们没有 <code>&lt;div class="sheet"&gt;</code> 模板，替换后不呈现双卡版式，只统一 CSS。可在下方「其他类型」中查看明细；如只想替换 paper-sheet 家族，请改用「指定牌组」缩小范围。</span>
+          <span>本次范围包含 <b>{{ fmt(sim.nonPaperTypes) }} 个非 paper-sheet 家族类型（{{ fmt(sim.nonPaperNotes) }} 条笔记）</b>：替换后会统一为当前默认 CSS（全库替换已包含无笔记历史类型）；其中模板不含 <code>&lt;div class="sheet"&gt;</code> 的类型在替换后仍只统一 CSS，可在「模板统一」页查看清单并补齐双卡结构。</span>
         </div>
 
         <div v-if="(sim.crossDeck?.typeCount || 0) > 0" class="note warn" style="margin-top:8px">
@@ -1085,6 +1246,134 @@ onUnmounted(() => {
     </div>
 
     </div>
+    <div v-show="styleTab === 'tpl'" class="tab-panel">
+    <!-- 历史模板统一（B 桶） -->
+    <div class="glass card" style="margin-bottom:12px">
+      <div class="card-head">
+        <h3>历史模板统一（未替换掉的历史类型）</h3>
+        <span class="desc">CSS 已是当前默认样式，但模板仍不含 &lt;div class="sheet"&gt;（如 MarginNote）的类型：按字段自动适配成「题面双卡 + 答案胶囊 + 条件块」结构，缺字段按条件块简化，仅保留有内容的块</span>
+        <div class="right">
+          <button class="btn small" :disabled="tpl.loading || tpl.running" @click="loadTemplateData">{{ tpl.loading ? '干跑中…' : '重新干跑' }}</button>
+        </div>
+      </div>
+      <div v-if="tpl.err" class="note danger"><span>✕</span><span>{{ tpl.err }}</span></div>
+      <div v-if="tpl.errApply" class="note danger" style="margin-top:8px"><span>✕</span><span>{{ tpl.errApply }}</span></div>
+      <div v-if="tpl.loading && !tpl.plan" class="empty">正在生成模板统一干跑方案…</div>
+      <template v-else-if="tpl.plan">
+        <div class="stats kpi-row">
+          <div class="stat hi"><div class="k">待统一类型</div><div class="v">{{ fmt(tpl.plan.changeTypes) }} <span class="unit">个类型</span></div><div class="s">{{ fmt(tpl.plan.changeNotes) }} 条笔记</div></div>
+          <div class="stat"><div class="k">需人工确认</div><div class="v">{{ fmt(tpl.plan.confirmTypes) }} <span class="unit">个类型</span></div><div class="s">{{ tpl.plan.confirmTypes > 0 ? '字段名未识别，执行前需人工确认' : '字段均可自动识别' }}</div></div>
+          <div class="stat"><div class="k">目标 CSS（沿用当前默认）</div><div class="v smv mono">{{ (tpl.plan.targetMd5 || '').slice(0, 8) }}</div><div class="s">{{ tpl.plan.targetAssetId }} · 模板统一只改模板文本，不改 CSS</div></div>
+          <div class="stat"><div class="k">集合 scm</div><div class="v smv mono">{{ tpl.plan.scm }}</div><div class="s">干跑快照 {{ tpl.plan.snapshotAt }}</div></div>
+        </div>
+
+        <div v-if="!tplPlans.length" class="note ok" style="margin-top:10px"><span>✓</span><span>库内所有有笔记的笔记类型都已具备双卡模板，无需统一。</span></div>
+        <template v-else>
+          <div class="quick-actions">
+            <button class="btn primary" :disabled="tpl.running || tpl.loading" @click="tpl.confirmOpen = true">{{ tpl.running ? '正在统一模板…' : '执行模板统一…' }}</button>
+            <span class="muted small">执行前自动备份模板（可回滚）并创建 Anki 整库备份；逐类型写入模板 → 回读校验双卡结构 → 自动同步</span>
+          </div>
+          <div v-if="tpl.running" class="note info" style="margin-top:10px"><span>↻</span><span>正在备份并写入模板，请稍候（多数类型约 1–2 秒/个）…</span></div>
+
+          <div v-if="tpl.result" class="glass card" style="margin-top:12px">
+            <div class="card-head">
+              <h3>模板统一结果</h3>
+              <span class="desc">{{ tpl.result.appliedAt }} · 耗时 {{ (tpl.result.durationMs / 1000).toFixed(1) }} s</span>
+              <div class="right">
+                <span class="tag" :class="(tpl.result.failed?.length || tpl.result.verifyMismatch?.length) ? 'warn' : 'green'">{{ (tpl.result.failed?.length || tpl.result.verifyMismatch?.length) ? '部分失败' : '全部完成' }}</span>
+              </div>
+            </div>
+            <div class="result-grid">
+              <div><span class="k">已统一类型</span><b>{{ fmt(tpl.result.updatedTypes) }} / 计划 {{ fmt(tpl.result.plannedTypes) }} 个</b></div>
+              <div><span class="k">影响笔记</span><b>{{ fmt(tpl.result.plannedNotes) }} 条</b></div>
+              <div><span class="k">回读校验（双卡 + CSS）</span><b :class="(tpl.result.verifyMismatch?.length || 0) ? 'bad-txt' : 'ok-txt'">{{ fmt(tpl.result.verifyOk) }} / {{ fmt(tpl.result.plannedTypes) }} 一致</b></div>
+              <div><span class="k">模板备份</span><b class="mono">{{ tpl.result.backupId || '—' }}</b></div>
+              <div><span class="k">Anki 自带备份</span><b class="mono">{{ tpl.result.ankiBackup || (tpl.result.ankiBackupError ? '创建失败' : '—') }}</b></div>
+              <div><span class="k">scm</span><b :class="tpl.result.scmUnchanged ? 'ok-txt' : 'bad-txt'">{{ tpl.result.scmBefore }} → {{ tpl.result.scmAfter }}（{{ tpl.result.scmUnchanged ? '未变' : '有变化' }}）</b></div>
+              <div class="span-all"><span class="k">自动同步</span>
+                <b v-if="tpl.result.sync" :class="tpl.result.sync.ok ? 'ok-txt' : 'bad-txt'">{{ tpl.result.sync.ok ? `已同步 · ${tpl.result.sync.message}` : `同步失败（模板已写入）· ${tpl.result.sync.message}` }}</b>
+                <b v-else class="muted">{{ tpl.result.syncSkippedReason || '未触发同步' }}</b>
+              </div>
+              <div v-if="tpl.result.ankiBackupError" class="span-all"><span class="k">Anki 备份说明</span><b class="bad-txt">{{ tpl.result.ankiBackupError }}</b></div>
+            </div>
+            <div v-if="tpl.result.failed?.length" class="note danger" style="margin-top:8px"><span>✕</span><span>{{ tpl.result.failed.map(f => `${f.name}：${f.error}`).join('；') }}</span></div>
+            <div v-if="tpl.result.verifyMismatch?.length" class="note warn" style="margin-top:8px"><span>!</span><span>回读不一致：{{ tpl.result.verifyMismatch.join('、') }}</span></div>
+          </div>
+
+          <div v-for="p in tplPlans" :key="p.mid" class="tpl-plan">
+            <div class="tpl-plan-hd">
+              <b>{{ p.name }}</b>
+              <span class="tag blue">{{ fmt(p.noteCount) }} 条笔记</span>
+              <span class="tag">{{ p.group }}</span>
+              <span v-if="p.isCloze" class="tag outline">cloze</span>
+              <span class="tag" :class="p.needsConfirm ? 'warn' : 'green'">{{ p.needsConfirm ? '需人工确认' : '自动适配' }}</span>
+              <span class="tag" :class="p.cssIsTarget ? 'green' : 'warn'">{{ p.cssIsTarget ? 'CSS 已是默认' : 'CSS 将一并校正' }}</span>
+              <span class="tag outline">模板 {{ p.templates.length }} 个</span>
+              <span class="muted small mono">mid {{ p.mid }}</span>
+            </div>
+            <div class="tpl-note muted small">{{ p.note }}</div>
+            <div class="tpl-map small">
+              <span>题面字段：<b>{{ p.mapping?.front || '—' }}</b><template v-if="p.mapping?.frontFallbacks?.length">（回退 {{ p.mapping.frontFallbacks.join(' / ') }}）</template></span>
+              <span>答案字段：<b>{{ p.mapping?.back || '—' }}</b><template v-if="p.mapping?.backFallbacks?.length">（回退 {{ p.mapping.backFallbacks.join(' / ') }}）</template></span>
+              <span>字段：<span class="mono">{{ (p.fields || []).join(' / ') }}</span></span>
+            </div>
+            <div class="tpl-pair-grid">
+              <div class="tpl-col">
+                <div class="phone-hd"><span class="tag outline">题面 · 改前</span></div>
+                <iframe class="tpl-frame" sandbox="" :srcdoc="tplDoc(tpl.plan.targetCss, p.previewBeforeQ)"></iframe>
+              </div>
+              <div class="tpl-col">
+                <div class="phone-hd"><span class="tag green">题面 · 改后（双卡）</span></div>
+                <iframe class="tpl-frame" sandbox="" :srcdoc="tplDoc(tpl.plan.targetCss, p.previewAfterQ)"></iframe>
+              </div>
+              <div class="tpl-col">
+                <div class="phone-hd"><span class="tag outline">答案 · 改前</span></div>
+                <iframe class="tpl-frame" sandbox="" :srcdoc="tplDoc(tpl.plan.targetCss, p.previewBeforeA)"></iframe>
+              </div>
+              <div class="tpl-col">
+                <div class="phone-hd"><span class="tag green">答案 · 改后（答案胶囊）</span></div>
+                <iframe class="tpl-frame" sandbox="" :srcdoc="tplDoc(tpl.plan.targetCss, p.previewAfterA)"></iframe>
+              </div>
+            </div>
+            <details class="inv-details">
+              <summary>查看改后模板原文（{{ p.templates.map(t => t.name).join('、') }}）</summary>
+              <div v-for="t in p.templates" :key="t.ord" class="tpl-src">
+                <div class="sub-hd" style="margin-top:8px">模板「{{ t.name }}」<span class="muted small">（{{ t.changed ? '将改写' : '无需改动' }}）</span></div>
+                <div class="muted small">题面</div>
+                <pre class="tpl-code">{{ t.afterQfmt }}</pre>
+                <div class="muted small">答案</div>
+                <pre class="tpl-code">{{ t.afterAfmt }}</pre>
+              </div>
+            </details>
+          </div>
+          <div class="muted small" style="margin-top:8px">预览为取每个类型第一条真实笔记做的简化渲染（只读，不写入 Anki）；「改前」使用同一份默认 CSS，差异即模板结构本身。</div>
+        </template>
+      </template>
+    </div>
+
+    <div class="glass card">
+      <div class="card-head">
+        <h3>模板备份与回滚</h3>
+        <span class="desc">每次模板统一前自动保存所有被改类型的改前模板原文；回滚会写回 Anki 并回读校验</span>
+        <div class="right"><span class="muted small">保留份数沿用「{{ tpl.backups.keepCount || inv?.keepCount || 5 }}」</span></div>
+      </div>
+      <table class="table backup-table">
+        <thead><tr><th>时间</th><th class="num">类型</th><th class="num">笔记</th><th>备份目录</th><th>状态</th><th style="width:96px">操作</th></tr></thead>
+        <tbody>
+          <tr v-for="b in tpl.backups.backups" :key="b.id">
+            <td>{{ b.createdAt }}<div class="muted small mono">{{ b.id }}</div></td>
+            <td class="num">{{ fmt(b.notetypes) }}</td>
+            <td class="num">{{ fmt(b.notes) }}</td>
+            <td class="mono small" style="word-break:break-all">{{ b.dir }}</td>
+            <td><span v-if="b.restoredAt" class="tag outline">已回滚 {{ b.restoredAt }}</span><span v-else class="tag green">可回滚</span></td>
+            <td><button class="btn small" @click="openTplRollback(b)">回滚</button></td>
+          </tr>
+          <tr v-if="!(tpl.backups.backups || []).length"><td colspan="6" class="empty">还没有模板备份。首次执行模板统一时会自动创建。</td></tr>
+        </tbody>
+      </table>
+    </div>
+    </div>
+
     <div v-show="styleTab === 'bak'" class="tab-panel">
     <!-- 6. 样式备份与回滚 -->
     <div class="glass card" style="margin-bottom:12px">
@@ -1325,6 +1614,70 @@ onUnmounted(() => {
       </div>
     </div>
 
+    <!-- 模板统一确认弹窗 -->
+    <div v-if="tpl.confirmOpen && tpl.plan" class="mask" @click.self="tpl.confirmOpen = false">
+      <div class="glass modal confirm-modal">
+        <div class="modal-hd">
+          <h3>确认执行历史模板统一</h3>
+          <span class="tag blue" style="margin-left:8px">模板统一</span>
+          <button class="x" @click="tpl.confirmOpen = false">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="confirm-grid">
+            <div><span class="k">将统一类型</span><b>{{ fmt(tpl.plan.changeTypes) }} 个类型 / {{ fmt(tpl.plan.changeNotes) }} 条笔记</b></div>
+            <div><span class="k">目标 CSS</span><b class="mono">{{ tpl.plan.targetAssetId }} · md5 {{ (tpl.plan.targetMd5 || '').slice(0, 8) }}</b></div>
+            <div><span class="k">需人工确认类型</span><b>{{ fmt(tpl.plan.confirmTypes) }} 个（自动跳过，不会写入）</b></div>
+            <div><span class="k">集合 scm（当前）</span><b class="mono">{{ tpl.plan.scm }}</b></div>
+          </div>
+          <div class="note info" style="margin-top:10px">
+            <span>↺</span>
+            <span>将改写的类型：{{ tplPlans.map(p => `${p.name}（${fmt(p.noteCount)}）`).join('、') }}。执行顺序：保存模板备份 → Anki 整库备份 → updateModelTemplates（失败重试 1 次）→ 回读快照校验双卡结构 → 自动同步。可在「模板备份与回滚」一键还原。</span>
+          </div>
+        </div>
+        <div class="modal-ft">
+          <button class="btn" @click="tpl.confirmOpen = false">取消</button>
+          <button class="btn primary" :disabled="tpl.running" @click="doTemplateApply">确认执行模板统一</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 模板回滚弹窗 -->
+    <div v-if="tplRb.open" class="mask" @click.self="tplRb.open = false">
+      <div class="glass modal confirm-modal">
+        <div class="modal-hd">
+          <h3>回滚模板备份</h3>
+          <button class="x" @click="tplRb.open = false">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="confirm-grid">
+            <div><span class="k">备份</span><b class="mono">{{ tplRb.meta?.id }}</b></div>
+            <div><span class="k">备份时间</span><b>{{ tplRb.meta?.createdAt }}</b></div>
+            <div><span class="k">包含类型</span><b>{{ fmt(tplRb.preview?.notetypes) }} 个</b></div>
+            <div><span class="k">内容</span><b>{{ (tplRb.preview?.items || []).map(i => i.name).join('、') || '—' }}</b></div>
+          </div>
+          <div v-if="tplRb.loading" class="muted small" style="margin-top:10px">正在读取模板备份…</div>
+          <div v-if="tplRb.result" class="note" :class="(tplRb.result.failed?.length || tplRb.result.verifyMismatch?.length) ? 'danger' : 'info'" style="margin-top:10px">
+            <span>{{ (tplRb.result.failed?.length || tplRb.result.verifyMismatch?.length) ? '✕' : '✓' }}</span>
+            <div>
+              <b>已回滚 {{ fmt(tplRb.result.restored) }} / 计划 {{ fmt(tplRb.result.planned) }} 个类型</b>
+              <div class="small" v-if="tplRb.result.verifyMismatch?.length">回读不一致：{{ tplRb.result.verifyMismatch.join('、') }}</div>
+              <div class="small" v-for="f in tplRb.result.failed || []" :key="f.name">失败：{{ f.name }} — {{ f.error }}</div>
+              <div class="small" v-if="tplRb.result.sync">同步：{{ tplRb.result.sync.ok ? `已同步（${tplRb.result.sync.message}）` : `失败（${tplRb.result.sync.message}）` }}</div>
+            </div>
+          </div>
+          <div v-if="tplRb.err" class="note danger" style="margin-top:8px"><span>✕</span><span>{{ tplRb.err }}</span></div>
+        </div>
+        <div class="modal-ft">
+          <template v-if="!tplRb.result">
+            <label class="chk-inline" style="margin-right:auto"><input type="checkbox" v-model="tplRb.syncAfter" /><span>回滚后自动同步 Anki</span></label>
+            <button class="btn" @click="tplRb.open = false">取消</button>
+            <button class="btn primary" :disabled="tplRb.running || tplRb.loading || !tplRb.preview" @click="doTplRollback">{{ tplRb.running ? '正在回滚…' : '确认回滚' }}</button>
+          </template>
+          <template v-else><button class="btn primary" @click="tplRb.open = false">关闭</button></template>
+        </div>
+      </div>
+    </div>
+
     <!-- 技能发布确认弹窗（唯一会触发同步并发布技能的地方） -->
     <div v-if="skillPublish.confirmOpen && skillPub.data" class="mask" @click.self="skillPublish.confirmOpen = false">
       <div class="glass modal confirm-modal">
@@ -1495,6 +1848,25 @@ onUnmounted(() => {
 .skill-pub-list{margin:6px 0 0;padding-left:18px;font-size:calc(12px * var(--fs-scale, 1));line-height:1.7;color:var(--text-2)}
 .skill-pub-log{margin:0;max-height:280px;overflow:auto;padding:10px 12px;border:1px solid var(--border);border-radius:10px;background:rgba(0,0,0,.035);font-family:ui-monospace,Menlo,monospace;font-size:calc(11px * var(--fs-scale, 1));line-height:1.6;white-space:pre-wrap;word-break:break-word}
 
+.warn-txt{color:#b25000}
+.drift-note{margin-bottom:10px;align-items:flex-start}
+.inv-extra{margin-top:10px;display:flex;flex-direction:column;gap:8px}
+.inv-tags{display:flex;flex-wrap:wrap;gap:6px}
+.inv-details{border:1px solid var(--border);border-radius:10px;padding:8px 12px;background:rgba(255,255,255,.4)}
+.inv-details summary{cursor:pointer;font-size:calc(12px * var(--fs-scale, 1));font-weight:600;color:var(--text-2)}
+.audit-buckets{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px;margin-top:6px}
+.audit-b{display:flex;flex-direction:column;gap:2px;border:1px solid var(--border);border-radius:9px;padding:7px 9px;background:rgba(255,255,255,.55);font-size:calc(11.5px * var(--fs-scale, 1))}
+.audit-b b{font-weight:650}
+.tpl-plan{border:1px solid var(--border);border-radius:12px;padding:10px 12px;margin-top:12px;background:rgba(255,255,255,.45)}
+.tpl-plan-hd{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:calc(13px * var(--fs-scale, 1))}
+.tpl-note{margin-top:4px;line-height:1.6}
+.tpl-map{display:flex;flex-wrap:wrap;gap:4px 14px;margin:6px 0 8px;color:var(--text-3)}
+.tpl-map b{color:var(--text-1);font-weight:600}
+.tpl-pair-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.tpl-col{display:flex;flex-direction:column;gap:4px;min-width:0}
+.tpl-frame{width:100%;height:300px;border:1px solid var(--border);border-radius:12px;background:#fff}
+.tpl-src{margin-top:4px}
+.tpl-code{margin:4px 0 8px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:rgba(0,0,0,.035);font-family:ui-monospace,Menlo,monospace;font-size:calc(10.5px * var(--fs-scale, 1));line-height:1.55;white-space:pre-wrap;word-break:break-word;max-height:160px;overflow:auto}
 @media (max-width:1100px){
   .asset-grid{grid-template-columns:1fr}
   .scope-grid,.pair-grid,.preview-cols{grid-template-columns:1fr}
@@ -1503,5 +1875,6 @@ onUnmounted(() => {
 }
 @media (max-width:760px){
   .quick-kpis{grid-template-columns:1fr}
+  .tpl-pair-grid,.audit-buckets{grid-template-columns:1fr}
 }
 </style>

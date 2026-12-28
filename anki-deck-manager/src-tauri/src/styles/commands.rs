@@ -9,6 +9,7 @@ use crate::styles::detect::{self, TypeInfo};
 use crate::styles::hash;
 use crate::styles::rollback::{self, RollbackReq, RollbackResult};
 use crate::styles::scope::{self, ScopeData, ScopeReq};
+use crate::styles::template_ops::{self, TemplateApplyReq};
 use crate::styles::tweak::{self, RenderedCss, TweakDoc, TweakParams};
 use crate::styles::assets;
 use chrono::TimeZone;
@@ -177,6 +178,10 @@ pub fn style_reset_tweak(asset_id: String) -> Result<TweakView, String> {
 pub fn style_inventory() -> Result<Value, String> {
     let settings = anki::load_settings();
     let (eff, src) = effective_default(&settings);
+    let base = assets::base_css(&eff)?;
+    let tparams = saved_params(&settings, &eff);
+    let rendered = tweak::render(&eff, base, &tparams);
+    let target_css = rendered.css.as_str();
     let snap = collection::snapshot()?;
     let types = scope::load_type_infos(&snap.conn)?;
     let sc_all = scope::compute_scope(&snap.conn, &ScopeReq::all())?;
@@ -189,23 +194,61 @@ pub fn style_inventory() -> Result<Value, String> {
     let deck_count = scope::load_decks(&snap.conn).map(|d| d.len()).unwrap_or(0);
     drop(snap);
 
+    const CSS_KEYS: [&str; 6] = [
+        "target",
+        "paper-sheet-v2",
+        "paper-sheet-compact-v1",
+        "paper-sheet-standard",
+        "legacyTweak",
+        "other",
+    ];
     let mut css_counts: HashMap<&'static str, (usize, i64)> = HashMap::new();
     let mut paper_types = 0usize;
     let mut paper_notes = 0i64;
     let mut other_groups: HashMap<&'static str, (usize, i64)> = HashMap::new();
     let mut other_types: Vec<Value> = Vec::new();
+    let mut non_sheet_types: Vec<Value> = Vec::new();
+    let mut non_sheet_notes = 0i64;
+    let mut missing_field_types: Vec<Value> = Vec::new();
     let mut types_with_notes = 0usize;
+    let mut no_note_types = 0usize;
+    let mut no_note_target = 0usize;
+    let mut unified_types = 0usize;
+    let mut unified_notes = 0i64;
+    let mut pending_types = 0usize;
+    let mut pending_notes = 0i64;
+    let mut pending_list: Vec<Value> = Vec::new();
     for t in &types {
         let notes = sc_all.totals_by_mid.get(&t.id).copied().unwrap_or(0);
+        let is_target = t.css == target_css;
         if notes <= 0 {
+            no_note_types += 1;
+            if is_target {
+                no_note_target += 1;
+            }
             continue;
         }
         types_with_notes += 1;
-        let fp = detect::css_fingerprint(&t.css);
-        let e = css_counts.entry(fp).or_insert((0, 0));
+        let prof = detect::css_profile(&t.css);
+        let bucket: &'static str = if is_target {
+            "target"
+        } else {
+            match prof.variant {
+                detect::CssVariant::Base | detect::CssVariant::Tweak => match prof.asset.as_deref() {
+                    Some("paper-sheet-v2") => "paper-sheet-v2",
+                    Some("paper-sheet-compact-v1") => "paper-sheet-compact-v1",
+                    Some("paper-sheet-standard") => "paper-sheet-standard",
+                    _ => "other",
+                },
+                detect::CssVariant::LegacyTweak => "legacyTweak",
+                detect::CssVariant::Other => "other",
+            }
+        };
+        let e = css_counts.entry(bucket).or_insert((0, 0));
         e.0 += 1;
         e.1 += notes;
-        if detect::is_paper_family(&t.name, t.has_sheet_template) {
+        let family = detect::is_paper_family(&t.name, t.has_sheet_template);
+        if family {
             paper_types += 1;
             paper_notes += notes;
         } else {
@@ -214,8 +257,48 @@ pub fn style_inventory() -> Result<Value, String> {
             ge.0 += 1;
             ge.1 += notes;
             other_types.push(json!({
-                "name": t.name, "noteCount": notes, "group": g, "cssFingerprint": fp,
+                "name": t.name, "noteCount": notes, "group": g,
+                "cssFingerprint": prof.asset.clone().unwrap_or_else(|| "other".into()),
+                "cssVariant": prof.variant.as_str(),
+                "cssIsTarget": is_target,
+                "templateOk": t.has_sheet_template,
+                "qSheet": t.q_sheet, "aSheet": t.a_sheet,
             }));
+        }
+        let template_ok = t.q_sheet && t.a_sheet;
+        if !template_ok {
+            non_sheet_notes += notes;
+            non_sheet_types.push(json!({
+                "name": t.name, "noteCount": notes, "group": detect::other_group(&t.name),
+                "family": family, "cssIsTarget": is_target,
+                "qSheet": t.q_sheet, "aSheet": t.a_sheet,
+                "fields": t.fields,
+                "templateCount": t.templates.len(),
+            }));
+        }
+        let missing = t.missing_template_fields();
+        if !missing.is_empty() {
+            missing_field_types.push(json!({
+                "name": t.name, "noteCount": notes, "missing": missing,
+            }));
+        }
+        let mut reasons: Vec<&str> = Vec::new();
+        if !is_target {
+            reasons.push("css");
+        }
+        if !template_ok {
+            reasons.push("template");
+        }
+        if !reasons.is_empty() {
+            pending_types += 1;
+            pending_notes += notes;
+            pending_list.push(json!({
+                "name": t.name, "noteCount": notes, "reasons": reasons,
+                "group": detect::other_group(&t.name), "family": family,
+            }));
+        } else {
+            unified_types += 1;
+            unified_notes += notes;
         }
     }
     other_types.sort_by(|a, b| {
@@ -223,13 +306,23 @@ pub fn style_inventory() -> Result<Value, String> {
     });
     let other_type_count = other_types.len();
     other_types.truncate(60);
+    non_sheet_types.sort_by(|a, b| {
+        b["noteCount"].as_i64().unwrap_or(0).cmp(&a["noteCount"].as_i64().unwrap_or(0))
+    });
+    pending_list.sort_by(|a, b| {
+        b["noteCount"].as_i64().unwrap_or(0).cmp(&a["noteCount"].as_i64().unwrap_or(0))
+    });
     let mut groups: Vec<Value> = other_groups
         .into_iter()
         .map(|(k, (c, n))| json!({ "label": k, "typeCount": c, "noteCount": n }))
         .collect();
     groups.sort_by(|a, b| b["noteCount"].as_i64().unwrap_or(0).cmp(&a["noteCount"].as_i64().unwrap_or(0)));
-    let cnt = |k: &str| css_counts.get(k).map(|(c, _)| *c).unwrap_or(0);
-    let cnt_notes = |k: &str| css_counts.get(k).map(|(_, n)| *n).unwrap_or(0);
+    let mut css_obj = serde_json::Map::new();
+    for k in CSS_KEYS {
+        let (c, n) = css_counts.get(k).copied().unwrap_or((0, 0));
+        // 兼容旧前端：paper-sheet-v2 同时暴露 v2Base 计数
+        css_obj.insert(k.to_string(), json!({ "typeCount": c, "noteCount": n }));
+    }
     Ok(json!({
         "defaultAssetId": eff,
         "defaultSource": src,
@@ -241,17 +334,29 @@ pub fn style_inventory() -> Result<Value, String> {
         "deckCount": deck_count,
         "scm": scm,
         "snapshotAt": apply::now_string(),
+        "targetAssetId": eff,
+        "targetMd5": rendered.md5,
+        "targetChars": rendered.chars,
+        "tweakOverridden": rendered.overridden,
         "paperTypes": paper_types,
         "paperNotes": paper_notes,
         "otherTypeCount": other_type_count,
         "otherGroups": groups,
         "otherTypes": other_types,
-        "css": {
-            "paper-sheet-v2": { "typeCount": cnt("paper-sheet-v2"), "noteCount": cnt_notes("paper-sheet-v2") },
-            "paper-sheet-compact-v1": { "typeCount": cnt("paper-sheet-compact-v1"), "noteCount": cnt_notes("paper-sheet-compact-v1") },
-            "paper-sheet-standard": { "typeCount": cnt("paper-sheet-standard"), "noteCount": cnt_notes("paper-sheet-standard") },
-            "other": { "typeCount": cnt("other"), "noteCount": cnt_notes("other") },
-        },
+        "unifiedTypes": unified_types,
+        "unifiedNotes": unified_notes,
+        "pendingTypes": pending_types,
+        "pendingNotes": pending_notes,
+        "pendingTypesList": pending_list,
+        "nonSheetTypeCount": non_sheet_types.len(),
+        "nonSheetNoteCount": non_sheet_notes,
+        "nonSheetTypes": non_sheet_types,
+        "missingFieldTypes": missing_field_types,
+        "noNoteTypes": no_note_types,
+        "noNoteTypesTarget": no_note_target,
+        "noNoteTypesNonTarget": no_note_types - no_note_target,
+        "css": Value::Object(css_obj),
+        "lastApply": settings.last_style_apply,
     }))
 }
 
@@ -305,7 +410,7 @@ pub fn style_simulate(asset_id: String, params: Option<Value>, scope: Option<Sco
     let col_mod: i64 = snap.conn.query_row("SELECT mod FROM col", [], |r| r.get(0)).unwrap_or_default();
     drop(snap);
 
-    let plan = apply::plan_types(&types, &sc, &rendered.css);
+    let plan = apply::plan_types(&types, &sc, &rendered.css, scope_req.include_empty_types);
     let changed: Vec<&PlannedType> = plan.iter().filter(|p| p.changed).collect();
     let already: Vec<&PlannedType> = plan.iter().filter(|p| !p.changed).collect();
     let selected_notes: i64 = plan.iter().map(|p| p.scope_notes).sum();
@@ -323,7 +428,8 @@ pub fn style_simulate(asset_id: String, params: Option<Value>, scope: Option<Sco
         "outsideNotes": cross.iter().map(|p| p.outside_notes).sum::<i64>(),
         "outsideCards": cross.iter().map(|p| p.outside_cards).sum::<i64>(),
     });
-    let risk: Vec<&PlannedType> = changed.iter().copied().filter(|p| !p.template_ok).collect();
+    // 模板风险只针对「有笔记」的类型：无笔记历史类型只统一 CSS，不呈现卡片，无需风险确认
+    let risk: Vec<&PlannedType> = changed.iter().copied().filter(|p| !p.template_ok && p.scope_notes > 0).collect();
     let template_risk = json!({
         "typeCount": risk.len(),
         "noteCount": risk.iter().map(|p| p.scope_notes).sum::<i64>(),
@@ -349,7 +455,25 @@ pub fn style_simulate(asset_id: String, params: Option<Value>, scope: Option<Sco
     let preview_changes: Vec<PreviewType> = preview_changes.iter().take(8).map(|p| preview_of(p)).collect();
     let mut preview_already: Vec<&PlannedType> = already.clone();
     preview_already.sort_by(|a, b| b.scope_notes.cmp(&a.scope_notes));
-    let preview_already: Vec<PreviewType> = preview_already.iter().take(5).map(|p| preview_of(p)).collect();
+    // 已是一致但模板不含 sheet 的排在前面，方便用户直接看到“没替换掉”的那批
+    preview_already.sort_by_key(|p| if p.template_ok { 1 } else { 0 });
+    let preview_already: Vec<PreviewType> = preview_already.iter().take(8).map(|p| preview_of(p)).collect();
+
+    // 已等于目标样式、但模板仍不含 sheet 容器的类型（B 桶）：不阻止替换，但必须如实提示
+    let mut already_non_sheet: Vec<&PlannedType> = already
+        .iter()
+        .copied()
+        .filter(|p| !p.template_ok && p.scope_notes > 0)
+        .collect();
+    already_non_sheet.sort_by(|a, b| b.scope_notes.cmp(&a.scope_notes));
+    let already_non_sheet_json = json!({
+        "typeCount": already_non_sheet.len(),
+        "noteCount": already_non_sheet.iter().map(|p| p.scope_notes).sum::<i64>(),
+        "typeNames": already_non_sheet.iter().take(12).map(|p| p.name.clone()).collect::<Vec<_>>(),
+        "types": already_non_sheet.iter().take(30).map(|p| json!({
+            "name": p.name, "noteCount": p.scope_notes, "group": p.group,
+        })).collect::<Vec<_>>(),
+    });
 
     let snapshot_at = chrono::Local
         .timestamp_millis_opt(col_mod)
@@ -358,6 +482,8 @@ pub fn style_simulate(asset_id: String, params: Option<Value>, scope: Option<Sco
         .unwrap_or_else(|| apply::now_string());
     let settings = anki::load_settings();
     let (eff, _) = effective_default(&settings);
+    let last_apply = settings.last_style_apply.clone();
+    let drift_detected = changed.iter().any(|p| p.scope_notes > 0) && last_apply.is_some();
 
     // 「库内当前样式」基准：盘点中 paper-sheet 家族（有笔记）里按笔记数占比最大的 CSS 原文。
     // 仅用于「模拟对比」的「替换前」参照，不参与替换决策。
@@ -370,7 +496,17 @@ pub fn style_simulate(asset_id: String, params: Option<Value>, scope: Option<Sco
         if notes <= 0 {
             continue;
         }
-        let fp = detect::css_fingerprint(&t.css);
+        let prof = detect::css_profile(&t.css);
+        let fp: &'static str = match prof.variant {
+            detect::CssVariant::Base | detect::CssVariant::Tweak => match prof.asset.as_deref() {
+                Some("paper-sheet-v2") => "paper-sheet-v2",
+                Some("paper-sheet-compact-v1") => "paper-sheet-compact-v1",
+                Some("paper-sheet-standard") => "paper-sheet-standard",
+                _ => "other",
+            },
+            detect::CssVariant::LegacyTweak => "legacyTweak",
+            detect::CssVariant::Other => "other",
+        };
         let e = cur_map.entry(fp).or_insert((0, 0, t.css.clone()));
         e.0 += 1;
         e.1 += notes;
@@ -413,6 +549,10 @@ pub fn style_simulate(asset_id: String, params: Option<Value>, scope: Option<Sco
         "nonPaperNotes": non_paper_notes,
         "crossDeck": cross_deck,
         "templateRisk": template_risk,
+        "alreadyNonSheet": already_non_sheet_json,
+        "includeEmptyTypes": scope_req.include_empty_types,
+        "lastApply": last_apply,
+        "driftDetected": drift_detected,
         "groups": groups,
         "previewChanges": preview_changes,
         "previewAlready": preview_already,
@@ -597,6 +737,114 @@ pub fn style_tweak_fingerprint(asset_id: String, params: Option<Value>) -> Resul
         "baseMd5": hash::md5_hex(base.as_bytes()),
     }))
 }
+// ---------------------------------------------------------------- 历史模板统一（B 桶）
+
+/// 只读审计：A/B/C/D/E 五桶 + 模板未统一的类型逐条清单（干跑方案，含样卡预览，不写入）。
+#[tauri::command]
+pub fn style_audit() -> Result<Value, String> {
+    let settings = anki::load_settings();
+    let (eff, _src) = effective_default(&settings);
+    let base = assets::base_css(&eff)?;
+    let tparams = saved_params(&settings, &eff);
+    let rendered = tweak::render(&eff, base, &tparams);
+    let target_css = rendered.css.as_str();
+    let mut out = template_ops::dry_run()?;
+    let snap = collection::snapshot()?;
+    let types = scope::load_type_infos(&snap.conn)?;
+    let sc = scope::compute_scope(&snap.conn, &ScopeReq::all())?;
+    drop(snap);
+
+    let (mut a_t, mut a_n) = (0usize, 0i64);
+    let (mut b_t, mut b_n) = (0usize, 0i64);
+    let (mut c_t, mut c_nt) = (0usize, 0usize);
+    let (mut d_t, mut d_n) = (0usize, 0i64);
+    let (mut e_t, mut e_n) = (0usize, 0i64);
+    let mut c_types: Vec<Value> = Vec::new();
+    let mut e_types: Vec<Value> = Vec::new();
+    for t in &types {
+        let notes = sc.totals_by_mid.get(&t.id).copied().unwrap_or(0);
+        let is_target = t.css == target_css;
+        let sheet = t.q_sheet && t.a_sheet;
+        let missing = t.missing_template_fields();
+        if notes <= 0 {
+            c_t += 1;
+            if !is_target {
+                c_nt += 1;
+            }
+            let prof = detect::css_profile(&t.css);
+            c_types.push(json!({
+                "name": t.name, "fields": t.fields, "cssLen": t.css.chars().count(),
+                "cssStatus": if is_target { "target".to_string() } else { prof.variant.as_str().to_string() },
+                "sheet": sheet, "templateCount": t.templates.len(),
+            }));
+            continue;
+        }
+        if !is_target {
+            d_t += 1;
+            d_n += notes;
+        }
+        if !sheet {
+            b_t += 1;
+            b_n += notes;
+        } else if !missing.is_empty() {
+            e_t += 1;
+            e_n += notes;
+            e_types.push(json!({ "name": t.name, "noteCount": notes, "missing": missing }));
+        } else if is_target {
+            a_t += 1;
+            a_n += notes;
+        }
+    }
+    c_types.sort_by(|x, y| y["cssLen"].as_u64().unwrap_or(0).cmp(&x["cssLen"].as_u64().unwrap_or(0)));
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert(
+            "buckets".into(),
+            json!({
+                "a": { "label": "已完全统一（CSS=目标 且 模板含 sheet 双卡）", "typeCount": a_t, "noteCount": a_n },
+                "b": { "label": "CSS=目标 但模板不含 sheet（历史类型，需模板统一）", "typeCount": b_t, "noteCount": b_n },
+                "c": { "label": "无笔记的历史类型（CSS 未统一）", "typeCount": c_t, "nonTargetTypeCount": c_nt, "noteCount": 0 },
+                "d": { "label": "CSS 偏离当前默认样式", "typeCount": d_t, "noteCount": d_n },
+                "e": { "label": "模板含 sheet 但引用缺失字段", "typeCount": e_t, "noteCount": e_n },
+            }),
+        );
+        obj.insert("cTypes".into(), json!(c_types));
+        obj.insert("eTypes".into(), json!(e_types));
+        obj.insert("targetAssetId".into(), json!(eff));
+    }
+    Ok(out)
+}
+
+/// 历史模板统一：干跑方案（逐类型适配后模板 + 样卡简化预览），不写入。
+#[tauri::command]
+pub fn style_template_plan() -> Result<Value, String> {
+    template_ops::dry_run()
+}
+
+/// 历史模板统一：执行（备份 → updateModelTemplates → 回读校验 → 同步）。
+#[tauri::command]
+pub async fn style_template_apply(req: TemplateApplyReq) -> Result<Value, String> {
+    let r = template_ops::apply(&req).await?;
+    serde_json::to_value(r).map_err(|e| e.to_string())
+}
+
+/// 历史模板备份列表。
+#[tauri::command]
+pub fn style_template_backups() -> Result<Value, String> {
+    Ok(template_ops::backups_view())
+}
+
+/// 历史模板回滚预检。
+#[tauri::command]
+pub fn style_template_rollback_preview(backup_id: String) -> Result<Value, String> {
+    template_ops::rollback_preview(&backup_id)
+}
+
+/// 历史模板回滚。
+#[tauri::command]
+pub async fn style_template_rollback(backup_id: String, sync_after: Option<bool>) -> Result<Value, String> {
+    template_ops::rollback(&backup_id, sync_after.unwrap_or(true)).await
+}
+
 #[cfg(test)]
 mod tests {
     /// 真实库烟测（默认忽略）：读取本机 Anki 集合快照，核对盘点与模拟口径。
@@ -663,7 +911,7 @@ mod tests {
         let scope = if decks.is_empty() {
             None
         } else {
-            Some(ScopeReq { mode: Some("decks".into()), deck_ids: vec![], deck_names: decks })
+            Some(ScopeReq { mode: Some("decks".into()), deck_ids: vec![], deck_names: decks, include_empty_types: true })
         };
         let asset = "paper-sheet-v2".to_string();
         let sim = super::style_simulate(asset.clone(), None, scope.clone()).expect("simulate");

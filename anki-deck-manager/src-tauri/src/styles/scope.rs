@@ -25,6 +25,13 @@ pub struct ScopeReq {
     /// 牌组全名（`::` 分层，来自 deck_tree 的 "v:<path>" 虚拟父分组）
     #[serde(default)]
     pub deck_names: Vec<String>,
+    /// 全库范围下是否一并纳入「无笔记的历史类型」（默认 true：让所有笔记类型都统一 CSS，含空类型）
+    #[serde(default = "default_true")]
+    pub include_empty_types: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 impl ScopeReq {
@@ -33,6 +40,7 @@ impl ScopeReq {
             mode: Some("all".into()),
             deck_ids: Vec::new(),
             deck_names: Vec::new(),
+            include_empty_types: true,
         }
     }
     pub fn is_all(&self) -> bool {
@@ -95,19 +103,38 @@ pub fn nt_css(cfg: &[u8]) -> String {
 }
 
 pub fn load_type_infos(conn: &Connection) -> Result<Vec<TypeInfo>, String> {
-    // 模板：ntid -> 是否含 sheet 容器
-    let mut tmpl_sheet: HashMap<i64, bool> = HashMap::new();
-    if let Ok(mut st) = conn.prepare("SELECT ntid, config FROM templates") {
+    // 模板：ntid -> (题面是否含 sheet, 答案是否含 sheet, [(ord, name, qfmt, afmt)])
+    let mut tmpl_sides: HashMap<i64, (bool, bool)> = HashMap::new();
+    let mut tmpl_list: HashMap<i64, Vec<(i64, String, String, String)>> = HashMap::new();
+    if let Ok(mut st) = conn.prepare("SELECT ntid, ord, name, config FROM templates") {
         if let Ok(rows) = st.query_map([], |r| {
-            let ntid: i64 = r.get(0)?;
-            let cfg: Vec<u8> = r.get(1)?;
-            Ok((ntid, cfg))
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Vec<u8>>(3)?,
+            ))
         }) {
             for row in rows.flatten() {
-                let (ntid, cfg) = row;
-                let has = detect::template_config_has_sheet(&cfg);
-                let e = tmpl_sheet.entry(ntid).or_insert(false);
-                *e = *e || has;
+                let (ntid, ord, name, cfg) = row;
+                let (q, a) = detect::template_sheet_sides(&cfg);
+                let e = tmpl_sides.entry(ntid).or_insert((false, false));
+                e.0 = e.0 || q;
+                e.1 = e.1 || a;
+                let (qfmt, afmt, _) = detect::template_formats(&cfg);
+                tmpl_list.entry(ntid).or_default().push((ord, name, qfmt, afmt));
+            }
+        }
+    }
+    // 字段：ntid -> [name]（按 ord 排序）
+    let mut fields_map: HashMap<i64, Vec<(i64, String)>> = HashMap::new();
+    if let Ok(mut st) = conn.prepare("SELECT ntid, ord, name FROM fields") {
+        if let Ok(rows) = st.query_map([], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?))
+        }) {
+            for row in rows.flatten() {
+                let (ntid, ord, name) = row;
+                fields_map.entry(ntid).or_default().push((ord, name));
             }
         }
     }
@@ -126,12 +153,21 @@ pub fn load_type_infos(conn: &Connection) -> Result<Vec<TypeInfo>, String> {
     for row in rows {
         let (id, name, cfg) = row.map_err(|e| e.to_string())?;
         let css = nt_css(&cfg);
-        let has_sheet_template = *tmpl_sheet.get(&id).unwrap_or(&false);
+        let (q_sheet, a_sheet) = *tmpl_sides.get(&id).unwrap_or(&(false, false));
+        let mut fields = fields_map.remove(&id).unwrap_or_default();
+        fields.sort_by_key(|(ord, _)| *ord);
+        let fields: Vec<String> = fields.into_iter().map(|(_, n)| n).collect();
+        let mut templates = tmpl_list.remove(&id).unwrap_or_default();
+        templates.sort_by_key(|(ord, _, _, _)| *ord);
         out.push(TypeInfo {
             id,
             name,
             css,
-            has_sheet_template,
+            has_sheet_template: q_sheet || a_sheet,
+            q_sheet,
+            a_sheet,
+            fields,
+            templates,
         });
     }
     out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));

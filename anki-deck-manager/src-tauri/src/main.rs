@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![recursion_limit = "512"]
 
 mod anki;
 mod builtin_sync;
@@ -88,6 +89,12 @@ fn main() {
             styles::commands::style_rollback,
             styles::commands::style_set_keep_count,
             styles::commands::style_tweak_fingerprint,
+            styles::commands::style_audit,
+            styles::commands::style_template_plan,
+            styles::commands::style_template_apply,
+            styles::commands::style_template_backups,
+            styles::commands::style_template_rollback_preview,
+            styles::commands::style_template_rollback,
             styles::skill_publish::style_skill_status,
             styles::skill_publish::style_skill_publish,
             sync_server::sync_server_status,

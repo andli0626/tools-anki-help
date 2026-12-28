@@ -305,6 +305,9 @@ pub(crate) struct AppSettings {
     /// 技能同步发布：anki-card-generator 技能仓库目录（为空表示自动探测默认位置）
     #[serde(default)]
     pub(crate) skill_dir: Option<String>,
+    /// 笔记样式：最近一次成功替换（漂移守护：记录当时目标 md5 与时间）
+    #[serde(default)]
+    pub(crate) last_style_apply: Option<serde_json::Value>,
 }
 
 fn default_style_backup_keep() -> u32 {
@@ -347,7 +350,7 @@ pub(crate) fn load_settings() -> AppSettings {
     let parsed = fs::read_to_string(settings_path())
         .ok()
         .and_then(|s| serde_json::from_str::<AppSettings>(&s).ok());
-    let (days, keep_count, backup_dir, third_party, style_default, style_tweaks, style_keep, builtin_seeded, skill_dir) =
+    let (days, keep_count, backup_dir, third_party, style_default, style_tweaks, style_keep, builtin_seeded, skill_dir, last_style_apply) =
         match parsed {
             Some(s) => (
                 s.retention_days,
@@ -365,6 +368,7 @@ pub(crate) fn load_settings() -> AppSettings {
                 s.skill_dir
                     .map(|v| v.trim().to_string())
                     .filter(|v| !v.is_empty()),
+                s.last_style_apply,
             ),
             None => (
                 DEFAULT_RETENTION_DAYS,
@@ -375,6 +379,7 @@ pub(crate) fn load_settings() -> AppSettings {
                 std::collections::BTreeMap::new(),
                 DEFAULT_STYLE_BACKUP_KEEP,
                 false,
+                None,
                 None,
             ),
         };
@@ -388,6 +393,7 @@ pub(crate) fn load_settings() -> AppSettings {
         style_backup_keep_count: style_keep.clamp(MIN_STYLE_BACKUP_KEEP, MAX_STYLE_BACKUP_KEEP),
         builtin_sync_defaults_seeded: builtin_seeded,
         skill_dir,
+        last_style_apply,
     };
     out
 }

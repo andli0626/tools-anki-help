@@ -9,6 +9,7 @@
 //! - `apply`    替换执行（AnkiConnect 写入 + 回读校验 + 设为默认 + 自动同步）
 //! - `rollback` 备份回滚
 //! - `skill_publish` 技能同步发布（仅用户手动触发）
+//! - `template_fix` 历史类型模板统一（B 桶：不含 sheet 容器的模板适配为 paper-sheet 双卡结构）
 //! - `commands` 对外 Tauri 命令
 
 pub mod apply;
@@ -20,4 +21,6 @@ pub mod hash;
 pub mod skill_publish;
 pub mod rollback;
 pub mod scope;
+pub mod template_fix;
+pub mod template_ops;
 pub mod tweak;
