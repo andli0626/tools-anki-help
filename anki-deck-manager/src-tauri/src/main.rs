@@ -22,6 +22,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             anki::health,
+            anki::anki_sync_now,
             anki::deck_tree,
             anki::run_easy,
             anki::move_cards,

@@ -40,6 +40,8 @@ const applyResult = ref(null)
 const showConfirm = ref(false)
 const riskChecked = ref(false)
 const syncAfter = ref(true)
+const retryingApplySync = ref(false)
+const retryingTplSync = ref(false)
 
 // 一键替换（按已设置的默认样式 + 全库）：独立模拟结果与确认上下文
 const ALL_SCOPE = { mode: 'all', deckIds: [], deckNames: [], includeEmptyTypes: true }
@@ -465,6 +467,37 @@ async function doApply() {
   }
 }
 
+// 自动同步被 Anki 编辑窗口挡下或临时失败后，可在结果卡片里重试，无需重新替换样式
+async function retryApplySync() {
+  if (!applyResult.value || retryingApplySync.value) return
+  retryingApplySync.value = true
+  try {
+    const r = await invoke('anki_sync_now')
+    applyResult.value.sync = { ok: true, message: r?.message || 'Anki 同步完成', elapsedMs: r?.elapsed_ms || 0 }
+    message.success('Anki 同步完成')
+  } catch (e) {
+    applyResult.value.sync = { ...(applyResult.value.sync || { elapsedMs: 0 }), ok: false, message: String(e) }
+    message.error(String(e))
+  } finally {
+    retryingApplySync.value = false
+  }
+}
+
+async function retryTplSync() {
+  if (!tpl.value.result || retryingTplSync.value) return
+  retryingTplSync.value = true
+  try {
+    const r = await invoke('anki_sync_now')
+    tpl.value.result.sync = { ok: true, message: r?.message || 'Anki 同步完成' }
+    message.success('Anki 同步完成')
+  } catch (e) {
+    tpl.value.result.sync = { ...(tpl.value.result.sync || {}), ok: false, message: String(e) }
+    message.error(String(e))
+  } finally {
+    retryingTplSync.value = false
+  }
+}
+
 // 确认弹窗里是否开启了“模板风险放行”（与 canApply 同源，按当前确认上下文判断）
 const risky = computed(() => (confirmSim.value?.templateRisk?.typeCount || 0) > 0)
 
@@ -741,6 +774,9 @@ onUnmounted(() => {
             {{ applyResult.sync.ok ? `已同步 · ${applyResult.sync.message}` : `同步失败（不回滚）· ${applyResult.sync.message}` }}
           </b>
           <b v-else class="muted">{{ applyResult.syncSkippedReason || '未触发同步' }}</b>
+          <button v-if="applyResult.sync && !applyResult.sync.ok" class="btn small" style="align-self:flex-start;margin-top:4px" :disabled="retryingApplySync" @click="retryApplySync">
+            {{ retryingApplySync ? '正在同步…' : '关闭 Anki 浏览/编辑窗口后重试同步' }}
+          </button>
         </div>
         <div v-if="applyResult.ankiBackupError" class="span-all"><span class="k">Anki 备份说明</span><b class="bad-txt">{{ applyResult.ankiBackupError }}</b></div>
       </div>
@@ -1293,6 +1329,9 @@ onUnmounted(() => {
               <div class="span-all"><span class="k">自动同步</span>
                 <b v-if="tpl.result.sync" :class="tpl.result.sync.ok ? 'ok-txt' : 'bad-txt'">{{ tpl.result.sync.ok ? `已同步 · ${tpl.result.sync.message}` : `同步失败（模板已写入）· ${tpl.result.sync.message}` }}</b>
                 <b v-else class="muted">{{ tpl.result.syncSkippedReason || '未触发同步' }}</b>
+                <button v-if="tpl.result.sync && !tpl.result.sync.ok" class="btn small" style="align-self:flex-start;margin-top:4px" :disabled="retryingTplSync" @click="retryTplSync">
+                  {{ retryingTplSync ? '正在同步…' : '关闭 Anki 浏览/编辑窗口后重试同步' }}
+                </button>
               </div>
               <div v-if="tpl.result.ankiBackupError" class="span-all"><span class="k">Anki 备份说明</span><b class="bad-txt">{{ tpl.result.ankiBackupError }}</b></div>
             </div>

@@ -474,17 +474,88 @@ pub(crate) async fn sync_via_ankiconnect() -> Result<Value, String> {
             tokio::time::sleep(Duration::from_secs(3)).await;
             continue;
         }
-        let hint = if err.to_lowercase().contains("full")
-            || err.contains("全量")
-            || err.contains("choose")
-            || err.contains("方向")
-        {
-            "（检测到可能需要全量同步或方向确认：请到 Anki 窗口选择「从服务器下载」或「上传本机」后再点同步，AnkiHub 不会自动覆盖任一端）"
-        } else {
-            ""
-        };
-        return Err(format!("同步未完成：{err}{hint}"));
+        return Err(sync_failure_message(&err));
     }
+}
+
+/// AnkiConnect 新版 `sync` 在 Anki 有打开的浏览/编辑窗口（卡片浏览器、添加卡片、编辑当前）时
+/// 会直接拒绝执行并返回 `Close editors before changing collection lifecycle.`；
+/// 这类错误需要把处理办法明确告诉用户，而不是把英文原文直接抛出去。
+fn is_editor_conflict_error(err: &str) -> bool {
+    let low = err.to_lowercase();
+    low.contains("close editors before changing collection lifecycle")
+        || low.contains("close the affected editor")
+        || low.contains("editorconflict")
+}
+
+fn sync_failure_message(err: &str) -> String {
+    if is_editor_conflict_error(err) {
+        return "同步未完成：Anki 当前有打开的浏览/编辑窗口（如卡片浏览器、添加卡片、编辑当前）。请先关闭这些 Anki 窗口，再点「重试同步」；已写入的样式不受影响，无需重做".to_string();
+    }
+    let hint = if err.to_lowercase().contains("full")
+        || err.contains("全量")
+        || err.contains("choose")
+        || err.contains("方向")
+    {
+        "（检测到可能需要全量同步或方向确认：请到 Anki 窗口选择「从服务器下载」或「上传本机」后再点同步，AnkiHub 不会自动覆盖任一端）"
+    } else {
+        ""
+    };
+    format!("同步未完成：{err}{hint}")
+}
+
+fn is_unsupported_action_error(err: &str) -> bool {
+    err.to_lowercase().contains("unsupported action")
+}
+
+/// 替换前整库备份：优先让 Anki 自己 `createBackup` 生成原生备份；
+/// 当前 AnkiConnect 版本没有该 action（返回 `unsupported action`）时，自动回退为
+/// 把 collection.anki2（含 WAL）复制到 `fallback_dir`，返回给前端展示的备份说明。
+pub(crate) async fn create_anki_backup(label: &str, fallback_dir: &Path) -> Result<String, String> {
+    match ac("createBackup", json!({ "backupName": label })).await {
+        Ok(v) => Ok(v
+            .as_str()
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| format!("{v}"))),
+        Err(e) if is_unsupported_action_error(&e) => {
+            let dir = fallback_dir.to_path_buf();
+            tauri::async_runtime::spawn_blocking(move || -> Result<String, String> {
+                let src = collection::collection_path()?;
+                fs::create_dir_all(&dir)
+                    .map_err(|e| format!("创建整库快照目录失败（{}）：{e}", dir.display()))?;
+                let mut last_err = String::new();
+                for attempt in 0..6 {
+                    if attempt > 0 {
+                        std::thread::sleep(Duration::from_millis(120 * attempt as u64));
+                    }
+                    match copy_collection_files(&src, &dir) {
+                        Ok(()) => {
+                            return Ok(format!(
+                                "整库快照 {}（当前 AnkiConnect 不支持 createBackup，已自动回退）",
+                                dir.display()
+                            ))
+                        }
+                        Err(err) => {
+                            last_err = err;
+                            for f in ["collection.anki2", "collection.anki2-wal", "collection.anki2-shm"] {
+                                let _ = fs::remove_file(dir.join(f));
+                            }
+                        }
+                    }
+                }
+                Err(format!("生成整库快照失败（已重试 6 次）：{last_err}"))
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// 手动/重试触发一次 Anki 同步（样式替换失败后可关闭 Anki 编辑窗口再点重试）。
+#[tauri::command]
+pub async fn anki_sync_now() -> Result<Value, String> {
+    sync_via_ankiconnect().await
 }
 
 fn parse_local_ts(text: &str, fmt: &str) -> Option<i64> {
@@ -2205,5 +2276,34 @@ mod ankiconnect_config_tests {
             Some(("127.0.0.1".to_string(), 8765))
         );
         assert_eq!(parse_ankiconnect_addr("not json"), None);
+    }
+}
+
+#[cfg(test)]
+mod sync_error_tests {
+    use super::{is_editor_conflict_error, is_unsupported_action_error, sync_failure_message};
+
+    #[test]
+    fn editor_conflict_becomes_actionable_chinese_hint() {
+        let raw = "Close editors before changing collection lifecycle.";
+        assert!(is_editor_conflict_error(raw));
+        let msg = sync_failure_message(raw);
+        assert!(msg.contains("浏览/编辑窗口"), "应说明冲突原因：{msg}");
+        assert!(msg.contains("重试同步"), "应给出重试入口：{msg}");
+        assert!(!msg.contains("lifecycle"), "不应直接暴露英文原文：{msg}");
+    }
+
+    #[test]
+    fn other_sync_errors_keep_original_detail() {
+        let msg = sync_failure_message("authentication required");
+        assert!(msg.starts_with("同步未完成：authentication required"));
+        assert!(!is_editor_conflict_error("authentication required"));
+    }
+
+    #[test]
+    fn detects_ankiconnect_unsupported_action() {
+        assert!(is_unsupported_action_error("unsupported action"));
+        assert!(is_unsupported_action_error("Unsupported Action"));
+        assert!(!is_unsupported_action_error("collection operation is active"));
     }
 }

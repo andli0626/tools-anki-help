@@ -378,15 +378,13 @@ pub async fn execute(app: Option<&AppHandle>, req: &ApplyReq) -> Result<ApplyRes
     let keep = settings.style_backup_keep_count.max(1) as usize;
     result.pruned = backup::prune_backups(keep);
 
-    // Anki 自带备份：失败不阻塞（样式备份已落盘），但把原因如实返回给前端
+    // Anki 自带备份：失败不阻塞（样式备份已落盘），但把原因如实返回给前端；
+    // 当前 AnkiConnect 不支持 createBackup 时回退为样式备份目录内的整库快照。
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
     let backup_name = format!("AnkiHub-样式替换前-{}-{}", asset.id, stamp);
-    match live_call("createBackup", serde_json::json!({ "backupName": backup_name })).await {
-        Ok(v) => {
-            let s = v
-                .as_str()
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| format!("{v}"));
+    let snapshot_dir = std::path::Path::new(&meta.dir).join("anki-collection");
+    match anki::create_anki_backup(&backup_name, &snapshot_dir).await {
+        Ok(s) => {
             result.anki_backup = Some(s);
         }
         Err(e) => {

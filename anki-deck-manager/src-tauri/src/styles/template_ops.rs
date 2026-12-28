@@ -324,8 +324,10 @@ pub async fn apply(req: &TemplateApplyReq) -> Result<TemplateApplyResult, String
     let mut anki_backup = None;
     let mut anki_backup_error = None;
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-    match anki::ac("createBackup", json!({ "backupName": format!("AnkiHub-模板统一前-{}-{}", asset_id, stamp) })).await {
-        Ok(v) => anki_backup = Some(v.as_str().map(|s| s.to_string()).unwrap_or_else(|| format!("{v}"))),
+    let backup_label = format!("AnkiHub-模板统一前-{}-{}", asset_id, stamp);
+    let snapshot_dir = std::path::Path::new(&meta.dir).join("anki-collection");
+    match anki::create_anki_backup(&backup_label, &snapshot_dir).await {
+        Ok(s) => anki_backup = Some(s),
         Err(e) => anki_backup_error = Some(format!("Anki 自带备份创建失败（不影响模板备份）：{e}")),
     }
     let keep = settings.style_backup_keep_count.max(1) as usize;
