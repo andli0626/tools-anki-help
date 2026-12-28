@@ -1138,10 +1138,10 @@ onUnmounted(() => {
         </div>
         <div class="result-grid" style="margin-top:10px">
           <div><span class="k">技能当前版本</span><b>v{{ skillPub.data.status?.skillVersion || '—' }}</b></div>
-          <div><span class="k">预计发布版本</span><b>{{ skillPub.data.inSync ? '无需发布' : `v${skillPub.data.status?.skillVersion} → v${skillPub.data.status?.nextVersion}` }}</b></div>
+          <div><span class="k">预计发布版本</span><b>{{ skillPub.data.inSync || !skillPub.data.status?.nextVersion ? '无需发布' : `v${skillPub.data.status?.skillVersion || '—'} → v${skillPub.data.status?.nextVersion}` }}</b></div>
           <div><span class="k">版本判定</span><b>{{ skillPub.data.inSync ? '—' : `${skillPub.data.status?.autoBump} · ${skillPub.data.status?.autoBumpReason || ''}` }}</b></div>
-          <div><span class="k">AnkiHub 默认资产</span><b>{{ skillPub.data.status?.assetId }} · v{{ skillPub.data.status?.assetVersion }}</b></div>
-          <div><span class="k">AnkiHub 有效样式</span><b class="mono">md5 {{ (skillPub.data.status?.targetMd5 || '').slice(0, 8) }}… · 微调 {{ skillPub.data.status?.tweakParamCount }} 项</b></div>
+          <div><span class="k">AnkiHub 默认资产</span><b>{{ skillPub.data.status?.assetId || '—' }} · v{{ skillPub.data.status?.assetVersion || '—' }}</b></div>
+          <div><span class="k">AnkiHub 有效样式</span><b class="mono">md5 {{ (skillPub.data.status?.targetMd5 || '').slice(0, 8) || '—' }}… · 微调 {{ skillPub.data.status?.tweakParamCount ?? '—' }} 项</b></div>
           <div><span class="k">上次同步</span><b>v{{ skillPub.data.status?.lastSynced?.skillVersion || '—' }} · {{ skillPub.data.status?.lastSynced?.syncedAt || '—' }}</b></div>
         </div>
         <template v-if="!skillPub.data.inSync">

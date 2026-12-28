@@ -10,6 +10,7 @@
 use crate::anki;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -63,13 +64,102 @@ fn publish_args(push: bool) -> Vec<&'static str> {
     a
 }
 
+/// GUI 启动的应用拿不到登录 shell 的 PATH（常见缺 ~/.cargo/bin、/opt/homebrew/bin），
+/// 这里补齐常用工具目录，保证脚本里的 cargo / git / gh 可被找到。
+fn augmented_path() -> Option<OsString> {
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    if let Some(h) = home {
+        dirs.push(PathBuf::from(h).join(".cargo").join("bin"));
+    }
+    for p in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"] {
+        dirs.push(PathBuf::from(p));
+    }
+    if let Some(cur) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&cur));
+    }
+    let mut seen = std::collections::HashSet::new();
+    let uniq: Vec<PathBuf> = dirs
+        .into_iter()
+        .filter(|p| !p.as_os_str().is_empty() && seen.insert(p.clone()))
+        .collect();
+    std::env::join_paths(uniq).ok()
+}
+
+/// 与主程序同目录的伴生导出器 `style_export`（Tauri 打包时附带），存在则优先使用，
+/// 免去在客户端机器上调用 cargo 编译/运行导出器。
+fn sidecar_exporter() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    for name in ["style_export", "style_export.exe"] {
+        let p = dir.join(name);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    None
+}
+
+struct TempFileGuard(Option<PathBuf>);
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if let Some(p) = self.0.take() {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// 用伴生 style_export 把「当前默认资产 + 已保存微调」导出为临时 bundle；
+/// 失败返回 None，由上层的 `sync_from_ankihub.py` 自行用 cargo 导出兜底。
+fn try_sidecar_bundle() -> TempFileGuard {
+    let Some(exporter) = sidecar_exporter() else {
+        return TempFileGuard(None);
+    };
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let out = std::env::temp_dir().join(format!("ankihub-style-bundle-{}-{}.json", std::process::id(), stamp));
+    let mut cmd = Command::new(&exporter);
+    cmd.arg("--out").arg(&out).stdin(Stdio::null());
+    if let Some(path) = augmented_path() {
+        cmd.env("PATH", path);
+    }
+    let ok = cmd
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if ok && out.is_file() {
+        TempFileGuard(Some(out))
+    } else {
+        let _ = std::fs::remove_file(&out);
+        TempFileGuard(None)
+    }
+}
+
+/// 构造执行技能脚本的命令：补齐 PATH，固定工作目录与 stdin。
+fn script_command(script: &Path, root: &Path) -> Command {
+    let mut cmd = Command::new(python_bin());
+    cmd.arg(script).current_dir(root).stdin(Stdio::null());
+    if let Some(path) = augmented_path() {
+        cmd.env("PATH", path);
+    }
+    cmd
+}
+
+fn with_bundle_flag(mut args: Vec<String>, bundle: Option<&Path>) -> Vec<String> {
+    if let Some(b) = bundle {
+        args.push("--bundle-file".to_string());
+        args.push(b.to_string_lossy().to_string());
+    }
+    args
+}
+
 /// 只读状态：调用 `--check --json`，不写任何文件。
-pub fn run_status(root: &Path) -> Result<Value, String> {
-    let out = Command::new(python_bin())
-        .arg(root.join(SCRIPT_REL))
-        .args(check_args())
-        .current_dir(root)
-        .stdin(Stdio::null())
+pub fn run_status(root: &Path, bundle_file: Option<&Path>) -> Result<Value, String> {
+    let args = with_bundle_flag(check_args().into_iter().map(String::from).collect(), bundle_file);
+    let out = script_command(&root.join(SCRIPT_REL), root)
+        .args(&args)
         .output()
         .map_err(|e| format!("无法执行技能脚本（{}）：{e}", python_bin()))?;
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -79,6 +169,14 @@ pub fn run_status(root: &Path) -> Result<Value, String> {
         let tail: String = err.trim().chars().rev().take(300).collect::<Vec<_>>().into_iter().rev().collect();
         format!("技能脚本未返回有效 JSON：{e}；{tail}")
     })?;
+    // 脚本报错时返回 {"ok": false, "error": "..."}，不能当作状态渲染（否则界面全是 undefined）
+    if status.get("ok") == Some(&Value::Bool(false)) {
+        let msg = status.get("error").and_then(Value::as_str).unwrap_or("未知错误");
+        return Err(format!("技能状态检查失败：{msg}"));
+    }
+    if status.get("skillVersion").is_none() {
+        return Err("技能脚本返回的状态缺少 skillVersion 字段，请检查脚本版本".to_string());
+    }
     let exit = out.status.code().unwrap_or(-1);
     let in_sync = status.get("inSync").and_then(Value::as_bool).unwrap_or(false);
     Ok(json!({
@@ -90,11 +188,12 @@ pub fn run_status(root: &Path) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub fn style_skill_status() -> Result<Value, String> {
+pub fn style_skill_status(_app: AppHandle) -> Result<Value, String> {
     let settings = anki::load_settings();
     let root = resolve_skill_dir(&settings)
         .ok_or_else(|| "未找到 anki-card-generator 技能目录（可在 settings.json 的 skill_dir 指定）".to_string())?;
-    run_status(&root)
+    let bundle = try_sidecar_bundle();
+    run_status(&root, bundle.0.as_deref())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -144,11 +243,13 @@ pub fn run_publish(app: &AppHandle, root: &Path, push: bool) -> Result<Value, St
 }
 
 fn execute_publish(app: &AppHandle, root: &Path, push: bool) -> Result<(bool, Value), String> {
-    let mut child = Command::new(python_bin())
-        .arg(root.join(SCRIPT_REL))
-        .args(publish_args(push))
-        .current_dir(root)
-        .stdin(Stdio::null())
+    let bundle = try_sidecar_bundle();
+    let args = with_bundle_flag(
+        publish_args(push).into_iter().map(String::from).collect(),
+        bundle.0.as_deref(),
+    );
+    let mut child = script_command(&root.join(SCRIPT_REL), root)
+        .args(&args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -222,6 +323,25 @@ mod tests {
         // 都没有 → None
         assert_eq!(resolve_skill_dir_from(Some(bad.to_string_lossy().as_ref()), &[bad.clone()]), None);
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn bundle_flag_is_appended_only_when_present() {
+        let base: Vec<String> = publish_args(false).into_iter().map(String::from).collect();
+        assert_eq!(with_bundle_flag(base.clone(), None), vec!["--release", "--yes", "--json"]);
+        let with = with_bundle_flag(base, Some(Path::new("/tmp/style-bundle.json")));
+        assert_eq!(
+            with,
+            vec!["--release", "--yes", "--json", "--bundle-file", "/tmp/style-bundle.json"]
+        );
+    }
+
+    #[test]
+    fn augmented_path_contains_cargo_bin() {
+        let p = augmented_path().expect("PATH 可拼接");
+        let joined = p.to_string_lossy();
+        assert!(joined.contains(".cargo"));
+        assert!(joined.contains("/usr/bin"));
     }
 
     #[test]
