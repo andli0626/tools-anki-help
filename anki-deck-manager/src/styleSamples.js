@@ -18,14 +18,14 @@ export const STYLE_SAMPLES = [
 A. 200 OK
 B. 301 Moved Permanently
 C. 404 Not Found
-D. 500 Internal Server Error</div></div><div class="sheet"><div class="a"><div class="verdict">答案：C</div><p>404 表示服务器找不到请求的资源；200 成功、301 永久重定向、500 服务器内部错误。</p></div><div class="meta">分类：HTTP 基础　生成：2026-12-26 10:02<br>来源：notes/http.md §状态码</div></div>`,
+D. 500 Internal Server Error</div></div><div class="sheet"><div class="a"><ul><li><b><strong class="verdict">答案：C</strong></b></li><li>404 表示服务器找不到请求的资源；200 成功、301 永久重定向、500 服务器内部错误。</li></ul></div><div class="meta">分类：HTTP 基础　生成：2026-12-26 10:02<br>来源：notes/http.md §状态码</div></div>`,
   },
   {
     id: 'judge',
     label: '判断题',
     typetag: '判断题',
     highlights: ['题干 / 答案字号', '段落间距', '题卡 ↔ 答卡间距', '强调色'],
-    body: `<div class="sheet"><div class="typetag type-judge">判断题</div><div class="q">SD-JWT VC 中，持有者绑定可以通过 cnf 声明实现。</div></div><div class="sheet"><div class="a"><div class="verdict">答案：正确</div><p>SD-JWT VC 使用 cnf（confirmation）声明携带持有者公钥，实现密钥绑定。</p></div><div class="meta">分类：凭证技术　生成：2026-12-26 11:20</div></div>`,
+    body: `<div class="sheet"><div class="typetag type-judge">判断题</div><div class="q">SD-JWT VC 中，持有者绑定可以通过 cnf 声明实现。</div></div><div class="sheet"><div class="a"><ul><li><b><strong class="verdict">答案：正确</strong></b></li><li>SD-JWT VC 使用 cnf（confirmation）声明携带持有者公钥，实现密钥绑定。</li></ul></div><div class="meta">分类：凭证技术　生成：2026-12-26 11:20 <span class="layer">转述</span></div></div>`,
   },
   {
     id: 'cloze',

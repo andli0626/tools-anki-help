@@ -540,3 +540,57 @@ pre.code { font-size: 13px; line-height: 1.58; padding: 9px 10px; border-radius:
   line-height: 1.62;
 }
 }
+
+/* E. 胶囊 / 徽标统一居中（v2.2）：判定胶囊、题型徽标、答案子标题、转述标签
+   手机端（AnkiDroid WebView）与桌面字体度量不同，且字体放大会放大固定 px 内边距的偏差；
+   统一改为 inline-flex 居中 + line-height:1 + em 制内边距，并对 letter-spacing 末字右侧空白做补偿。
+   加 .card 前缀以压过运行时追加的微调层（.tags/.typetag{line-height:1.45} 等）。 */
+.card .verdict,
+.card .typetag, .card .t, .card .tag,
+.sheet ~ .sheet::before,
+.card .meta .layer {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  text-align: center;
+  font-style: normal;
+  white-space: nowrap;
+  box-sizing: border-box;
+}
+/* 1) 答案判定胶囊（“答案：正确/错误”） */
+.card .verdict {
+  vertical-align: middle;
+  padding: 0 .55em;
+  min-height: 1.58em;
+  border-radius: .38em;
+  font-weight: 700;
+}
+/* 2) 题型徽标（“判断题”）：左 padding 补上末字右侧多出的 letter-spacing(.04em) */
+.card .typetag, .card .t, .card .tag {
+  vertical-align: middle;
+  padding: .3em .72em .3em calc(.72em + .04em);
+  min-height: 1.6em;
+  border-radius: 999px;
+}
+/* 3) 答案子标题胶囊（::before “答案”）：块级 flex 独占一行，不落入正文行框；
+   letter-spacing .08em 在末字右侧的空白由左 padding 等量补偿 */
+.sheet ~ .sheet::before {
+  display: flex;
+  width: fit-content;
+  margin: 0 0 .72em;
+  padding: .32em 1.05em .32em calc(1.05em + .08em);
+  letter-spacing: .08em;
+  min-height: 1.64em;
+  border-radius: 999px;
+}
+/* 4) 转述等分层标签（.meta .layer）：em 上下留白，不再靠 line-height 撑高 */
+.card .meta .layer {
+  vertical-align: middle;
+  padding: .22em .62em;
+  min-height: 1.6em;
+  border-radius: 999px;
+}
+/* 判定胶囊单独占一条列表项时去掉左侧项目符号（不支持 :has 的旧 WebView 仅保留现状） */
+li:has(> b > .verdict:only-child),
+li:has(> strong.verdict:only-child) { list-style: none; }
