@@ -71,7 +71,8 @@ body{
 .page-hd{display:flex;align-items:flex-start;gap:14px;margin:2px 0 14px}
 .page-hd h1{font-size:calc(22px * var(--fs-scale, 1));font-weight:650;letter-spacing:-.4px}
 .page-hd .desc{margin-top:4px;font-size:calc(11.5px * var(--fs-scale, 1));color:var(--text-3)}
-.page-hd .right{margin-left:auto;display:flex;gap:8px}
+.page-hd .right{margin-left:auto;display:flex;gap:8px;flex:none}
+.page-hd .right .btn{white-space:nowrap}
 .card{padding:14px 16px}
 .card-head{display:flex;align-items:center;gap:10px;margin-bottom:10px}
 .card-head h3{font-size:calc(13px * var(--fs-scale, 1));font-weight:650}
@@ -293,6 +294,42 @@ body{
 .status-side .ops{grid-template-columns:repeat(2,1fr)}
 .status-side .op{padding:11px}
 .status-side .kv-row{padding:6px 0}
+
+/* 状态设置 · 随机排期（随机学习周期） */
+.kindbar{flex-wrap:wrap;row-gap:4px}
+.kindbar .hint{white-space:normal;text-align:right;line-height:1.45}
+.spreadbar{display:flex;align-items:center;flex-wrap:wrap;gap:8px 12px;padding:9px 12px;margin-bottom:10px;border-radius:12px;font-size:calc(12px * var(--fs-scale, 1))}
+.spreadbar .pl{font-size:calc(10px * var(--fs-scale, 1));letter-spacing:.08em;color:var(--text-3);flex:none}
+.sb-item{display:flex;align-items:center;gap:6px;color:var(--text-2);white-space:nowrap}
+.sb-item .lb{font-size:calc(11px * var(--fs-scale, 1));color:var(--text-3)}
+.sb-item .u{font-size:calc(10.5px * var(--fs-scale, 1));color:var(--text-3)}
+.sp-in{width:46px;height:26px;padding:0 4px;text-align:center;font-size:calc(12px * var(--fs-scale, 1));border-radius:7px;font-variant-numeric:tabular-nums;flex:none}
+.sp-in.err{border-color:rgba(255,69,58,.6);color:#c0271e}
+.sp-dash{color:var(--text-3);padding:0 1px}
+.sb-presets{display:flex;align-items:center;gap:5px}
+.sb-presets .lb{font-size:calc(11px * var(--fs-scale, 1));color:var(--text-3);margin-right:1px}
+.spreadbar .btn.chip{height:24px;padding:0 8px;font-size:calc(10.5px * var(--fs-scale, 1));border-radius:99px;background:rgba(255,255,255,.6)}
+.spreadbar .btn.chip.on{background:rgba(10,132,255,.12);border-color:rgba(10,132,255,.4);color:#0057c2;font-weight:600}
+.spreadbar .seg button{padding:3px 9px;font-size:calc(11px * var(--fs-scale, 1));border-radius:6px}
+.sb-check{display:inline-flex;align-items:center;gap:6px;font-size:calc(11px * var(--fs-scale, 1));color:var(--text-2);cursor:pointer;user-select:none;white-space:nowrap}
+.sb-check input{accent-color:#0a84ff;width:13px;height:13px;margin:0}
+.sb-est{margin-left:auto;font-size:calc(11px * var(--fs-scale, 1));color:#0b4f9e;background:rgba(10,132,255,.08);border-radius:8px;padding:4px 9px;white-space:nowrap}
+.sb-est b{font-weight:650;font-variant-numeric:tabular-nums}
+.sb-err{margin-left:auto;font-size:calc(11px * var(--fs-scale, 1));color:#c0271e;background:rgba(255,69,58,.08);border-radius:8px;padding:4px 9px;white-space:nowrap}
+.ops.single{grid-template-columns:1fr}
+.status-side .op .s{line-height:1.45}
+/* 状态设置信息密度收紧（随机排期展开后同样生效），保证 1280×860 一屏不滚动 */
+.status-page .page-hd{margin-bottom:10px}
+.status-page .kindbar{margin-bottom:8px}
+.status-page .preset{margin-bottom:10px}
+.status-page .status-side{gap:10px}
+.status-page .status-side .kv{gap:0}
+.status-page .status-side .kv-row{padding:4px 0}
+.status-page .status-side .card-head{margin-bottom:6px}
+.status-page .status-side .ops{gap:8px}
+.status-page .status-side .op{padding:9px 10px}
+.status-page .status-side .note{margin-top:8px !important;padding:8px 10px}
+.status-page .status-side .card{padding:10px 14px}
 
 /* 底部常驻执行坞（状态设置 / 分组管理 / 牌组删除共用）：主按钮始终在视口内，不用滚到页面底部 */
 .exec-dock{position:sticky;bottom:6px;z-index:8;flex:none;display:flex;align-items:center;gap:14px;flex-wrap:wrap;

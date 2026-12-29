@@ -1039,21 +1039,49 @@ pub async fn run_easy(
     batch: Option<usize>,
     card_type: Option<String>,
     op: Option<String>,
+    min_days: Option<u32>,
+    max_days: Option<u32>,
+    reset_interval: Option<bool>,
+    spread_mode: Option<String>,
 ) -> Result<RunResult, String> {
     if decks.is_empty() {
         return Err("请先选择牌组".into());
     }
     let deck_total = decks.len();
     let card_type = card_type.as_deref().unwrap_or("new");
-    let review = card_type == "review";
+    if !matches!(card_type, "new" | "review" | "review_all" | "mixed") {
+        return Err(format!("未知的处理对象：{card_type}"));
+    }
+    let review_all = card_type == "review_all";
     let mixed = card_type == "mixed";
+    let review = card_type == "review";
+    // 随机排期：走 Anki 原生 setDueDate（与「更改到期日」同一语义），写新卡/复习卡的不同周期。
+    let spread = !mixed && op.as_deref() == Some("spread");
+    if review_all && !spread {
+        return Err(
+            "「全部复习卡」仅支持随机排期，避免误改未来复习计划；评分 / 重置请选择「今日到期复习卡」"
+                .into(),
+        );
+    }
+    // 参数校验放在备份与任何写操作之前：非法输入不备份、不动卡。
+    let spread_cfg = if spread {
+        let min = min_days.unwrap_or(1);
+        let max = max_days.unwrap_or(30);
+        validate_spread_range(min, max)?;
+        let mode = parse_spread_mode(spread_mode.as_deref())?;
+        Some((min, max, reset_interval.unwrap_or(false), mode))
+    } else {
+        None
+    };
     // Easy 适合「这批卡确实太简单」，清到期积压应该用「重置为新卡」：
     // 前者把间隔乘 4 倍、并把 ease=4 写进 revlog；后者只把卡回到未学习队列，不污染评分与记忆曲线。
     // 复习卡默认随机评分：困难 / 良好 / 简单，避免整批都用同一个评分拉偏间隔。
-    let random = !mixed && op.as_deref() == Some("random");
-    let forget = !mixed && !random && op.as_deref() == Some("forget");
+    let random = !mixed && !spread && op.as_deref() == Some("random");
+    let forget = !mixed && !spread && !random && op.as_deref() == Some("forget");
     let filter = if mixed {
         Filter::NewAndDueToday
+    } else if review_all {
+        Filter::ReviewAll
     } else if review {
         Filter::DueToday
     } else {
@@ -1061,6 +1089,8 @@ pub async fn run_easy(
     };
     let scope = if mixed {
         "新卡 + 今日到期复习卡"
+    } else if review_all {
+        "全部复习卡"
     } else if review {
         "今日到期复习卡"
     } else {
@@ -1068,6 +1098,8 @@ pub async fn run_easy(
     };
     let action = if mixed {
         "混合处理（新卡 Easy + 复习卡随机）"
+    } else if spread {
+        "随机排期（随机学习周期）"
     } else if random {
         "批量随机评分（困难/良好/简单）"
     } else if forget {
@@ -1079,7 +1111,11 @@ pub async fn run_easy(
     let mut progress = |done: usize, total: usize, failed: usize| {
         emit_progress(&app, done, total, failed);
     };
-    let result = run_action_core(decks, batch, filter, forget, mixed, random, &mut progress).await?;
+    let result = if let Some((min, max, reset, mode)) = spread_cfg {
+        run_spread_core(decks, batch, filter, min, max, reset, mode, &mut progress).await?
+    } else {
+        run_action_core(decks, batch, filter, forget, mixed, random, &mut progress).await?
+    };
     let _ = app.emit("deck-refresh", json!({}));
     let mut detail = format!("成功 {} / 失败 {}", result.done, result.failed);
     if let Some(e) = &result.error {
@@ -1089,12 +1125,22 @@ pub async fn run_easy(
     if result.matched > 0 {
         detail.push_str(&format!(" · 备份 {}", backup));
     }
-    write_log(
-        action,
-        &format!("{} 个牌组 · {}", deck_total, scope),
-        result.done as i64,
-        &detail,
-    );
+    let mut log_scope = format!("{} 个牌组 · {}", deck_total, scope);
+    if let Some((min, max, reset, mode)) = spread_cfg {
+        log_scope.push_str(&format!(
+            " · {}–{} 天 · {}",
+            min,
+            max,
+            match mode {
+                SpreadMode::Random => "均匀随机",
+                SpreadMode::Balanced => "均衡铺开",
+            }
+        ));
+        if reset && filter != Filter::New {
+            log_scope.push_str(" · 重置间隔");
+        }
+    }
+    write_log(action, &log_scope, result.done as i64, &detail);
     Ok(result)
 }
 
@@ -1115,6 +1161,7 @@ fn filter_query(decks: &[String], filter: Filter) -> String {
         }
         Filter::Learn => format!("{base} is:learn"),
         Filter::Due => format!("{base} is:due"),
+        Filter::ReviewAll => format!("{base} is:review -is:learn"),
         Filter::All => base,
     }
 }
@@ -1144,6 +1191,192 @@ fn random_ease(seed: &mut u64) -> u8 {
         .wrapping_mul(6364136223846793005)
         .wrapping_add(1442695040888963407);
     2 + ((*seed >> 33) % 3) as u8
+}
+
+// ===== 随机排期（随机学习周期）=====
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SpreadMode {
+    /// Anki 原生区间随机：`setDueDate(days = "min-max")`，每张卡在区间内独立随机落点。
+    Random,
+    /// 均衡铺开：后端洗牌后把卡均分到区间每一天（每天张数最多差 1），按天分组调用 setDueDate。
+    Balanced,
+}
+
+fn parse_spread_mode(s: Option<&str>) -> Result<SpreadMode, String> {
+    match s.unwrap_or("random") {
+        "" | "random" => Ok(SpreadMode::Random),
+        "balanced" => Ok(SpreadMode::Balanced),
+        other => Err(format!(
+            "未知的分布方式：{other}（可选 random / balanced）"
+        )),
+    }
+}
+
+fn validate_spread_range(min: u32, max: u32) -> Result<(), String> {
+    if max > 3650 {
+        return Err("最晚天数不能超过 3650 天".into());
+    }
+    if min > max {
+        return Err("最早天数不能大于最晚天数".into());
+    }
+    Ok(())
+}
+
+/// 组装 Anki「更改到期日」的 days 参数：单值 `7`、区间 `1-30`、带 `!` 连间隔一起重置（`1-30!`）。
+/// 新卡不需要 `!`：Anki 会把新卡转为复习卡并把初始间隔设为随机到的天数。
+fn spread_days_arg(min: u32, max: u32, force_reset: bool) -> String {
+    let mut s = if min == max {
+        min.to_string()
+    } else {
+        format!("{min}-{max}")
+    };
+    if force_reset {
+        s.push('!');
+    }
+    s
+}
+
+fn next_rand(seed: &mut u64) -> u64 {
+    *seed = seed
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
+    *seed >> 33
+}
+
+/// 均衡铺开：把 n 张卡均分到 [min, max] 的每一天（每天张数最多差 1），再按 seed 洗牌打散，
+/// 避免「靠前的卡永远落在前几天」。同 seed 结果可复现，便于单测。
+fn balanced_day_assignments(n: usize, min: u32, max: u32, seed: u64) -> Vec<u32> {
+    if n == 0 || min > max {
+        return Vec::new();
+    }
+    let span = (max - min + 1) as usize;
+    let mut days: Vec<u32> = (0..n).map(|i| min + (i % span) as u32).collect();
+    let mut s = seed | 1;
+    for i in (1..n).rev() {
+        let j = (next_rand(&mut s) as usize) % (i + 1);
+        days.swap(i, j);
+    }
+    days
+}
+
+/// 随机排期核心：走 Anki 原生 `setDueDate`（与客户端「更改到期日」同一语义）。
+/// - 新卡（Filter::New）：转为复习卡，初始间隔 = 随机到的天数；不写 revlog。
+/// - 复习卡：默认只改到期日、保留原间隔；reset_interval=true 时末尾追加 `!`，连间隔一起重置为随机天数。
+async fn run_spread_core<F>(
+    decks: Vec<String>,
+    batch: Option<usize>,
+    filter: Filter,
+    min_days: u32,
+    max_days: u32,
+    reset_interval: bool,
+    mode: SpreadMode,
+    progress: &mut F,
+) -> Result<RunResult, String>
+where
+    F: FnMut(usize, usize, usize) + Send,
+{
+    let batch = batch.unwrap_or(60).clamp(1, 500);
+    let query = filter_query(&decks, filter);
+    let ids = find_ids(&query).await?;
+    let total = ids.len();
+    if total == 0 {
+        return Ok(RunResult { matched: 0, done: 0, failed: 0, error: None });
+    }
+    // 新卡永远不带 `!`：Anki 对「新卡设到期日」本身就会按 delay 设置初始间隔。
+    let force_reset = filter != Filter::New && reset_interval;
+    let mut done = 0usize;
+    let mut failed = 0usize;
+    let mut first_err: Option<String> = None;
+    // 均衡铺开：按整批卡预先分好各自的日期（洗牌后均分到每一天）。
+    let day_of: Vec<u32> = if mode == SpreadMode::Balanced {
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x9E37_79B9_7F4A_7C15);
+        balanced_day_assignments(total, min_days, max_days, seed)
+    } else {
+        Vec::new()
+    };
+    let mut days_arg_cache: Option<String> = None;
+    progress(0, total, 0);
+    for (chunk_idx, chunk) in ids.chunks(batch).enumerate() {
+        let live = match still_matching(&query, chunk).await {
+            Ok(v) => v,
+            // 校验调用本身失败时不阻塞主流程，仍按计划处理，失败会体现在返回值里。
+            Err(_) => chunk.to_vec(),
+        };
+        if live.is_empty() {
+            failed += chunk.len();
+            if first_err.is_none() {
+                first_err = Some("部分卡片已不在目标队列（可能已被手动处理）".to_string());
+            }
+            progress(done, total, failed);
+            continue;
+        }
+        let ok = match mode {
+            SpreadMode::Random => {
+                let days_arg = days_arg_cache
+                    .get_or_insert_with(|| spread_days_arg(min_days, max_days, force_reset))
+                    .clone();
+                match ac("setDueDate", json!({ "cards": live, "days": days_arg })).await {
+                    Ok(v) if v.as_bool() == Some(true) => live.len(),
+                    Ok(_) => {
+                        if first_err.is_none() {
+                            first_err =
+                                Some("Anki 未接受随机排期（setDueDate 返回 false）".to_string());
+                        }
+                        0
+                    }
+                    Err(e) => {
+                        if first_err.is_none() {
+                            first_err = Some(e);
+                        }
+                        0
+                    }
+                }
+            }
+            SpreadMode::Balanced => {
+                // 按预分配日期分组：同一批里同一天的卡合并成一次 setDueDate，减少调用次数。
+                let base = chunk_idx * batch;
+                let mut groups: std::collections::BTreeMap<u32, Vec<i64>> =
+                    std::collections::BTreeMap::new();
+                for cid in &live {
+                    let day = chunk
+                        .iter()
+                        .position(|x| x == cid)
+                        .and_then(|p| day_of.get(base + p).copied())
+                        .unwrap_or(min_days);
+                    groups.entry(day).or_default().push(*cid);
+                }
+                let mut ok = 0usize;
+                for (day, group) in groups {
+                    let days_arg = format!("{day}{}", if force_reset { "!" } else { "" });
+                    match ac("setDueDate", json!({ "cards": group, "days": days_arg })).await {
+                        Ok(v) if v.as_bool() == Some(true) => ok += group.len(),
+                        Ok(_) => {
+                            if first_err.is_none() {
+                                first_err = Some(format!(
+                                    "按第 {day} 天分组时 Anki 未接受（setDueDate 返回 false）"
+                                ));
+                            }
+                        }
+                        Err(e) => {
+                            if first_err.is_none() {
+                                first_err = Some(e);
+                            }
+                        }
+                    }
+                }
+                ok
+            }
+        };
+        done += ok;
+        failed += chunk.len() - ok;
+        progress(done, total, failed);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    Ok(RunResult { matched: total, done, failed, error: first_err })
 }
 
 /// 取卡改由 Anki 搜索完成（本地快照仍用于牌组树统计与分组移动等离线操作）。
@@ -1963,6 +2196,320 @@ pub async fn logs(limit: Option<usize>) -> Result<Vec<LogEntry>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 真机端到端（需本机 Anki + AnkiConnect 8765，手动触发）：
+    /// `cargo test e2e_spread_live_ankiconnect -- --ignored --nocapture`
+    /// 只在 `_AI测试::随机排期E2E-*` 临时子牌组内建卡，结束后删除，不触碰正式牌组。
+    #[test]
+    #[ignore = "需要本机 Anki + AnkiConnect；使用临时牌组"]
+    fn e2e_spread_live_ankiconnect() {
+        tauri::async_runtime::block_on(async {
+            let base = "_AI测试::随机排期E2E";
+            let _ = ac("createDeck", json!({"deck": base})).await;
+            let decks = ["s1", "s2", "s3", "s5", "s6"].map(|s| format!("{base}-{s}"));
+
+            async fn add_new(deck: &str, prefix: &str, n: usize) -> Vec<i64> {
+                let notes: Vec<Value> = (0..n)
+                    .map(|i| {
+                        json!({
+                            "deckName": deck, "modelName": "Basic",
+                            "fields": {"Front": format!("{prefix}-{i}"), "Back": "e2e"},
+                            "tags": ["e2e_spread"]
+                        })
+                    })
+                    .collect();
+                let r = ac("addNotes", json!({"notes": notes})).await.unwrap();
+                assert_eq!(
+                    r.as_array().map(|a| a.iter().filter(|x| x.is_i64()).count()).unwrap_or(0),
+                    n,
+                    "addNotes 返回异常: {r}"
+                );
+                find_ids(&format!("deck:\"{deck}\" tag:e2e_spread")).await.unwrap()
+            }
+            async fn set_due(cards: &[i64], days: &str) {
+                let ok = ac("setDueDate", json!({"cards": cards, "days": days}))
+                    .await
+                    .unwrap();
+                assert_eq!(ok.as_bool(), Some(true), "setDueDate({days}) 失败");
+            }
+            async fn infos(cids: &[i64]) -> std::collections::BTreeMap<i64, Value> {
+                let v = ac("cardsInfo", json!({"cards": cids})).await.unwrap();
+                v.as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|c| (c["cardId"].as_i64().unwrap(), c.clone()))
+                    .collect()
+            }
+            async fn reviewed_today() -> Option<i64> {
+                ac("getNumCardsReviewedToday", json!({})).await.ok()?.as_i64()
+            }
+            // 复习卡 due 是「距今天的相对天数 + 今日序号」，用 due - interval 反推今日（随机天数=interval 时）
+            async fn today_index(probe: &str) -> i64 {
+                ac("createDeck", json!({"deck": probe})).await.unwrap();
+                let ids = add_new(probe, "today", 1).await;
+                set_due(&ids, "0").await;
+                let info = infos(&ids).await;
+                let today = info.values().next().unwrap()["due"].as_i64().unwrap();
+                ac("deleteDecks", json!({"decks": [probe], "cardsToo": true}))
+                    .await
+                    .unwrap();
+                today
+            }
+
+            for d in &decks {
+                ac("createDeck", json!({"deck": d})).await.unwrap();
+            }
+            let today = today_index(&format!("{base}-probe")).await;
+            let mut errs: Vec<String> = Vec::new();
+            let mut p = |_: usize, _: usize, _: usize| {};
+            let fmt_r = |r: &RunResult| {
+                format!("matched={} done={} failed={} err={:?}", r.matched, r.done, r.failed, r.error)
+            };
+
+            // —— 1. 新卡 + 均匀随机 1–10：转复习卡、due-today∈[1,10]、interval=随机天数、reps=0、revlog 无新增 ——
+            let rev0 = reviewed_today().await;
+            let c1 = add_new(&decks[0], "n1", 20).await;
+            let r1 = run_spread_core(
+                vec![decks[0].clone()], Some(7), Filter::New, 1, 10, false, SpreadMode::Random,
+                &mut p,
+            )
+            .await
+            .unwrap();
+            if !(r1.matched == 20 && r1.done == 20 && r1.failed == 0) {
+                errs.push(format!("新卡随机：返回异常 {}", fmt_r(&r1)));
+            }
+            let i1 = infos(&c1).await;
+            let mut s1_days = std::collections::BTreeMap::<i64, usize>::new();
+            for (cid, c) in &i1 {
+                let type_ = c["type"].as_i64().unwrap_or(-1);
+                let queue = c["queue"].as_i64().unwrap_or(-1);
+                let rel = c["due"].as_i64().unwrap() - today;
+                let ivl = c["interval"].as_i64().unwrap();
+                let reps = c["reps"].as_i64().unwrap();
+                if type_ != 2 || queue != 2 || reps != 0 || !(1..=10).contains(&rel) || ivl != rel {
+                    errs.push(format!("新卡随机卡 {cid}: type={type_} queue={queue} reps={reps} rel={rel} ivl={ivl}"));
+                }
+                *s1_days.entry(rel).or_default() += 1;
+            }
+            if s1_days.len() < 2 {
+                errs.push(format!("新卡均匀随机：20 张只落在 {} 个日期 {s1_days:?}", s1_days.len()));
+            }
+            if reviewed_today().await != rev0 {
+                errs.push("新卡随机后 getNumCardsReviewedToday 变化（不应写 revlog）".into());
+            }
+            println!("场景1 新卡·均匀随机 1–10 分布: {s1_days:?}");
+
+            // —— 2. 新卡 + 均衡铺开 1–10：20 张每天恰好 2 张 ——
+            let c2 = add_new(&decks[1], "n2", 20).await;
+            let r2 = run_spread_core(
+                vec![decks[1].clone()], Some(9), Filter::New, 1, 10, false, SpreadMode::Balanced,
+                &mut p,
+            )
+            .await
+            .unwrap();
+            if !(r2.matched == 20 && r2.done == 20 && r2.failed == 0) {
+                errs.push(format!("新卡均衡：返回异常 {}", fmt_r(&r2)));
+            }
+            let i2 = infos(&c2).await;
+            let mut s2_days = std::collections::BTreeMap::<i64, usize>::new();
+            for (cid, c) in &i2 {
+                let rel = c["due"].as_i64().unwrap() - today;
+                let ivl = c["interval"].as_i64().unwrap();
+                if c["type"].as_i64() != Some(2) || c["queue"].as_i64() != Some(2) || ivl != rel {
+                    errs.push(format!("新卡均衡卡 {cid}: rel={rel} ivl={ivl} info={c}"));
+                }
+                *s2_days.entry(rel).or_default() += 1;
+            }
+            if s2_days.len() != 10 || s2_days.values().any(|&n| n != 2) {
+                errs.push(format!("新卡均衡：每天应恰好 2 张，实际 {s2_days:?}"));
+            }
+            println!("场景2 新卡·均衡铺开 1–10 分布: {s2_days:?}");
+
+            // —— 3. 全部复习卡 + 均匀随机 1–10（不重置）：due 落区间、interval 不变 ——
+            let c3 = add_new(&decks[2], "r3", 10).await;
+            let old_days = [3i64, 5, 7, 10, 12, 15, 20, 25, 30, 40];
+            for (cid, d) in c3.iter().zip(old_days.iter()) {
+                set_due(&[*cid], &format!("{d}!")).await;
+            }
+            let before3 = infos(&c3).await;
+            let rev3 = reviewed_today().await;
+            let r3 = run_spread_core(
+                vec![decks[2].clone()], Some(4), Filter::ReviewAll, 1, 10, false, SpreadMode::Random,
+                &mut p,
+            )
+            .await
+            .unwrap();
+            if !(r3.matched == 10 && r3.done == 10 && r3.failed == 0) {
+                errs.push(format!("全部复习卡随机：返回异常 {}", fmt_r(&r3)));
+            }
+            let after3 = infos(&c3).await;
+            for cid in &c3 {
+                let b = &before3[cid];
+                let a = &after3[cid];
+                let rel = a["due"].as_i64().unwrap() - today;
+                if !(1..=10).contains(&rel) {
+                    errs.push(format!("全部复习卡随机卡 {cid}: 相对到期 {rel} 不在 1–10"));
+                }
+                if a["interval"] != b["interval"] {
+                    errs.push(format!(
+                        "全部复习卡随机(不重置) 卡 {cid}: interval 被改动 {} → {}",
+                        b["interval"], a["interval"]
+                    ));
+                }
+                if a["reps"] != b["reps"] {
+                    errs.push(format!("全部复习卡随机卡 {cid}: reps 被改动"));
+                }
+            }
+            if reviewed_today().await != rev3 {
+                errs.push("全部复习卡随机后 getNumCardsReviewedToday 变化（不应写 revlog）".into());
+            }
+
+            // —— 4. 全部复习卡 + 均衡铺开 + 重置间隔（!）：interval 也变成 1–10 且等于相对到期 ——
+            let r4 = run_spread_core(
+                vec![decks[2].clone()], Some(4), Filter::ReviewAll, 1, 10, true, SpreadMode::Balanced,
+                &mut p,
+            )
+            .await
+            .unwrap();
+            if !(r4.matched == 10 && r4.done == 10 && r4.failed == 0) {
+                errs.push(format!("全部复习卡均衡+重置：返回异常 {}", fmt_r(&r4)));
+            }
+            let after4 = infos(&c3).await;
+            let mut s4_days = std::collections::BTreeMap::<i64, usize>::new();
+            for cid in &c3 {
+                let a = &after4[cid];
+                let rel = a["due"].as_i64().unwrap() - today;
+                let ivl = a["interval"].as_i64().unwrap();
+                if !(1..=10).contains(&rel) || ivl != rel {
+                    errs.push(format!("全部复习卡均衡+重置卡 {cid}: rel={rel} ivl={ivl}"));
+                }
+                *s4_days.entry(rel).or_default() += 1;
+            }
+            println!("场景3/4 全部复习卡 均衡+重置 1–10 分布: {s4_days:?}（应每天恰好 1 张）");
+            if s4_days.values().any(|&n| n != 1) {
+                errs.push(format!("全部复习卡均衡：10 张应每天 1 张，实际 {s4_days:?}"));
+            }
+
+            // —— 5. 今日到期复习卡 + 随机排期：只影响今日到期卡，未来到期卡不动 ——
+            let c5 = add_new(&decks[3], "d5", 6).await;
+            set_due(&c5[0..3], "0").await;
+            set_due(&c5[3..6], "15!").await;
+            let before5 = infos(&c5).await;
+            let r5 = run_spread_core(
+                vec![decks[3].clone()], None, Filter::DueToday, 1, 10, false, SpreadMode::Random,
+                &mut p,
+            )
+            .await
+            .unwrap();
+            if !(r5.matched == 3 && r5.done == 3 && r5.failed == 0) {
+                errs.push(format!("今日到期随机：返回异常 {}", fmt_r(&r5)));
+            }
+            let after5 = infos(&c5).await;
+            for cid in &c5[0..3] {
+                let a = &after5[cid];
+                let rel = a["due"].as_i64().unwrap() - today;
+                if !(1..=10).contains(&rel) {
+                    errs.push(format!("今日到期卡 {cid}: 相对到期 {rel} 不在 1–10"));
+                }
+                if a["interval"] != before5[cid]["interval"] {
+                    errs.push(format!("今日到期卡 {cid}: 不重置时 interval 不应变化"));
+                }
+            }
+            for cid in &c5[3..6] {
+                if after5[cid]["due"] != before5[cid]["due"] || after5[cid]["interval"] != before5[cid]["interval"] {
+                    errs.push(format!("未来到期卡 {cid} 被误改"));
+                }
+            }
+
+            // —— 6. 回归：今日到期复习卡 + 随机评分（run_action_core）仍正常写 revlog ——
+            let c6 = add_new(&decks[4], "g6", 4).await;
+            set_due(&c6, "0").await;
+            let r6 = run_action_core(
+                vec![decks[4].clone()], Some(2), Filter::DueToday, false, false, true, &mut p,
+            )
+            .await
+            .unwrap();
+            if !(r6.matched == 4 && r6.done == 4 && r6.failed == 0) {
+                errs.push(format!("回归·今日到期随机评分：返回异常 {}", fmt_r(&r6)));
+            }
+            let after6 = infos(&c6).await;
+            for cid in &c6 {
+                let a = &after6[cid];
+                if a["reps"].as_i64() != Some(1) || a["queue"].as_i64() != Some(2) {
+                    errs.push(format!("回归·随机评分卡 {cid}: reps={} queue={}", a["reps"], a["queue"]));
+                }
+            }
+
+            // —— 清理临时牌组 ——
+            let target: Vec<&str> = decks.iter().map(|s| s.as_str()).collect();
+            let _ = ac("deleteDecks", json!({"decks": target, "cardsToo": true})).await;
+            let _ = ac("deleteDecks", json!({"decks": [base], "cardsToo": true})).await;
+
+            assert!(errs.is_empty(), "端到端验证失败：\n{}", errs.join("\n"));
+            println!("端到端验证全部通过（6 个场景）");
+        });
+    }
+
+    #[test]
+    fn spread_days_arg_builds_anki_due_syntax() {
+        assert_eq!(spread_days_arg(1, 30, false), "1-30");
+        assert_eq!(spread_days_arg(7, 7, false), "7");
+        assert_eq!(spread_days_arg(3, 7, true), "3-7!");
+        assert_eq!(spread_days_arg(5, 5, true), "5!");
+    }
+
+    #[test]
+    fn validate_spread_range_rejects_bad_input() {
+        assert!(validate_spread_range(1, 30).is_ok());
+        assert!(validate_spread_range(0, 0).is_ok());
+        assert!(validate_spread_range(1, 3650).is_ok());
+        assert!(validate_spread_range(45, 30).is_err());
+        assert!(validate_spread_range(1, 3651).is_err());
+    }
+
+    #[test]
+    fn parse_spread_mode_defaults_random_and_rejects_unknown() {
+        assert_eq!(parse_spread_mode(None).unwrap(), SpreadMode::Random);
+        assert_eq!(parse_spread_mode(Some("")).unwrap(), SpreadMode::Random);
+        assert_eq!(parse_spread_mode(Some("random")).unwrap(), SpreadMode::Random);
+        assert_eq!(parse_spread_mode(Some("balanced")).unwrap(), SpreadMode::Balanced);
+        assert!(parse_spread_mode(Some("weird")).is_err());
+    }
+
+    #[test]
+    fn balanced_day_assignments_spreads_evenly_within_range() {
+        let n = 124;
+        let days = balanced_day_assignments(n, 1, 30, 0xC0FFEE);
+        assert_eq!(days.len(), n);
+        assert!(days.iter().all(|d| (1..=30).contains(d)));
+        let mut cnt = [0usize; 31];
+        for d in &days {
+            cnt[*d as usize] += 1;
+        }
+        let mn = (1..=30).map(|d| cnt[d]).min().unwrap();
+        let mx = (1..=30).map(|d| cnt[d]).max().unwrap();
+        assert_eq!(mn, 4);
+        assert_eq!(mx, 5);
+        // 同 seed 可复现
+        assert_eq!(days, balanced_day_assignments(n, 1, 30, 0xC0FFEE));
+        // min == max（单值区间）
+        assert!(balanced_day_assignments(10, 7, 7, 1).iter().all(|d| *d == 7));
+        // n < span：每张卡落在不同天
+        let few = balanced_day_assignments(10, 1, 30, 42);
+        let mut uniq = few.clone();
+        uniq.sort();
+        uniq.dedup();
+        assert_eq!(uniq.len(), 10);
+        // 空列表 / 非法区间安全返回
+        assert!(balanced_day_assignments(0, 1, 30, 1).is_empty());
+        assert!(balanced_day_assignments(5, 30, 1, 1).is_empty());
+    }
+
+    #[test]
+    fn filter_query_review_all_excludes_learning() {
+        let q = filter_query(&["全栈交付".to_string()], Filter::ReviewAll);
+        assert!(q.contains("is:review -is:learn"));
+    }
 
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(

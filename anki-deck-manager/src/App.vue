@@ -141,6 +141,11 @@ const lastSync = ref(null)
 const op = ref('easy')
 const batch = ref(60)
 const cardKind = ref('new')
+// 随机排期（随机学习周期）：按随机区间设置到期日，走 Anki 原生 setDueDate
+const spreadMin = ref(1)
+const spreadMax = ref(30)
+const spreadReset = ref(false)
+const spreadMode = ref('random')
 
 const groupMode = ref('cards')
 const moveSel = ref(new Set())
@@ -268,7 +273,7 @@ const statusRows = computed(() => {
   const rows = statusFlatRows.value
   const matched = rows.filter(r =>
     (!k || r.full.toLocaleLowerCase('zh-CN').includes(k)) &&
-    (!only || (r.new + r.due_today) > 0)
+    (!only || (r.new + r.due_today) > 0 || (cardKind.value === 'review_all' && r.due > 0))
   )
   const matchedSet = new Set(matched.map(r => r.full))
   const keep = new Set(matchedSet)
@@ -324,29 +329,69 @@ const coveredSet = computed(() => {
 })
 const pickedNew = computed(() => selectedRoots.value.reduce((a, d) => a + d.new, 0))
 const pickedDueToday = computed(() => selectedRoots.value.reduce((a, d) => a + d.due_today, 0))
-const pickedCount = computed(() => cardKind.value === 'new' ? pickedNew.value : cardKind.value === 'review' ? pickedDueToday.value : pickedNew.value + pickedDueToday.value)
-const kindLabel = computed(() => cardKind.value === 'new' ? '新卡' : cardKind.value === 'review' ? '今日到期复习卡' : '新卡 + 复习卡')
-const kindShort = computed(() => cardKind.value === 'new' ? '新卡' : cardKind.value === 'review' ? '复习卡' : '张')
+// 全部复习卡：queue=2 的全部复习卡（含未来到期，不含学习中/重学中）
+const pickedReviewAll = computed(() => selectedRoots.value.reduce((a, d) => a + d.due, 0))
+const pickedCount = computed(() => {
+  if (cardKind.value === 'new') return pickedNew.value
+  if (cardKind.value === 'review') return pickedDueToday.value
+  if (cardKind.value === 'review_all') return pickedReviewAll.value
+  return pickedNew.value + pickedDueToday.value
+})
+const kindLabel = computed(() => cardKind.value === 'new' ? '新卡' : cardKind.value === 'review' ? '今日到期复习卡' : cardKind.value === 'review_all' ? '全部复习卡' : '新卡 + 复习卡')
+const kindShort = computed(() => cardKind.value === 'new' ? '新卡' : cardKind.value === 'mixed' ? '张' : '复习卡')
 const selectedLabel = computed(() => {
   if (selectedRoots.value.length === 0) return '未选择'
   if (selectedRoots.value.length === 1) return selectedRoots.value[0].full
   return `${selectedRoots.value.length} 个牌组`
 })
 
+// —— 随机排期参数校验与预估 ——
+const spreadErr = computed(() => {
+  const a = spreadMin.value, b = spreadMax.value
+  if (a === '' || b === '' || !Number.isInteger(a) || !Number.isInteger(b) || a < 0 || b < 0) return '请输入 0–3650 的整数天数'
+  if (a > b) return `最早天数不能大于最晚天数（${a} > ${b}）`
+  if (b > 3650) return '最晚天数不能超过 3650 天'
+  return ''
+})
+const spreadValid = computed(() => !spreadErr.value)
+const spreadSpan = computed(() => spreadValid.value ? (spreadMax.value - spreadMin.value + 1) : 0)
+const spreadPerDay = computed(() => spreadValid.value ? pickedCount.value / Math.max(1, spreadSpan.value) : 0)
+// 复习卡（今日到期 / 全部复习卡）可勾选 `!` 连间隔一起重置；新卡不需要，Anki 会自动按随机天数设初始间隔
+const spreadHasReset = computed(() => cardKind.value === 'review' || cardKind.value === 'review_all')
+
 // 处理动作：Easy 适合「确实太简单」的卡；清到期复习卡积压用「重置为新卡」——
 // 只把卡退回未学习队列，不写 revlog、不打 ease=4，不会把间隔放大 4 倍、也不污染记忆曲线。
-const opLabel = computed(() => op.value === 'forget' ? '重置为新卡' : op.value === 'mix' ? '混合处理' : op.value === 'random' ? '随机评分' : '标记简单')
-const opStep = computed(() => op.value === 'forget' ? '重置为新卡（forgetCards）' : op.value === 'mix' ? '新卡 Easy · 复习卡随机' : op.value === 'random' ? '随机评分（困难 / 良好 / 简单）' : '简单 Easy（ease=4）')
-const opDoneStep = computed(() => op.value === 'forget' ? '回到未学习队列' : op.value === 'mix' ? '写入 revlog（混合评分）' : op.value === 'random' ? '写入 revlog（随机评分）' : '排入复习队列')
-const opReason = computed(() => op.value === 'forget'
-  ? '只把卡片退回未学习队列，不写 revlog、不打分；它们会按新卡上限重新排队，到期积压立即清零。'
-  : op.value === 'mix'
-    ? '新卡统一按 Easy 送入复习队列；复习卡随机取困难 / 良好 / 简单，不含「重来」，避免刚处理完又落回今日队列。全部评分写入 revlog。'
-    : op.value === 'random'
-      ? '按随机评分作答：困难(2) / 良好(3) / 简单(4)，不含「重来」，避免刚处理完又落回今日队列。评分写入 revlog，等同一次真实作答。'
-      : '按时写入 revlog、等同一次真实作答；复习卡间隔按 Easy 系数放大，且不可静默撤销。')
+// 随机排期：走 Anki 原生「更改到期日」语义——新卡转复习卡、初始间隔=随机天数；复习卡默认只改到期日。
+const opLabel = computed(() => op.value === 'forget' ? '重置为新卡' : op.value === 'mix' ? '混合处理' : op.value === 'random' ? '随机评分' : op.value === 'spread' ? '随机排期' : '标记简单')
+const opStep = computed(() => {
+  if (op.value === 'spread') {
+    if (!spreadValid.value) return '随机排期（区间无效）'
+    const modeTxt = spreadMode.value === 'balanced' ? '均衡铺开' : '均匀随机'
+    const resetTxt = spreadReset.value && spreadHasReset.value ? ' · 重置间隔' : ''
+    return `随机排期（${spreadMin.value}–${spreadMax.value} 天 · ${modeTxt}${resetTxt}）`
+  }
+  return op.value === 'forget' ? '重置为新卡（forgetCards）' : op.value === 'mix' ? '新卡 Easy · 复习卡随机' : op.value === 'random' ? '随机评分（困难 / 良好 / 简单）' : '简单 Easy（ease=4）'
+})
+const opDoneStep = computed(() => {
+  if (op.value === 'spread') return cardKind.value === 'new' ? '转为复习卡' : (spreadReset.value ? '重排到期日 + 重置间隔' : '重排到期日')
+  return op.value === 'forget' ? '回到未学习队列' : op.value === 'mix' ? '写入 revlog（混合评分）' : op.value === 'random' ? '写入 revlog（随机评分）' : '排入复习队列'
+})
+const opReason = computed(() => {
+  if (op.value === 'spread') {
+    if (cardKind.value === 'new') return '新卡会转为复习卡：初始间隔=随机天数，不写 revlog；之后占「每日复习上限」，建议同步调低牌组每日复习上限。'
+    if (spreadReset.value) return '间隔也重置为随机天数（!），更接近重新洗牌、会偏离原记忆曲线；建议只用于积压 / 低间隔卡。'
+    return '只改到期日、不改间隔；不写 revlog、复习历史保留。勾选「同时重置间隔（!）」才会连间隔一起改写。'
+  }
+  return op.value === 'forget'
+    ? '只把卡片退回未学习队列，不写 revlog、不打分；它们会按新卡上限重新排队，到期积压立即清零。'
+    : op.value === 'mix'
+      ? '新卡统一按 Easy 送入复习队列；复习卡随机取困难 / 良好 / 简单，不含「重来」，避免刚处理完又落回今日队列。全部评分写入 revlog。'
+      : op.value === 'random'
+        ? '按随机评分作答：困难(2) / 良好(3) / 简单(4)，不含「重来」，避免刚处理完又落回今日队列。评分写入 revlog，等同一次真实作答。'
+        : '按时写入 revlog、等同一次真实作答；复习卡间隔按 Easy 系数放大，且不可静默撤销。'
+})
 const opTitle = computed(() => `${opLabel.value} · ${kindLabel.value}`)
-const isOpRun = r => !!r && (r.title.startsWith('标记简单') || r.title.startsWith('重置为新卡') || r.title.startsWith('混合处理') || r.title.startsWith('随机评分'))
+const isOpRun = r => !!r && (r.title.startsWith('标记简单') || r.title.startsWith('重置为新卡') || r.title.startsWith('混合处理') || r.title.startsWith('随机评分') || r.title.startsWith('随机排期'))
 // 切换处理对象 / 勾选牌组时清掉上一轮结果，避免「已完成 77 / 77」和新命中数同屏被误读
 function clearRun () {
   if (run.value && !run.value.active) run.value = null
@@ -354,7 +399,8 @@ function clearRun () {
 function setKind (k) {
   if (cardKind.value === k) return
   cardKind.value = k
-  op.value = k === 'mixed' ? 'mix' : k === 'review' ? 'random' : 'easy'
+  // 「全部复习卡」只开放随机排期，避免误把未来复习计划评分 / 重置
+  op.value = k === 'mixed' ? 'mix' : k === 'review_all' ? 'spread' : k === 'review' ? 'random' : 'easy'
   clearRun()
 }
 
@@ -1026,18 +1072,36 @@ function confirm(title, content, danger = false) {
 async function doRunAction() {
   if (pickedCount.value === 0) return message.warning(`所选牌组没有${kindLabel.value}`)
   const act = cardKind.value === 'mixed' ? 'mix' : op.value
-  const tail = act === 'forget'
-    ? '重置为新卡（不写 revlog、不打分）'
-    : act === 'mix'
-      ? '（新卡按 Easy、复习卡随机困难/良好/简单）'
-      : act === 'random'
-        ? '（随机困难 / 良好 / 简单）'
-        : '按 Easy 送入复习队列'
-  const ok = await confirm(`批量${opLabel.value}`, `将 ${fmt(pickedCount.value)} 张${kindLabel.value}${tail}，分 ${Math.ceil(pickedCount.value / batch.value)} 批执行。`, false)
+  if (act === 'spread' && !spreadValid.value) return message.warning(spreadErr.value || '请检查随机区间')
+  let tail
+  if (act === 'spread') {
+    const modeTxt = spreadMode.value === 'balanced' ? '，均衡铺开（每天最多差 1 张）' : '，均匀随机'
+    if (cardKind.value === 'new') {
+      tail = `按 ${spreadMin.value}–${spreadMax.value} 天随机排期${modeTxt}：转为复习卡、初始间隔=随机到的天数，不写 revlog`
+    } else {
+      tail = `在 ${spreadMin.value}–${spreadMax.value} 天内随机重排到期日${modeTxt}${spreadReset.value ? '，并同时把当前间隔重置为随机天数（!）' : '，保留原复习间隔'}（不写 revlog、复习历史保留）`
+    }
+  } else {
+    tail = act === 'forget'
+      ? '重置为新卡（不写 revlog、不打分）'
+      : act === 'mix'
+        ? '（新卡按 Easy、复习卡随机困难/良好/简单）'
+        : act === 'random'
+          ? '（随机困难 / 良好 / 简单）'
+          : '按 Easy 送入复习队列'
+  }
+  const ok = await confirm(`批量${opLabel.value}`, `将 ${fmt(pickedCount.value)} 张${kindLabel.value}${tail}，分 ${Math.ceil(pickedCount.value / Math.max(1, batch.value || 0))} 批执行，执行前自动整库备份。`, false)
   if (!ok) return
   run.value = { active: true, done: 0, total: pickedCount.value, failed: 0, title: opTitle.value }
   try {
-    const r = await invoke('run_easy', { decks: [...selected.value], batch: batch.value, cardType: cardKind.value, op: act })
+    const args = { decks: [...selected.value], batch: batch.value, cardType: cardKind.value, op: act }
+    if (act === 'spread') {
+      args.minDays = spreadMin.value
+      args.maxDays = spreadMax.value
+      args.resetInterval = spreadReset.value && spreadHasReset.value
+      args.spreadMode = spreadMode.value
+    }
+    const r = await invoke('run_easy', args)
     run.value.active = false
     message.success(`完成：成功 ${fmt(r.done)} 张${r.failed ? `，失败 ${fmt(r.failed)} 张` : ''}`)
     await refreshDecks()
@@ -1565,7 +1629,7 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
       <template v-else-if="view === 'status'">
         <div class="status-page">
           <div class="page-hd">
-            <div><h1>状态设置</h1><div class="desc">选中牌组的新卡 / 今日到期复习卡 / 两者一起 → 标记简单、随机评分、重置为新卡或混合处理，写操作前自动整库备份</div></div>
+            <div><h1>状态设置</h1><div class="desc">选中牌组的新卡 / 今日到期复习卡 / 全部复习卡（含未来到期）→ 标记简单、随机评分、重置为新卡、随机排期或混合处理，写操作前自动整库备份</div></div>
             <div class="right"><button class="btn" @click="go('settings', 'backup')">操作日志</button></div>
           </div>
 
@@ -1574,9 +1638,10 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
             <div class="seg">
               <button :class="{ on: cardKind === 'new' }" @click="setKind('new')">新卡 <b>{{ fmt(pickedNew) }}</b></button>
               <button :class="{ on: cardKind === 'review' }" @click="setKind('review')">今日到期复习卡 <b>{{ fmt(pickedDueToday) }}</b></button>
+              <button :class="{ on: cardKind === 'review_all' }" @click="setKind('review_all')">全部复习卡 <b>{{ fmt(pickedReviewAll) }}</b></button>
               <button :class="{ on: cardKind === 'mixed' }" @click="setKind('mixed')">新卡 + 复习卡 <b>{{ fmt(pickedNew + pickedDueToday) }}</b></button>
             </div>
-            <span class="hint">{{ cardKind === 'new' ? '未学习卡（queue=0，is:new）' : cardKind === 'review' ? 'queue=2 且到期日 ≤ 今天（Anki is:due，不含学习中卡），未来到期卡不受影响' : '新卡与今日到期复习卡一起处理：新卡按 Easy，复习卡随机困难/良好/简单' }}</span>
+            <span class="hint">{{ cardKind === 'new' ? '未学习卡（queue=0，is:new）' : cardKind === 'review' ? 'queue=2 且到期日 ≤ 今天（Anki is:due，不含学习中卡），未来到期卡不受影响' : cardKind === 'review_all' ? '全部复习卡（queue=2，is:review -is:learn，含未来到期）；仅开放随机排期，不评分、不重置' : '新卡与今日到期复习卡一起处理：新卡按 Easy，复习卡随机困难/良好/简单' }}</span>
           </div>
 
           <div class="glass preset">
@@ -1587,6 +1652,28 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
             <span class="muted">→</span>
             <span class="pstep">{{ opDoneStep }}</span>
             <span class="pnum">命中 <b>{{ fmt(pickedCount) }}</b> 张</span>
+          </div>
+
+          <div v-if="op === 'spread'" class="glass spreadbar">
+            <span class="pl">随机排期</span>
+            <span class="sb-item"><span class="lb">随机区间</span>
+              <input class="input sp-in" :class="{ err: !!spreadErr }" v-model.number="spreadMin" type="number" min="0" max="3650" aria-label="最早天数" />
+              <span class="u">天后</span><span class="sp-dash">—</span>
+              <input class="input sp-in" :class="{ err: !!spreadErr }" v-model.number="spreadMax" type="number" min="0" max="3650" aria-label="最晚天数" />
+              <span class="u">天后</span>
+            </span>
+            <span class="sb-presets"><span class="lb">快捷</span>
+              <button v-for="p in [[1, 7], [1, 14], [1, 30], [1, 60]]" :key="p[0] + '-' + p[1]" class="btn chip" :class="{ on: spreadMin === p[0] && spreadMax === p[1] }" @click="spreadMin = p[0]; spreadMax = p[1]">{{ p[0] }}–{{ p[1] }}</button>
+            </span>
+            <span class="sb-item"><span class="lb">分布</span>
+              <div class="seg">
+                <button :class="{ on: spreadMode === 'random' }" @click="spreadMode = 'random'" title="Anki 原生区间随机：每张卡独立随机落点">均匀随机</button>
+                <button :class="{ on: spreadMode === 'balanced' }" @click="spreadMode = 'balanced'" title="后端洗牌后均分到每一天，每天张数最多差 1">均衡铺开</button>
+              </div>
+            </span>
+            <label v-if="spreadHasReset" class="sb-check" title="复习卡默认只改到期日、不改间隔；勾选后追加 !，到期日与间隔一起改为随机天数，会偏离原记忆曲线"><input type="checkbox" v-model="spreadReset" />同时重置间隔（!）</label>
+            <span v-if="spreadValid" class="sb-est" :title="`${fmt(pickedCount)} 张 ÷ ${spreadSpan} 天`">预计日均 ≈ <b>{{ spreadPerDay.toFixed(1) }}</b> 张</span>
+            <span v-else class="sb-err">{{ spreadErr }}</span>
           </div>
 
           <div v-if="isOpRun(run)" class="glass progress">
@@ -1603,7 +1690,7 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
                 <div class="filter-row">
                   <input class="input filter" v-model="statusQuery" placeholder="筛选牌组，支持完整路径，如 AI全栈交付::04…" />
                   <button v-if="statusQuery || statusOnlyCards" class="btn mini" @click="clearStatusQuery">清除筛选</button>
-                  <button class="btn small chip" :class="{ on: statusOnlyCards }" title="只显示有新卡或今日到期复习卡的牌组" @click="statusOnlyCards = !statusOnlyCards">仅看有卡牌</button>
+                  <button class="btn small chip" :class="{ on: statusOnlyCards }" :title="cardKind === 'review_all' ? '只显示有新卡或复习卡（含未来到期）的牌组' : '只显示有新卡或今日到期复习卡的牌组'" @click="statusOnlyCards = !statusOnlyCards">仅看有卡牌</button>
                   <span class="filter-count">{{ statusPickCount }} / {{ deckCount }}</span>
                 </div>
               </div>
@@ -1624,7 +1711,7 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
                   <span class="chk" :class="{ on: selected.has(d.full) || coveredSet.has(d.full) }"></span>
                   <span class="nm">{{ d.name }}</span>
                   <span v-if="d.children.length && !d.ctx" class="mini-tag">含 {{ subtreeCount(d.full) - 1 }} 组</span>
-                  <span class="meta"><b class="m-new">{{ fmt(d.new) }}</b> 新 · <b class="m-due">{{ fmt(d.due_today) }}</b> 到期 / {{ fmt(d.total) }}</span>
+                  <span class="meta"><b class="m-new">{{ fmt(d.new) }}</b> 新 · <b class="m-due">{{ fmt(cardKind === 'review_all' ? d.due : d.due_today) }}</b> 到期 / {{ fmt(d.total) }}</span>
                 </div>
                 <div v-if="!statusRows.length" class="scope-empty">没有匹配的牌组，试试换个关键词或关闭「仅看有卡牌」</div>
               </div>
@@ -1646,19 +1733,24 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
 
             <div class="status-side">
               <div class="glass card">
-                <div class="card-head"><h3>2 · 选择操作</h3><span class="desc">评分会写入 revlog，等同一次真实作答</span></div>
-                <div class="ops">
+                <div class="card-head"><h3>2 · 选择操作</h3><span class="desc">{{ op === 'spread' ? '与 Anki 更改到期日同语义' : '评分会写入 revlog，等同一次真实作答' }}</span></div>
+                <div class="ops" :class="{ single: cardKind === 'review_all' }">
                   <template v-if="cardKind === 'mixed'">
                     <div class="op on"><div class="t"><span class="chk on"></span><span>混合随机</span></div><div class="s">新卡 Easy（ease=4）· 复习卡随机困难 / 良好 / 简单</div></div>
+                  </template>
+                  <template v-else-if="cardKind === 'review_all'">
+                    <div class="op" :class="{ on: op === 'spread' }" @click="op = 'spread'"><div class="t"><span class="chk" :class="{ on: op === 'spread' }"></span><span>随机排期</span></div><div class="s">随机改到期日 · 默认保留原间隔，复习历史保留</div></div>
                   </template>
                   <template v-else>
                     <div class="op" :class="{ on: op === 'easy' }" @click="op = 'easy'"><div class="t"><span class="chk" :class="{ on: op === 'easy' }"></span><span>简单 Easy</span></div><div class="s">ease=4 · 间隔放大 · 适合确实太简单的卡</div></div>
                     <div class="op" :class="{ on: op === 'forget' }" @click="op = 'forget'"><div class="t"><span class="chk" :class="{ on: op === 'forget' }"></span><span>重置为新卡</span></div><div class="s">不写 revlog · 到期积压立即清零</div></div>
                     <div v-if="cardKind === 'review'" class="op" :class="{ on: op === 'random' }" @click="op = 'random'"><div class="t"><span class="chk" :class="{ on: op === 'random' }"></span><span>随机评分</span></div><div class="s">困难 / 良好 / 简单随机 · 不含重来 · 复习卡默认</div></div>
+                    <div class="op" :class="{ on: op === 'spread' }" @click="op = 'spread'"><div class="t"><span class="chk" :class="{ on: op === 'spread' }"></span><span>随机排期</span></div><div class="s">{{ cardKind === 'new' ? '随机设初始间隔（转复习卡）· 不写 revlog' : '随机改到期日 · 默认保留原间隔，复习历史保留' }}</div></div>
                     <div class="op" style="opacity:.5;cursor:not-allowed"><div class="t"><span class="chk"></span><span>重回学习中</span></div><div class="s">后续版本启用</div></div>
                   </template>
                 </div>
-                <div class="note warn" style="margin-top:12px"><span>⚠</span><span>{{ opReason }}</span></div>
+                <div v-if="cardKind === 'review_all'" class="note info" style="margin-top:8px"><span>ⓘ</span><span>全部复习卡只开放「随机排期」，避免误改未来复习计划；评分 / 重置请切回「今日到期复习卡」。</span></div>
+                <div class="note warn" style="margin-top:12px" :class="{ tight: cardKind === 'review_all' }"><span>⚠</span><span>{{ opReason }}</span></div>
               </div>
             </div>
           </div>
@@ -1671,7 +1763,8 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
               </b>
               <span class="exec-dock-sub">
                 <template v-if="!(run && run.active) && !selectedRoots.length">先在上方列表勾选牌组，勾选父级即包含其全部子牌组</template>
-                <template v-else-if="!(run && run.active) && pickedCount === 0">所选牌组没有符合条件的{{ kindLabel }}</template>
+                <template v-else-if="!(run && run.active) && op === 'spread' && !spreadValid">{{ spreadErr }}</template>
+                <template v-else-if="!(run && run.active) && pickedCount === 0">所选牌组没有符合条件{{ kindLabel }}</template>
                 <template v-else>执行前自动整库备份 · 每批 {{ batch }} 张 · 约 {{ Math.ceil(pickedCount / Math.max(1, batch)) }} 批</template>
               </span>
             </div>
@@ -1681,7 +1774,7 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
                 <input class="input" v-model.number="batch" type="number" min="1" max="500" />
                 <span class="muted">张</span>
               </label>
-              <button class="btn primary exec-dock-btn" :disabled="!!(run && run.active) || pickedCount === 0" @click="doRunAction">
+              <button class="btn primary exec-dock-btn" :disabled="!!(run && run.active) || pickedCount === 0 || (op === 'spread' && !spreadValid)" @click="doRunAction">
                 {{ run && run.active && isOpRun(run) ? `执行中 ${fmt(run.done)} / ${fmt(run.total)}…` : `${opLabel} ${fmt(pickedCount)} 张${kindShort === '张' ? '' : kindShort}` }}
               </button>
             </div>

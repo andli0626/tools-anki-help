@@ -25,6 +25,8 @@ pub enum Filter {
     Due,
     DueToday,
     NewAndDueToday,
+    /// 全部复习卡（queue=2，含未来到期，不含学习中/重学中）
+    ReviewAll,
     All,
 }
 
@@ -503,6 +505,7 @@ pub fn card_ids_in(
             Filter::Due => q == 2,
             Filter::DueToday => q == 2 && due <= today,
             Filter::NewAndDueToday => q == 0 || (q == 2 && due <= today),
+            Filter::ReviewAll => q == 2,
             Filter::All => true,
         };
         if keep {
@@ -622,6 +625,19 @@ mod tests {
         // 根牌组仍按整棵子树统计。
         let ids = card_ids_in(&snap, &["A".to_string()], Filter::All, None).unwrap();
         assert_eq!(sorted(ids), vec![1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn review_all_only_returns_review_queue_cards() {
+        let snap = temp_snapshot();
+        // 1 新卡；2/3 复习卡；4 学习中；5 重学中
+        snap.conn
+            .execute("UPDATE cards SET queue = 2, due = 5 WHERE id IN (2, 3)", [])
+            .unwrap();
+        snap.conn.execute("UPDATE cards SET queue = 1 WHERE id = 4", []).unwrap();
+        snap.conn.execute("UPDATE cards SET queue = 3 WHERE id = 5", []).unwrap();
+        let ids = card_ids_in(&snap, &["A".to_string()], Filter::ReviewAll, None).unwrap();
+        assert_eq!(sorted(ids), vec![2, 3]);
     }
 
     #[test]
