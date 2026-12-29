@@ -109,7 +109,8 @@ EXPECT = {
     },
     "ledger1": {"total": 7, "baseline": 0, "moved": 4, "kept": 3},
     "preview_ledger": {
-        "scanned_notes": 11, "scan moves": 0, "ledger_skipped": 7, "protected": 1, "unmatched": 3,
+        # 阶段 2 起未命中笔记写入 scan_cache：默认再次预览走缓存跳过（unmatched=0, cache_skipped=3）
+        "scanned_notes": 11, "scan moves": 0, "ledger_skipped": 7, "protected": 1, "unmatched": 0, "cache_skipped": 3,
     },
     "preview_reclassify": {
         "scanned_notes": 11, "move_notes": 0, "ledger_skipped": 0, "kept_same": 5,
@@ -307,6 +308,7 @@ def main():
                 check("台账预览.ledger_skipped", int(pl.get("ledger_skipped", -1)), el["ledger_skipped"], failures)
                 check("台账预览.protected", int(pl.get("protected", -1)), el["protected"], failures)
                 check("台账预览.unmatched", int(pl.get("unmatched", -1)), el["unmatched"], failures)
+                check("台账预览.cache_skipped", int(pl.get("cache_skipped", -1)), el["cache_skipped"], failures)
                 check("台账预览.reclassify", pl.get("reclassify"), "false", failures)
                 pr = t.get("PREVIEW_RECLASSIFY", {})
                 er = EXPECT["preview_reclassify"]

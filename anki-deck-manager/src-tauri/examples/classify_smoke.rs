@@ -17,11 +17,11 @@ use classify::*;
 ///            回滚（应清掉本轮台账）。
 fn preview_line(tag: &str, p: &PreviewSummary) {
     println!(
-        "{} job={} scanned_notes={} scanned_cards={} move_notes={} move_cards={} kept={} kept_rule={} kept_same={} kept_subtree={} ledger_skipped={} reclassify={} protected={} unmatched={} invalid={} orphan={} targets={:?} missing={:?}",
+        "{} job={} scanned_notes={} scanned_cards={} move_notes={} move_cards={} kept={} kept_rule={} kept_same={} kept_subtree={} ledger_skipped={} cache_skipped={} reclassify={} protected={} unmatched={} invalid={} orphan={} targets={:?} missing={:?}",
         tag,
         p.job_id, p.scanned_notes, p.scanned_cards, p.to_move_notes, p.to_move_cards,
         p.kept_notes, p.kept_by_rule_notes, p.kept_same_deck_notes, p.kept_subtree_notes,
-        p.ledger_skipped_notes, p.reclassify_history, p.protected_notes,
+        p.ledger_skipped_notes, p.cache_skipped_notes, p.reclassify_history, p.protected_notes,
         p.unmatched_notes, p.invalid_target_notes, p.orphan_notes,
         p.by_target.iter().map(|t| format!("{}:{}n/{}c", t.target_deck, t.notes, t.cards)).collect::<Vec<_>>(),
         p.missing_targets
@@ -90,6 +90,9 @@ fn main() {
             let rec = classify::apply::execute_headless(ExecuteRequest {
                 job_id: p.job_id.clone(),
                 sync_after: false,
+                included_nids: Vec::new(),
+                excluded_nids: Vec::new(),
+                target_overrides: Default::default(),
             })
             .await
             .expect("执行失败");
@@ -110,6 +113,9 @@ fn main() {
             let rec = classify::apply::execute_headless(ExecuteRequest {
                 job_id: p.job_id.clone(),
                 sync_after: false,
+                included_nids: Vec::new(),
+                excluded_nids: Vec::new(),
+                target_overrides: Default::default(),
             })
             .await
             .expect("执行失败");

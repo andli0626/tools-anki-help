@@ -1,0 +1,296 @@
+{
+  "labeler": "AI 逐条判读复核（非用户手工标注）；留出集判读后未再修改 v3-v2 规则",
+  "current_snapshot_full_check": {
+    "v3-v1 (v1.14.1 可导入包)": {
+      "moved_notes": 105,
+      "c": 103,
+      "s": 2,
+      "w": 0,
+      "c_rate": 0.981,
+      "s_rate": 0.019,
+      "w_rate": 0.0,
+      "note": "当前快照默认保护口径下实际拟迁笔记全量逐条判读（非抽样，无抽样误差）",
+      "reference_binomial_wilson95_c": [
+        0.9332,
+        0.9948
+      ]
+    },
+    "v3-v2 (schema v2 干净题干)": {
+      "moved_notes": 104,
+      "c": 102,
+      "s": 2,
+      "w": 0,
+      "c_rate": 0.9808,
+      "s_rate": 0.0192,
+      "w_rate": 0.0,
+      "note": "当前快照默认保护口径下实际拟迁笔记全量逐条判读（非抽样，无抽样误差）",
+      "reference_binomial_wilson95_c": [
+        0.9326,
+        0.9947
+      ]
+    }
+  },
+  "holdout_pre_unweighted_sample": {
+    "n": 157,
+    "c": 107,
+    "s": 47,
+    "w": 3,
+    "c_rate": 0.6815,
+    "s_rate": 0.2994,
+    "w_rate": 0.0191,
+    "c_wilson95": [
+      0.6051,
+      0.7493
+    ],
+    "s_wilson95": [
+      0.2332,
+      0.3751
+    ],
+    "w_wilson95": [
+      0.0065,
+      0.0547
+    ]
+  },
+  "holdout_pre_pool_sizes": {
+    "v3-agent-core": 247,
+    "v3-dify": 8,
+    "v3-harness": 24,
+    "v3-image": 45,
+    "v3-kb-rag": 33,
+    "v3-prompt": 25,
+    "v3-skill": 19,
+    "v3-video": 19,
+    "v3-writing": 1
+  },
+  "holdout_pre_pool_total_after_excluding_seen": 421,
+  "holdout_pre_stratified_population_estimate": {
+    "weighted_c_rate": 0.6656,
+    "weighted_s_rate": 0.3156,
+    "weighted_w_rate": 0.0188,
+    "weighted_c_ci95_normal": [
+      0.6093,
+      0.7219
+    ],
+    "weighted_s_ci95_normal": [
+      0.2596,
+      0.3715
+    ],
+    "weighted_w_ci95_normal": [
+      0.0016,
+      0.0361
+    ],
+    "note": "对排除此前已判 nid 后的 421 条独立留出候选池，按 winner_rule 分层加权推回"
+  },
+  "holdout_pre_by_rule": {
+    "v3-agent-core": {
+      "n": 82,
+      "c": 42,
+      "s": 38,
+      "w": 2,
+      "c_rate": 0.5122,
+      "s_rate": 0.4634,
+      "w_rate": 0.0244,
+      "c_wilson95": [
+        0.4059,
+        0.6174
+      ],
+      "s_wilson95": [
+        0.3595,
+        0.5706
+      ],
+      "w_wilson95": [
+        0.0067,
+        0.0846
+      ],
+      "pool_N_after_excluding_seen": 247
+    },
+    "v3-dify": {
+      "n": 8,
+      "c": 7,
+      "s": 1,
+      "w": 0,
+      "c_rate": 0.875,
+      "s_rate": 0.125,
+      "w_rate": 0.0,
+      "c_wilson95": [
+        0.5291,
+        0.9776
+      ],
+      "s_wilson95": [
+        0.0224,
+        0.4709
+      ],
+      "w_wilson95": [
+        0.0,
+        0.3244
+      ],
+      "pool_N_after_excluding_seen": 8
+    },
+    "v3-harness": {
+      "n": 10,
+      "c": 9,
+      "s": 1,
+      "w": 0,
+      "c_rate": 0.9,
+      "s_rate": 0.1,
+      "w_rate": 0.0,
+      "c_wilson95": [
+        0.5958,
+        0.9821
+      ],
+      "s_wilson95": [
+        0.0179,
+        0.4042
+      ],
+      "w_wilson95": [
+        0.0,
+        0.2775
+      ],
+      "pool_N_after_excluding_seen": 24
+    },
+    "v3-image": {
+      "n": 15,
+      "c": 15,
+      "s": 0,
+      "w": 0,
+      "c_rate": 1.0,
+      "s_rate": 0.0,
+      "w_rate": 0.0,
+      "c_wilson95": [
+        0.7961,
+        1.0
+      ],
+      "s_wilson95": [
+        0.0,
+        0.2039
+      ],
+      "w_wilson95": [
+        0.0,
+        0.2039
+      ],
+      "pool_N_after_excluding_seen": 45
+    },
+    "v3-kb-rag": {
+      "n": 11,
+      "c": 10,
+      "s": 1,
+      "w": 0,
+      "c_rate": 0.9091,
+      "s_rate": 0.0909,
+      "w_rate": 0.0,
+      "c_wilson95": [
+        0.6226,
+        0.9838
+      ],
+      "s_wilson95": [
+        0.0162,
+        0.3774
+      ],
+      "w_wilson95": [
+        0.0,
+        0.2588
+      ],
+      "pool_N_after_excluding_seen": 33
+    },
+    "v3-prompt": {
+      "n": 10,
+      "c": 9,
+      "s": 1,
+      "w": 0,
+      "c_rate": 0.9,
+      "s_rate": 0.1,
+      "w_rate": 0.0,
+      "c_wilson95": [
+        0.5958,
+        0.9821
+      ],
+      "s_wilson95": [
+        0.0179,
+        0.4042
+      ],
+      "w_wilson95": [
+        0.0,
+        0.2775
+      ],
+      "pool_N_after_excluding_seen": 25
+    },
+    "v3-skill": {
+      "n": 10,
+      "c": 8,
+      "s": 1,
+      "w": 1,
+      "c_rate": 0.8,
+      "s_rate": 0.1,
+      "w_rate": 0.1,
+      "c_wilson95": [
+        0.4902,
+        0.9433
+      ],
+      "s_wilson95": [
+        0.0179,
+        0.4042
+      ],
+      "w_wilson95": [
+        0.0179,
+        0.4042
+      ],
+      "pool_N_after_excluding_seen": 19
+    },
+    "v3-video": {
+      "n": 10,
+      "c": 6,
+      "s": 4,
+      "w": 0,
+      "c_rate": 0.6,
+      "s_rate": 0.4,
+      "w_rate": 0.0,
+      "c_wilson95": [
+        0.3127,
+        0.8318
+      ],
+      "s_wilson95": [
+        0.1682,
+        0.6873
+      ],
+      "w_wilson95": [
+        0.0,
+        0.2775
+      ],
+      "pool_N_after_excluding_seen": 19
+    },
+    "v3-writing": {
+      "n": 1,
+      "c": 1,
+      "s": 0,
+      "w": 0,
+      "c_rate": 1.0,
+      "s_rate": 0.0,
+      "w_rate": 0.0,
+      "c_wilson95": [
+        0.2065,
+        1.0
+      ],
+      "s_wilson95": [
+        0.0,
+        0.7935
+      ],
+      "w_wilson95": [
+        0.0,
+        0.7935
+      ],
+      "pool_N_after_excluding_seen": 1
+    }
+  },
+  "admission_threshold": "c>=0.95 且 w<=0.02 且 s<=0.03（自动池准入建议线）",
+  "admission_verdict_by_rule": {
+    "v3-agent-core": "BELOW_auto_threshold",
+    "v3-dify": "BELOW_auto_threshold",
+    "v3-harness": "BELOW_auto_threshold",
+    "v3-image": "PASS_auto",
+    "v3-kb-rag": "BELOW_auto_threshold",
+    "v3-prompt": "BELOW_auto_threshold",
+    "v3-skill": "BELOW_auto_threshold",
+    "v3-video": "BELOW_auto_threshold",
+    "v3-writing": "PASS_auto"
+  }
+}

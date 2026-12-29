@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>分类调整 v2 阶段 3 前后对比静态原型</title>
+<style>
+:root{--t:#1d1d1f;--t2:#4b5563;--t3:#8a94a6;--b:rgba(0,0,0,.08);--blue:#0a84ff;--green:#1c8a3e;--orange:#a86500;--red:#c0271e}
+*{box-sizing:border-box}body{margin:0;background:linear-gradient(160deg,#eef4fb,#f7f9fc 45%,#edf2f8);font:13px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;color:var(--t);padding:24px}
+.wrap{max-width:1440px;margin:0 auto}.hero{background:rgba(255,255,255,.78);border:1px solid #fff;border-radius:20px;padding:18px 22px;box-shadow:0 20px 50px -35px #123;margin-bottom:16px}
+h1{margin:0 0 4px;font-size:24px}h2{font-size:15px;margin:0 0 8px}h3{font-size:13px;margin:0 0 6px}.sub{color:var(--t2);font-size:12px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin-bottom:14px}.card{background:rgba(255,255,255,.78);border:1px solid var(--b);border-radius:16px;padding:14px 16px}
+.before{border-top:4px solid #c7c7cc}.after{border-top:4px solid var(--blue)}.tag{display:inline-block;padding:1px 7px;border-radius:99px;font-size:11px;font-weight:600;background:#eef2f7;color:var(--t2)}.tag.blue{background:rgba(10,132,255,.12);color:#0057c2}.tag.warn{background:rgba(255,159,10,.15);color:var(--orange)}.tag.gray{background:#eee;color:#777}.tag.red{background:rgba(255,69,58,.12);color:var(--red)}.tag.green{background:rgba(48,209,88,.14);color:var(--green)}
+.kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:10px 0}.kpi{background:#f7f9fc;border:1px solid var(--b);border-radius:12px;padding:10px 12px}.kpi b{display:block;font-size:23px;line-height:1.25}.kpi small{color:var(--t3);font-size:11px}.kpi.move{background:rgba(10,132,255,.07);border-color:rgba(10,132,255,.2)}
+table{width:100%;border-collapse:collapse;font-size:12px}th,td{padding:7px 8px;border-bottom:1px solid var(--b);text-align:left;vertical-align:top}th{color:var(--t3);font-weight:600;font-size:11px;background:#f8fafc}td sub{display:block;color:var(--t3);font-size:11px}
+.note{border-radius:10px;padding:8px 10px;margin:8px 0;font-size:12px}.note.warn{background:rgba(255,159,10,.1);color:#7a4a00}.note.info{background:rgba(10,132,255,.07);color:#0b4f9e}.note.danger{background:rgba(255,69,58,.08);color:var(--red)}.note.ok{background:rgba(48,209,88,.1);color:var(--green)}
+.btn{display:inline-block;padding:4px 10px;border-radius:9px;border:1px solid var(--b);background:#fff;font-size:12px;margin-right:4px}.btn.primary{background:var(--blue);color:#fff;border-color:transparent}.btn.danger{color:var(--red);border-color:rgba(255,69,58,.3)}.btn.disabled{opacity:.45;text-decoration:line-through}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.grow{flex:1}.muted{color:var(--t3);font-size:11px}.chk{width:14px;height:14px;border:1px solid #9aa4b2;border-radius:4px;display:inline-block;vertical-align:-2px;margin-right:4px}.chk.on{background:var(--blue);border-color:var(--blue);position:relative}.chk.on:after{content:'✓';color:#fff;font-size:10px;position:absolute;left:2px;top:-3px}
+.badge-missing{background:#ececf0;color:#8e8e93;border:1px dashed #c7c7cc}
+.sec{font-weight:650;font-size:12px;margin:10px 0 4px;color:#0057c2}.split{display:grid;grid-template-columns:1fr 1fr;gap:14px}ul{margin:6px 0;padding-left:18px}
+@media(max-width:1000px){.grid2,.split{grid-template-columns:1fr}.kpis{grid-template-columns:1fr 1fr}}
+</style></head><body><div class="wrap">
+<div class="hero"><div class="row"><div class="grow"><h1>分类调整 v2 · 阶段 3 前后对比静态原型</h1><div class="sub">同一页面的 4 个核心区域：口径真实 → 确认式勾选/改目标 → 规则试炼台 → 回滚健康。左侧为 v1.14.1 旧版，右侧为本次目标形态（已按该原型改 Vue）。</div></div><span class="tag blue">静态原型 · 2026-12-28</span></div></div>
+
+<div class="grid2">
+<div class="card before"><h2>① 扫描口径 · 旧版</h2>
+<div class="kpis"><div class="kpi"><small>扫描笔记</small><b>252,393</b><small>253,070 卡片 · 台账跳过 194 条</small></div><div class="kpi move"><small>拟迁移</small><b>105</b><small>103 卡片 · 3 个目标</small></div><div class="kpi"><small>原位保留</small><b>252,288</b><small>台账跳过 194 混在保留里</small></div><div class="kpi"><small>未命中 / 异常</small><b>251,879</b><small>缺失目标 0 · 保护不单列</small></div></div>
+<div class="note warn">「台账 194」看不出哪些是人工确认、哪些是外部移动；「重新分类历史笔记（忽略台账）」会让人以为能重评所有历史，实际会绕过手动锁定。</div>
+<div class="row"><span class="tag">手动基线 194</span><span class="tag">规则迁移 0</span><span class="tag">规则保留 0</span></div>
+<div class="row" style="margin-top:8px"><span class="btn">记录当前分类为手动基线</span><span class="btn">清空台账</span><span class="btn">说明</span></div></div>
+
+<div class="card after"><h2>① 扫描口径 · 新版（真实拆分）</h2>
+<div class="kpis"><div class="kpi"><small>扫描笔记</small><b>252,393</b><small>253,070 卡片 · 保护跳过 12,345 · 手动锁定 194 · 外部移动 7 · 未变缓存 251,879 · 规则台账 0</small></div><div class="kpi move"><small>拟迁移（105）</small><b>93 / 12</b><small>自动池 93（默认勾选）· 复核池 12（默认不勾选）· 103 卡片</small></div><div class="kpi"><small>原位保留</small><b>252,288</b><small>规则明确保留 8 · 同牌组 4 · 子树不降级 1 · 未命中 251,879 · 跨牌组复核 3</small></div><div class="kpi"><small>异常 / 口径</small><b>4</b><small>缺失目标 0 · 跨牌组多卡 3 · 无卡孤立 1 · 未知 did 笔记 0</small></div></div>
+<div class="note info">保护 / 手动锁定 / 外部移动 / 未变缓存 / 规则明确保留分别计数；顶部「重新分类历史笔记」旁注明：<b>仍跳过保护牌组与手动锁定</b>；受保护历史错迁走「存量纠错」独立处理。</div>
+<div class="row"><span class="tag blue">手动确认 / 外部移动保护 201 条</span><span class="tag">规则迁移 0</span><span class="tag">缓存未命中 251,879</span></div>
+<div class="row" style="margin-top:8px"><span class="btn">将当前位置全部锁定为人工确认（覆盖旧台账）</span><span class="btn">仅锁定当前手动移动笔记</span><span class="btn">导出锁定清单</span><span class="btn">查看台账 / 解锁</span></div>
+<div class="sec">台账明细（可展开，逐条解锁）</div><table><tr><th>nid</th><th>牌组</th><th>类型</th><th>锁定</th><th></th></tr><tr><td>1797…</td><td>AI智能体::RAG</td><td>manual_external</td><td>🔒</td><td><span class="btn danger">解锁</span></td></tr></table></div>
+</div>
+
+<div class="grid2">
+<div class="card before"><h2>② 第 2 步确认范围 · 旧版</h2>
+<div class="note warn">只能看明细，不能逐条勾选/排除；「一键执行」实际上执行整份预览的全部拟迁；不能改目标；没有「以后此类保留原位」。</div>
+<table><tr><th>当前牌组</th><th>目标牌组</th><th>规则</th><th>分类</th><th>题干</th></tr><tr><td>未分类</td><td>AI智能体::知识库</td><td>rag-move</td><td>RAG</td><td>Guide 知识库切片…</td></tr></table>
+<div class="row" style="margin-top:8px"><span class="btn primary">一键执行</span><span class="btn">导出计划 CSV（全量）</span></div></div>
+
+<div class="card after"><h2>② 第 2 步确认范围 · 新版（批准子集）</h2>
+<div class="row"><span class="btn">勾选当前筛选</span><span class="btn">取消当前筛选</span><span class="btn">全选本页</span><span class="btn">全选自动池</span><span class="btn">清空选择</span><span class="muted">已勾选 93 / 105 · 93 笔记 / 103 卡片</span></div>
+<table><tr><th style="width:26px"></th><th>当前 / 目标（可改）</th><th>规则 / 分池</th><th>分类 · 标签 · 来源</th><th>题干 / 答案摘要 / 理由</th><th>卡</th><th></th></tr>
+<tr><td><span class="chk on"></span></td><td>未分类<br>→ <select><option>AI智能体::知识库</option><option>保留原位</option></select></td><td>rag-move<sub>auto · 得分 92</sub></td><td>RAG<sub>#AI #RAG · kb.md:12</sub></td><td>Guide 知识库切片与 AI 对话消息物理分开<sub>理由：命中题干主干+分类；Top-2：kb-keep</sub></td><td>1</td><td><span class="btn">以后此类保留原位</span></td></tr>
+<tr><td><span class="chk"></span></td><td>未分类<br>→ 解决方案::数据埋点</td><td>埋点-move<sub>review · 默认不勾选</sub></td><td>埋点<sub>#数据</sub></td><td>点击事件如何上报？<sub>理由：题干关键词；Top-2：无</sub></td><td>2</td><td><span class="btn">以后此类保留原位</span></td></tr></table>
+<div class="note warn">已勾选中的复核池：2 条（需人工逐条确认）。执行确认弹窗、preflight、CSV 导出均只针对上述批准子集。</div>
+<div class="sec">跨牌组多卡复核（默认不进自动迁移，不勾选）</div>
+<table><tr><th>nid</th><th>卡片分布</th><th>建议目标</th><th>原因</th></tr><tr><td>1798…</td><td>卡1 → 源牌组A（范围内）<br>卡2 → 保护::专题（保护）</td><td>AI智能体::RAG</td><td>跨牌组多卡（含保护牌组）：默认不自动迁移，请逐卡确认</td></tr></table>
+<div class="row"><span class="btn primary">执行已勾选 93 条（103 卡）</span><span class="btn">导出批准子集 CSV</span></div></div>
+</div>
+
+<div class="grid2">
+<div class="card before"><h2>③ 规则编辑 · 旧版</h2>
+<ul><li>只有 question_regex（旧口径含选项）与全文 exclude_regex；无题干主干/关键词/来源轴/排除作用域。</li><li>无法即时测试一条笔记会命中哪条规则，只能整库扫描。</li><li>「旧版示例」与其他方案无区别，一键执行无额外警告。</li><li>没有恢复内置 v3 官方校准版入口。</li></ul></div>
+<div class="card after"><h2>③ 规则编辑 + 试炼台 · 新版</h2>
+<ul><li>规则表新增：<b>唯一 ID</b>、顺序、分池（auto/review）、预计量（预览后显示）、<b>重叠提醒</b>（匹配数 > 胜出数时显示 +N）。</li><li>编辑弹层支持 schema v2：<code>stem_regex</code> 题干主干、<code>stem_terms_any</code> 任一关键词、<code>stem_context_all</code> 语境词组、<code>exclude_stem_terms</code>、<code>exclude_stem_regex</code>、<code>exclude_category_regex</code>、排除作用域（全文/题干/分类/答案/选项）、来源轴前缀、规则排除前缀、池标记与理由。</li><li>保护前缀：牌组树下拉选择 + 手输，实时显示覆盖牌组数/卡片数；不存在前缀黄字提示。</li></ul>
+<div class="note info"><b>规则试炼台（即时测试器）</b>：粘贴题干/答案/分类/标签/当前牌组 → 命中哪条 / 未命中原因 / 排除词命中片段；支持批量正反例逐行跑分。</div>
+<div class="row"><span class="btn">打开规则试炼台</span><span class="btn">恢复内置 v3 官方校准版（不删自建方案）</span></div>
+<div class="note warn">方案下拉：<b>旧版示例（历史高风险，不推荐执行）</b>；选中后页面橙色警告条，执行前额外二次确认，确认弹窗按钮为「仍要执行旧版示例」。</div></div>
+</div>
+
+<div class="card before" style="margin-bottom:14px"><h2>④ 运行历史 / 回滚 · 旧版</h2>
+<table><tr><th>时间</th><th>方案 / 范围</th><th>迁移</th><th>状态</th><th>校验</th><th>回滚</th><th>操作</th></tr><tr><td>12-28 16:50</td><td>精准归类 v2</td><td>6,151 / 6,151</td><td>成功</td><td>通过</td><td>—</td><td><span class="btn">校验</span><span class="btn danger">回滚</span><span class="btn">目录</span></td></tr></table>
+<div class="note danger">旧版不检查快照是否存在：三次历史 backup_dir 已不存在、快照为空，按钮仍可点，点「回滚」才失败；回滚也不管卡片是否已被手动移动。</div></div>
+
+<div class="card after"><h2>④ 运行历史 / 回滚健康 · 新版</h2>
+<table><tr><th>时间</th><th>方案 / 范围</th><th>迁移</th><th>快照健康</th><th>校验</th><th>回滚</th><th>操作</th></tr>
+<tr><td>12-28 20:10</td><td>精准归类 v3（官方校准版）</td><td>93 / 103 卡</td><td><span class="tag green">快照可用 · 103 卡</span></td><td>通过</td><td>—</td><td><span class="btn">校验</span><span class="btn danger">回滚</span><span class="btn">目录</span><span class="btn">重关联</span></td></tr>
+<tr style="opacity:.8"><td>12-28 16:50</td><td>精准归类 v2</td><td>6,151 / 6,151 卡</td><td><span class="tag badge-missing">快照缺失，不可回滚</span></td><td class="muted">禁用</td><td class="muted">禁用</td><td><span class="btn disabled">校验</span><span class="btn disabled">回滚</span><span class="btn">重关联</span></td></tr></table>
+<div class="note ok">回滚前逐卡预检：只回滚当前仍在该次目标牌组的卡；后来手动/外部移动过的跳过并列清单（最多展示 200 条）。示例：已回滚 101 张，跳过 2 张（手动移动 1、已不存在 1）。</div>
+<div class="row"><span class="btn">清理已回滚旧备份（保留最近 5 个）</span><span class="muted">仅清理 classify/ 下「已回滚且超保留数」目录，清理前弹窗提示影响回滚；缺失快照的历史仍可手动选目录重新关联。</span></div></div>
+</div>
+
+<div class="card" style="margin-top:14px"><h2>验收口径对应</h2><ul>
+<li>真实口径：保护/手动锁定/外部移动/缓存/规则明确保留分开计数；重新分类历史仍跳过保护与手动锁定。</li>
+<li>批准子集：前端每行复选框 + 改目标 + 保留原位草稿规则；执行请求带 included_nids 白名单与 target_overrides，后端 preflight 仅检查批准子集。</li>
+<li>试炼台：调用后端 classify_rule_test（与生产同一套 parse+match+decide），显示命中/未命中原因/排除命中片段与批量跑分。</li>
+<li>回滚健康：history 运行时检查 snapshot.jsonl 非空并回退查找默认备份根；缺失灰徽标 + 禁用按钮；支持手动重关联目录。</li>
+</ul></div>
+</div></body></html>

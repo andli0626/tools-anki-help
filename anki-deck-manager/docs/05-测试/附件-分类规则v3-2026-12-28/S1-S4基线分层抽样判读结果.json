@@ -1,0 +1,484 @@
+{
+  "labeler": "AI 逐条判读复核（基于题干主干+选项参考+来源牌组+目标牌组真实抽样语义，非用户手工标注）",
+  "date": "2026-12-28",
+  "groups": {
+    "S1a": {
+      "n": 80,
+      "c": 70,
+      "s": 7,
+      "w": 3,
+      "c_rate": 0.875,
+      "s_rate": 0.0875,
+      "w_rate": 0.0375,
+      "c_wilson95": [
+        0.785,
+        0.9307
+      ],
+      "w_wilson95": [
+        0.0128,
+        0.1045
+      ]
+    },
+    "S1b": {
+      "n": 184,
+      "c": 155,
+      "s": 24,
+      "w": 5,
+      "c_rate": 0.8424,
+      "s_rate": 0.1304,
+      "w_rate": 0.0272,
+      "c_wilson95": [
+        0.7828,
+        0.888
+      ],
+      "w_wilson95": [
+        0.0117,
+        0.062
+      ]
+    },
+    "S2": {
+      "n": 23,
+      "c": 19,
+      "s": 3,
+      "w": 1,
+      "c_rate": 0.8261,
+      "s_rate": 0.1304,
+      "w_rate": 0.0435,
+      "c_wilson95": [
+        0.6286,
+        0.9302
+      ],
+      "w_wilson95": [
+        0.0077,
+        0.2099
+      ]
+    },
+    "S4a": {
+      "n": 68,
+      "c": 58,
+      "s": 8,
+      "w": 2,
+      "c_rate": 0.8529,
+      "s_rate": 0.1176,
+      "w_rate": 0.0294,
+      "c_wilson95": [
+        0.75,
+        0.9181
+      ],
+      "w_wilson95": [
+        0.0081,
+        0.101
+      ]
+    },
+    "S4b": {
+      "n": 111,
+      "c": 62,
+      "s": 28,
+      "w": 21,
+      "c_rate": 0.5586,
+      "s_rate": 0.2523,
+      "w_rate": 0.1892,
+      "c_wilson95": [
+        0.4658,
+        0.6474
+      ],
+      "w_wilson95": [
+        0.1272,
+        0.272
+      ]
+    },
+    "S1a_v1_decisions": {
+      "moved": 80,
+      "not_move": 0,
+      "c": 70,
+      "s": 7,
+      "w": 3,
+      "c_rate": 0.875,
+      "s_rate": 0.0875,
+      "w_rate": 0.0375,
+      "c_wilson95": [
+        0.785,
+        0.9307
+      ],
+      "w_wilson95": [
+        0.0128,
+        0.1045
+      ]
+    },
+    "S1a_v2_decisions": {
+      "moved": 79,
+      "not_move": 1,
+      "c": 69,
+      "s": 7,
+      "w": 3,
+      "c_rate": 0.8734,
+      "s_rate": 0.0886,
+      "w_rate": 0.038,
+      "c_wilson95": [
+        0.7824,
+        0.9298
+      ],
+      "w_wilson95": [
+        0.013,
+        0.1058
+      ]
+    }
+  },
+  "s1b_by_rule": {
+    "v3-agent-core": {
+      "n": 50,
+      "c": 39,
+      "s": 11,
+      "w": 0,
+      "c_rate": 0.78,
+      "s_rate": 0.22,
+      "w_rate": 0.0,
+      "c_wilson95": [
+        0.6476,
+        0.8725
+      ],
+      "w_wilson95": [
+        0.0,
+        0.0714
+      ],
+      "stratum_population": 714
+    },
+    "v3-dify": {
+      "n": 25,
+      "c": 23,
+      "s": 2,
+      "w": 0,
+      "c_rate": 0.92,
+      "s_rate": 0.08,
+      "w_rate": 0.0,
+      "c_wilson95": [
+        0.7503,
+        0.9778
+      ],
+      "w_wilson95": [
+        0.0,
+        0.1332
+      ],
+      "stratum_population": 43
+    },
+    "v3-harness": {
+      "n": 20,
+      "c": 19,
+      "s": 0,
+      "w": 1,
+      "c_rate": 0.95,
+      "s_rate": 0.0,
+      "w_rate": 0.05,
+      "c_wilson95": [
+        0.7639,
+        0.9911
+      ],
+      "w_wilson95": [
+        0.0089,
+        0.2361
+      ],
+      "stratum_population": 50
+    },
+    "v3-image": {
+      "n": 15,
+      "c": 12,
+      "s": 2,
+      "w": 1,
+      "c_rate": 0.8,
+      "s_rate": 0.1333,
+      "w_rate": 0.0667,
+      "c_wilson95": [
+        0.5481,
+        0.9295
+      ],
+      "w_wilson95": [
+        0.0119,
+        0.2982
+      ],
+      "stratum_population": 63
+    },
+    "v3-kb-rag": {
+      "n": 25,
+      "c": 21,
+      "s": 3,
+      "w": 1,
+      "c_rate": 0.84,
+      "s_rate": 0.12,
+      "w_rate": 0.04,
+      "c_wilson95": [
+        0.6535,
+        0.936
+      ],
+      "w_wilson95": [
+        0.0071,
+        0.1954
+      ],
+      "stratum_population": 59
+    },
+    "v3-prompt": {
+      "n": 20,
+      "c": 17,
+      "s": 3,
+      "w": 0,
+      "c_rate": 0.85,
+      "s_rate": 0.15,
+      "w_rate": 0.0,
+      "c_wilson95": [
+        0.6396,
+        0.9476
+      ],
+      "w_wilson95": [
+        0.0,
+        0.1611
+      ],
+      "stratum_population": 49
+    },
+    "v3-skill": {
+      "n": 10,
+      "c": 10,
+      "s": 0,
+      "w": 0,
+      "c_rate": 1.0,
+      "s_rate": 0.0,
+      "w_rate": 0.0,
+      "c_wilson95": [
+        0.7225,
+        1.0
+      ],
+      "w_wilson95": [
+        0.0,
+        0.2775
+      ],
+      "stratum_population": 32
+    },
+    "v3-video": {
+      "n": 10,
+      "c": 9,
+      "s": 1,
+      "w": 0,
+      "c_rate": 0.9,
+      "s_rate": 0.1,
+      "w_rate": 0.0,
+      "c_wilson95": [
+        0.5958,
+        0.9821
+      ],
+      "w_wilson95": [
+        0.0,
+        0.2775
+      ],
+      "stratum_population": 32
+    },
+    "v3-writing": {
+      "n": 9,
+      "c": 5,
+      "s": 2,
+      "w": 2,
+      "c_rate": 0.5556,
+      "s_rate": 0.2222,
+      "w_rate": 0.2222,
+      "c_wilson95": [
+        0.2666,
+        0.8112
+      ],
+      "w_wilson95": [
+        0.0632,
+        0.5474
+      ],
+      "stratum_population": 9
+    }
+  },
+  "s4b_stratified_weighted": {
+    "population_size": 6330,
+    "unweighted_sample": {
+      "n": 111,
+      "c": 62,
+      "s": 28,
+      "w": 21,
+      "c_rate": 0.5586,
+      "s_rate": 0.2523,
+      "w_rate": 0.1892,
+      "c_wilson95": [
+        0.4658,
+        0.6474
+      ],
+      "w_wilson95": [
+        0.1272,
+        0.272
+      ]
+    },
+    "weighted_c_rate": 0.5399,
+    "weighted_s_rate": 0.2713,
+    "weighted_w_rate": 0.1888,
+    "weighted_c_ci95_normal": [
+      0.4441,
+      0.6357
+    ],
+    "weighted_w_ci95_normal": [
+      0.1126,
+      0.265
+    ],
+    "estimated_counts_in_6330": {
+      "c_keep": 3417,
+      "s_suboptimal": 1717,
+      "w_wrong": 1195
+    },
+    "by_current_deck": {
+      "AI智能体::01-提示词": {
+        "n": 6,
+        "c": 5,
+        "s": 0,
+        "w": 1,
+        "c_rate": 0.8333,
+        "s_rate": 0.0,
+        "w_rate": 0.1667,
+        "c_wilson95": [
+          0.4365,
+          0.9699
+        ],
+        "w_wilson95": [
+          0.0301,
+          0.5635
+        ],
+        "stratum_population": 370
+      },
+      "AI智能体::02-Skills": {
+        "n": 4,
+        "c": 3,
+        "s": 0,
+        "w": 1,
+        "c_rate": 0.75,
+        "s_rate": 0.0,
+        "w_rate": 0.25,
+        "c_wilson95": [
+          0.3006,
+          0.9544
+        ],
+        "w_wilson95": [
+          0.0456,
+          0.6994
+        ],
+        "stratum_population": 198
+      },
+      "AI智能体::03-Harness": {
+        "n": 11,
+        "c": 5,
+        "s": 5,
+        "w": 1,
+        "c_rate": 0.4545,
+        "s_rate": 0.4545,
+        "w_rate": 0.0909,
+        "c_wilson95": [
+          0.2127,
+          0.7199
+        ],
+        "w_wilson95": [
+          0.0162,
+          0.3774
+        ],
+        "stratum_population": 718
+      },
+      "AI智能体::04-智能体": {
+        "n": 78,
+        "c": 40,
+        "s": 22,
+        "w": 16,
+        "c_rate": 0.5128,
+        "s_rate": 0.2821,
+        "w_rate": 0.2051,
+        "c_wilson95": [
+          0.4039,
+          0.6205
+        ],
+        "w_wilson95": [
+          0.1304,
+          0.3075
+        ],
+        "stratum_population": 4909
+      },
+      "管个人::一人公司::AI写作": {
+        "n": 4,
+        "c": 1,
+        "s": 1,
+        "w": 2,
+        "c_rate": 0.25,
+        "s_rate": 0.25,
+        "w_rate": 0.5,
+        "c_wilson95": [
+          0.0456,
+          0.6994
+        ],
+        "w_wilson95": [
+          0.15,
+          0.85
+        ],
+        "stratum_population": 24
+      },
+      "管个人::一人公司::AI生图": {
+        "n": 4,
+        "c": 4,
+        "s": 0,
+        "w": 0,
+        "c_rate": 1.0,
+        "s_rate": 0.0,
+        "w_rate": 0.0,
+        "c_wilson95": [
+          0.5101,
+          1.0
+        ],
+        "w_wilson95": [
+          0.0,
+          0.4899
+        ],
+        "stratum_population": 64
+      },
+      "管个人::一人公司::AI视频": {
+        "n": 4,
+        "c": 4,
+        "s": 0,
+        "w": 0,
+        "c_rate": 1.0,
+        "s_rate": 0.0,
+        "w_rate": 0.0,
+        "c_wilson95": [
+          0.5101,
+          1.0
+        ],
+        "w_wilson95": [
+          0.0,
+          0.4899
+        ],
+        "stratum_population": 47
+      }
+    }
+  },
+  "s1b_stratified_population_estimate": {
+    "population_size": 1051,
+    "weighted_c_rate": 0.8101,
+    "weighted_s_rate": 0.1794,
+    "weighted_w_rate": 0.0105,
+    "weighted_c_ci95_normal": [
+      0.7325,
+      0.8876
+    ],
+    "note": "按 winner_rule 分层抽样并按各层总体规模 N_h 加权的总体比例估计（正态近似区间）"
+  },
+  "s3_recall_estimate": {
+    "population_base_definition": "当前快照非保护、不在7个AI目标子树、未命中v3任何启用规则的笔记（含跨牌组卡按nid计）",
+    "signal_pool_N": 4115,
+    "signal_sample_n": 125,
+    "signal_miss_auto": 5,
+    "signal_miss_auto_rate": 0.04,
+    "signal_miss_review": 3,
+    "nonsignal_pool_N": 176229,
+    "nonsignal_sample_n": 36,
+    "nonsignal_miss_auto": 0,
+    "estimated_total_missed_notes_in_180344": 165,
+    "estimated_missed_ci95": [
+      25,
+      304
+    ],
+    "relative_to_v3_pre_move_1051": null,
+    "note": "信号池仅指 cand_flags 粗信号位命中（含 Cursor 游标/营销/述职等宽噪声），非信号池漏迁率为0；漏迁估计区间较宽，仅作量级参考"
+  }
+}

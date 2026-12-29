@@ -77,20 +77,81 @@ impl Drop for Snapshot {
 pub fn snapshot() -> Result<Snapshot, String> {
     let src = collection_path()?;
     let mut last_err = String::new();
-    // Anki 在运行时会不断写库并周期性做 WAL checkpoint（把 -wal 合并进主库后把主库截断重写、
-    // 再删掉 -wal/-shm）。这一瞬间复制出来的文件可能是 0 字节主库或缺文件，
-    // 直接打开就会报「no such table: decks」「No such file or directory」。
-    // 复制是不可重入的，只能保证「这一次复制的文件彼此自洽」：失败就短暂退避后重来。
+    // 优先走 SQLite 在线 Backup API：由 SQLite 自己处理 WAL 与并发写锁，得到的是一致性快照；
+    // Backup API 失败（例如主库正处于 checkpoint 截断窗口）时退回到「复制主库 + -wal」方案。
     for attempt in 0..6 {
         if attempt > 0 {
             std::thread::sleep(std::time::Duration::from_millis(120 * attempt));
         }
-        match try_snapshot(&src) {
+        match try_backup_snapshot(&src) {
             Ok(snap) => return Ok(snap),
-            Err(e) => last_err = e,
+            Err(e) => {
+                last_err = format!("Backup API：{e}");
+                match try_snapshot(&src) {
+                    Ok(snap) => return Ok(snap),
+                    Err(e2) => last_err = format!("{last_err}；复制回退：{e2}"),
+                }
+            }
         }
     }
-    Err(format!("复制集合失败（已重试 6 次）：{last_err}"))
+    Err(format!("生成集合快照失败（已重试 6 次）：{last_err}"))
+}
+
+/// 用 SQLite Online Backup API 生成只读快照（源库只读打开，绝不写源库 WAL）。
+fn try_backup_snapshot(src: &std::path::Path) -> Result<Snapshot, String> {
+    use rusqlite::backup::Backup;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let tmp = std::env::temp_dir().join(format!("anki-snap-{}-{}", std::process::id(), stamp));
+    fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
+    let fail = |tmp: &std::path::Path, msg: String| {
+        let _ = fs::remove_dir_all(tmp);
+        msg
+    };
+    let to = tmp.join("collection.anki2");
+    let src_conn = match Connection::open_with_flags(
+        src,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) {
+        Ok(c) => c,
+        Err(e) => return Err(fail(&tmp, format!("只读打开源库失败：{e}"))),
+    };
+    let _ = src_conn.busy_timeout(std::time::Duration::from_millis(2500));
+    let mut dst = match Connection::open(&to) {
+        Ok(c) => c,
+        Err(e) => return Err(fail(&tmp, format!("创建快照文件失败：{e}"))),
+    };
+    {
+        let backup = match Backup::new(&src_conn, &mut dst) {
+            Ok(b) => b,
+            Err(e) => return Err(fail(&tmp, format!("初始化备份失败：{e}"))),
+        };
+        if let Err(e) = backup.run_to_completion(256, std::time::Duration::from_millis(0), None) {
+            return Err(fail(&tmp, format!("备份中断：{e}")));
+        }
+    }
+    drop(src_conn);
+    // 快照必须是完整的：quick_check 不是 ok 就重试，避免把半截库当成快照。
+    let qc: String = match dst.query_row("PRAGMA quick_check", [], |r| r.get(0)) {
+        Ok(s) => s,
+        Err(e) => return Err(fail(&tmp, format!("quick_check 失败：{e}"))),
+    };
+    if qc.to_lowercase() != "ok" {
+        return Err(fail(&tmp, format!("quick_check 未通过：{qc}")));
+    }
+    let tables: i64 = dst
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('col','decks','cards')",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| fail(&tmp, format!("副本不可读：{e}")))?;
+    if tables < 3 {
+        return Err(fail(&tmp, "副本缺少核心表（读到的是空库）".into()));
+    }
+    Ok(Snapshot { tmp, conn: dst })
 }
 
 fn try_snapshot(src: &std::path::Path) -> Result<Snapshot, String> {
@@ -730,5 +791,63 @@ mod tests {
         // 真实根牌组只返回自己，交给 Anki 级联删除子树。
         assert_eq!(real_top_decks(&snap, "根乙").unwrap(), vec!["根乙"]);
         assert!(real_top_decks(&snap, "不存在的组").unwrap().is_empty());
+    }
+
+    #[test]
+    fn backup_api_snapshot_is_consistent_and_rejects_broken_source() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let base = std::env::temp_dir().join(format!(
+            "anki-backup-api-test-{}-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos(),
+            SEQ.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&base).unwrap();
+        let good = base.join("good.anki2");
+        {
+            let c = Connection::open(&good).unwrap();
+            c.execute_batch(
+                "PRAGMA journal_mode=WAL;
+                 CREATE TABLE col (id INTEGER PRIMARY KEY, crt INTEGER NOT NULL);
+                 CREATE TABLE decks (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+                 CREATE TABLE cards (id INTEGER PRIMARY KEY, nid INTEGER NOT NULL, did INTEGER NOT NULL);
+                 CREATE TABLE notes (id INTEGER PRIMARY KEY, flds TEXT NOT NULL);
+                 INSERT INTO col VALUES (1, 1700000000);
+                 INSERT INTO decks VALUES (1, '未分类'), (2, '目标');
+                 INSERT INTO notes VALUES (10, 'q'), (11, 'q2');
+                 INSERT INTO cards VALUES (100, 10, 1), (101, 11, 1), (102, 11, 2);",
+            )
+            .unwrap();
+        }
+        // 源库处于 WAL 有未 checkpoint 内容时，Backup API 也应拿到完整一致快照
+        {
+            let c = Connection::open(&good).unwrap();
+            c.execute("INSERT INTO notes VALUES (12, 'wal-only')", []).unwrap();
+        }
+        let snap = try_backup_snapshot(&good).expect("完整源库应备份成功");
+        let notes: i64 = snap.conn.query_row("SELECT count(*) FROM notes", [], |r| r.get(0)).unwrap();
+        let cards: i64 = snap.conn.query_row("SELECT count(*) FROM cards", [], |r| r.get(0)).unwrap();
+        assert_eq!((notes, cards), (3, 3), "WAL 中刚写入的笔记也必须出现在快照中");
+        let qc: String = snap.conn.query_row("PRAGMA quick_check", [], |r| r.get(0)).unwrap();
+        assert_eq!(qc.to_lowercase(), "ok");
+        drop(snap);
+
+        // 缺核心表（只有 col）的库必须被拒绝，不能把半截库当快照
+        let bad = base.join("bad.anki2");
+        {
+            let c = Connection::open(&bad).unwrap();
+            c.execute_batch("CREATE TABLE col (id INTEGER PRIMARY KEY); INSERT INTO col VALUES (1);").unwrap();
+        }
+        let err = match try_backup_snapshot(&bad) {
+            Ok(_) => panic!("缺核心表不应通过校验"),
+            Err(e) => e,
+        };
+        assert!(err.contains("缺少核心表"), "错误应指出缺核心表: {err}");
+        // 根本不是 SQLite 文件时必须报错而不是产出空快照
+        let garbage = base.join("garbage.anki2");
+        fs::write(&garbage, b"this is not a sqlite database").unwrap();
+        assert!(try_backup_snapshot(&garbage).is_err());
+        let _ = fs::remove_dir_all(&base);
     }
 }

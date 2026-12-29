@@ -58,10 +58,180 @@ fn upsert_history(rec: &RunRecord) -> Result<(), String> {
     save_history(&list)
 }
 
+fn snapshot_health(dir: &Path) -> (bool, Option<usize>) {
+    let p = dir.join("snapshot.jsonl");
+    let meta = fs::metadata(&p).ok();
+    match meta {
+        Some(m) if m.len() > 0 => {
+            let count = fs::read_to_string(&p)
+                .map(|raw| raw.lines().filter(|l| !l.trim().is_empty()).count())
+                .ok();
+            match count {
+                Some(n) if n > 0 => (true, Some(n)),
+                _ => (false, None),
+            }
+        }
+        _ => (false, None),
+    }
+}
+
+/// 查找运行快照目录：先记录里的 backup_dir，再回退到当前备份根/默认备份根的同名 run_id 目录。
+fn resolve_backup_dir(rec: &RunRecord) -> Option<PathBuf> {
+    let mut cands: Vec<PathBuf> = Vec::new();
+    if !rec.backup_dir.trim().is_empty() {
+        cands.push(PathBuf::from(rec.backup_dir.trim()));
+    }
+    cands.push(crate::anki::backup_root().join("classify").join(&rec.run_id));
+    if let Ok(home) = std::env::var("HOME") {
+        cands.push(PathBuf::from(home).join("Soft").join("备份anki").join("classify").join(&rec.run_id));
+    }
+    for d in cands {
+        let (ok, _) = snapshot_health(&d);
+        if ok {
+            return Some(d);
+        }
+    }
+    None
+}
+
+fn fill_health(rec: &mut RunRecord) {
+    let resolved = resolve_backup_dir(rec);
+    match resolved {
+        Some(dir) => {
+            let (ok, n) = snapshot_health(&dir);
+            rec.snapshot_available = ok;
+            rec.snapshot_cards = n;
+            rec.resolved_backup_dir = Some(dir.display().to_string());
+        }
+        None => {
+            rec.snapshot_available = false;
+            rec.snapshot_cards = None;
+            rec.resolved_backup_dir = None;
+        }
+    }
+}
+
 pub(crate) fn history() -> Result<Vec<RunRecord>, String> {
     let mut list = read_history_raw()?;
     list.reverse();
+    for rec in list.iter_mut() {
+        fill_health(rec);
+    }
     Ok(list)
+}
+
+/// 手动为历史运行重新关联快照目录（例如备份目录被移动过）。
+pub(crate) fn relink_history(run_id: &str, dir: String) -> Result<RunRecord, String> {
+    let p = PathBuf::from(dir.trim());
+    let (ok, n) = snapshot_health(&p);
+    if !ok {
+        return Err(format!(
+            "所选目录不是有效的运行快照目录（缺少非空的 snapshot.jsonl）：{}",
+            p.display()
+        ));
+    }
+    let mut list = read_history_raw()?;
+    let pos = list
+        .iter()
+        .position(|x| x.run_id == run_id)
+        .ok_or_else(|| "未找到该次运行记录".to_string())?;
+    let abs = fs::canonicalize(&p).unwrap_or(p);
+    list[pos].backup_dir = abs.display().to_string();
+    fill_health(&mut list[pos]);
+    let rec = list[pos].clone();
+    save_history(&list)?;
+    let mut out = rec;
+    out.snapshot_cards = n;
+    Ok(out)
+}
+
+fn dir_size(p: &Path) -> u64 {
+    let mut total = 0u64;
+    if let Ok(rd) = fs::read_dir(p) {
+        for e in rd.flatten() {
+            let path = e.path();
+            if let Ok(md) = e.metadata() {
+                if md.is_dir() {
+                    total += dir_size(&path);
+                } else {
+                    total += md.len();
+                }
+            }
+        }
+    }
+    total
+}
+
+fn cleanup_candidates(keep_rolled_back: usize) -> Result<super::BackupCleanupPreview, String> {
+    let root = crate::anki::backup_root().join("classify");
+    let root_str = root.display().to_string();
+    let total_dirs = fs::read_dir(&root)
+        .map(|rd| rd.filter_map(|e| e.ok()).filter(|e| e.path().is_dir()).count())
+        .unwrap_or(0);
+    let list = read_history_raw()?;
+    // 只清理「已回滚、目录存在且位于 classify/ 下」的运行；保留最新的 keep 个已回滚目录
+    let mut rolled: Vec<(RunRecord, PathBuf, u64)> = Vec::new();
+    for rec in list {
+        if !rec.rolled_back {
+            continue;
+        }
+        let dir = resolve_backup_dir(&rec).unwrap_or_else(|| PathBuf::from(&rec.backup_dir));
+        let is_under_root = dir.starts_with(&root);
+        if dir.is_dir() && is_under_root {
+            let size = dir_size(&dir);
+            rolled.push((rec, dir, size));
+        }
+    }
+    rolled.sort_by(|a, b| {
+        let ka = a.0.rolled_back_at.clone().unwrap_or_else(|| a.0.created_at.clone());
+        let kb = b.0.rolled_back_at.clone().unwrap_or_else(|| b.0.created_at.clone());
+        kb.cmp(&ka)
+    });
+    let mut candidates = Vec::new();
+    let mut reclaimable = 0u64;
+    for (i, (rec, dir, size)) in rolled.into_iter().enumerate() {
+        let keep = i < keep_rolled_back;
+        if keep {
+            continue;
+        }
+        reclaimable += size;
+        candidates.push(super::BackupCleanupCandidate {
+            run_id: rec.run_id.clone(),
+            backup_dir: dir.display().to_string(),
+            created_at: rec.created_at.clone(),
+            rolled_back: rec.rolled_back,
+            exists: true,
+            size_bytes: size,
+        });
+    }
+    Ok(super::BackupCleanupPreview {
+        classify_root: root_str,
+        keep_rolled_back,
+        total_dirs,
+        candidates,
+        reclaimable_bytes: reclaimable,
+    })
+}
+
+pub(crate) fn cleanup_preview(keep_rolled_back: usize) -> Result<super::BackupCleanupPreview, String> {
+    cleanup_candidates(keep_rolled_back.max(0))
+}
+
+pub(crate) fn cleanup_run(keep_rolled_back: usize) -> Result<super::CleanupResult, String> {
+    let preview = cleanup_candidates(keep_rolled_back.max(0))?;
+    let mut removed = 0usize;
+    let mut freed = 0u64;
+    let mut errors = Vec::new();
+    for c in preview.candidates {
+        match fs::remove_dir_all(&c.backup_dir) {
+            Ok(_) => {
+                removed += 1;
+                freed += c.size_bytes;
+            }
+            Err(e) => errors.push(format!("{}：{}", c.backup_dir, e)),
+        }
+    }
+    Ok(super::CleanupResult { removed_dirs: removed, freed_bytes: freed, errors })
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -464,7 +634,12 @@ pub(crate) fn verify_run(run_id: &str) -> Result<VerifyResult, String> {
     if rec.rolled_back {
         return Err("该次运行已经回滚，不能再按迁移目标校验；如需重新检查请重新预览。".into());
     }
-    let dir = PathBuf::from(&rec.backup_dir);
+    let dir = resolve_backup_dir(&rec).ok_or_else(|| {
+        format!(
+            "快照缺失，不可校验：找不到非空的 {}/snapshot.jsonl（记录目录：{}）。请重新指定快照目录关联后再试。",
+            rec.run_id, rec.backup_dir
+        )
+    })?;
     let meta = read_meta(&dir)?;
     let res = verify_core(&dir, meta.notes_before, meta.cards_before)?;
     let _ = fs::write(
@@ -540,6 +715,51 @@ pub(crate) async fn execute(app: AppHandle, req: ExecuteRequest) -> Result<RunRe
     result
 }
 
+/// 只保留用户明确批准的条目，并应用「逐条改目标」：
+/// - included_nids 非空时以其为白名单（必须全部存在于当前预览，防止旧界面提交过期 nid）
+/// - excluded_nids 额外排除
+/// - target_overrides 可改到任一既有牌组；`__keep__` 表示保留原位（从迁移集移除）
+fn build_effective_job(job: &Job, req: &ExecuteRequest) -> Result<Job, String> {
+    let all_nids: HashSet<i64> = job.entries.iter().map(|e| e.row.nid).collect();
+    let included: HashSet<i64> = req.included_nids.iter().copied().collect();
+    if !included.is_empty() {
+        let unknown: Vec<i64> = included.iter().filter(|n| !all_nids.contains(n)).copied().collect();
+        if !unknown.is_empty() {
+            return Err(format!(
+                "批准执行的清单中有 {} 条笔记不在当前预览里（可能已过期），请重新预览后再确认：{}",
+                unknown.len(),
+                unknown.iter().take(5).map(|n| n.to_string()).collect::<Vec<_>>().join("、")
+            ));
+        }
+    }
+    let excluded: HashSet<i64> = req.excluded_nids.iter().copied().collect();
+    let mut entries = Vec::new();
+    for e in &job.entries {
+        let nid = e.row.nid;
+        if !included.is_empty() && !included.contains(&nid) {
+            continue;
+        }
+        if excluded.contains(&nid) {
+            continue;
+        }
+        let mut e2 = e.clone();
+        if let Some(t) = req.target_overrides.get(&nid) {
+            let t = t.trim();
+            if t == KEEP_TARGET {
+                // 逐条改为「保留原位」→ 不迁移
+                continue;
+            }
+            if !t.is_empty() {
+                e2.row.target_deck = t.to_string();
+            }
+        }
+        entries.push(e2);
+    }
+    let mut eff = job.clone();
+    eff.entries = entries;
+    Ok(eff)
+}
+
 async fn execute_inner(app: Option<&AppHandle>, req: ExecuteRequest) -> Result<RunRecord, String> {
     let job: Job = {
         let g = engine::jobs().lock().map_err(|e| e.to_string())?;
@@ -550,16 +770,14 @@ async fn execute_inner(app: Option<&AppHandle>, req: ExecuteRequest) -> Result<R
     if job.entries.is_empty() {
         return Err("没有需要迁移的笔记，无需执行".into());
     }
-    if !job.summary.missing_targets.is_empty() {
-        return Err(format!(
-            "预览中存在缺失目标牌组：{}。请先创建目标牌组或修正规则并重新预览后再执行。",
-            job.summary.missing_targets.join("、")
-        ));
+    let effective = build_effective_job(&job, &req)?;
+    if effective.entries.is_empty() {
+        return Err("已批准的迁移列表为空：请至少勾选一条要迁移的笔记（或取消「保留原位」）后再执行。".into());
     }
     ac_ready().await?;
 
-    emit_progress(app, "preflight", 0, job.entries.len(), 0, "执行前校验中…");
-    let job_pre = job.clone();
+    emit_progress(app, "preflight", 0, effective.entries.len(), 0, "执行前校验中（仅校验已批准的笔记）…");
+    let job_pre = effective.clone();
     let pre = tauri::async_runtime::spawn_blocking(move || preflight(&job_pre))
         .await
         .map_err(|e| e.to_string())??;
@@ -567,8 +785,8 @@ async fn execute_inner(app: Option<&AppHandle>, req: ExecuteRequest) -> Result<R
     let run_id = new_run_id();
     let run_dir = crate::anki::backup_root().join("classify").join(&run_id);
     let created_at = now_iso();
-    let planned_notes = job.entries.len();
-    let planned_cards: usize = job.entries.iter().map(|e| e.row.cards).sum();
+    let planned_notes = effective.entries.len();
+    let planned_cards: usize = pre.snap_cards.len();
     let meta = RunMeta {
         run_id: run_id.clone(),
         created_at: created_at.clone(),
@@ -579,7 +797,7 @@ async fn execute_inner(app: Option<&AppHandle>, req: ExecuteRequest) -> Result<R
     };
 
     emit_progress(app, "backup", 0, planned_cards, 0, "正在备份整库并写入卡片快照…");
-    let job_b = job.clone();
+    let job_b = effective.clone();
     let meta_b = meta.clone();
     let dir_b = run_dir.clone();
     let snap_b = pre.snap_cards.clone();
@@ -589,6 +807,52 @@ async fn execute_inner(app: Option<&AppHandle>, req: ExecuteRequest) -> Result<R
     })
     .await
     .map_err(|e| e.to_string())??;
+
+    // 以预检后的实际卡片映射生成本轮台账标记：
+    // - 迁移行：使用目标 did 计算「执行后卡片摘要」，覆盖目标 or 规则原目标都一致
+    // - 保留行：沿用引擎的 rule_kept 标记
+    let mut eff_marks: Vec<LedgerMark> = Vec::new();
+    let orig_version: HashMap<i64, String> = job
+        .ledger_marks
+        .iter()
+        .filter(|m| m.kind == super::ledger::KIND_RULE_MOVED)
+        .map(|m| (m.nid, m.rule_set_version.clone()))
+        .collect();
+    let mut moved_cards_by_nid: HashMap<i64, Vec<(i64, i64)>> = HashMap::new();
+    for sc in &pre.snap_cards {
+        moved_cards_by_nid.entry(sc.nid).or_default().push((sc.cid, sc.new_did));
+    }
+    for e in &effective.entries {
+        let nid = e.row.nid;
+        let cards = moved_cards_by_nid.get(&nid).cloned().unwrap_or_default();
+        // 若用户逐条改到其他目标，原标记摘要不再适用；按实际 new_did 重新计算
+        let override_changed = req
+            .target_overrides
+            .get(&nid)
+            .map(|t| !t.trim().is_empty() && t.trim() != e.row.target_deck)
+            .unwrap_or(false);
+        let _ = override_changed;
+        eff_marks.push(LedgerMark {
+            nid,
+            deck: e.row.target_deck.clone(),
+            kind: super::ledger::KIND_RULE_MOVED,
+            card_sig: super::ledger::card_sig(&cards),
+            rule_id: e.row.rule_id.clone(),
+            rule_set_version: orig_version.get(&nid).cloned().unwrap_or_default(),
+            locked: false,
+        });
+    }
+    for m in &job.ledger_marks {
+        if m.kind == super::ledger::KIND_RULE_KEPT {
+            eff_marks.push(m.clone());
+        }
+    }
+    let before_nids: Vec<i64> = eff_marks.iter().map(|m| m.nid).collect();
+    let dir_l = run_dir.clone();
+    emit_progress(app, "backup", 0, planned_cards, 0, "正在保存执行前台账行（用于回滚恢复）…");
+    tauri::async_runtime::spawn_blocking(move || super::ledger::snapshot_before(&dir_l, &before_nids))
+        .await
+        .map_err(|e| e.to_string())??;
 
     let total_cards = planned_cards;
     let mut done = 0usize;
@@ -685,7 +949,7 @@ async fn execute_inner(app: Option<&AppHandle>, req: ExecuteRequest) -> Result<R
     // 迁移的笔记记为目标牌组（下次默认跳过），规则明确保留的笔记记为当前牌组。
     let mut ledger_note: Option<String> = None;
     if status == "success" && verify.as_ref().map(|v| v.ok).unwrap_or(false) {
-        match super::ledger::apply_marks(&run_id, &job.ledger_marks) {
+        match super::ledger::apply_marks(&run_id, &eff_marks) {
             Ok(n) => {
                 ledger_note = Some(format!("台账已记录 {n} 条（下次扫描默认跳过已明确分类的笔记）"));
             }
@@ -720,6 +984,11 @@ async fn execute_inner(app: Option<&AppHandle>, req: ExecuteRequest) -> Result<R
         sync_after: req.sync_after,
         sync_ok,
         sync_error,
+        snapshot_available: true,
+        snapshot_cards: Some(planned_cards),
+        resolved_backup_dir: Some(run_dir.display().to_string()),
+        approved_notes: Some(planned_notes),
+        approved_cards: Some(planned_cards),
     };
     upsert_history(&record)?;
     let _ = fs::write(
@@ -833,15 +1102,70 @@ async fn rollback_inner(
     if list[pos].rolled_back {
         return Err("该次运行已经回滚过".into());
     }
-    let run_dir = PathBuf::from(&list[pos].backup_dir);
+    let run_dir = resolve_backup_dir(&list[pos]).ok_or_else(|| {
+        format!(
+            "快照缺失，不可回滚：找不到非空的 {}/snapshot.jsonl（记录目录：{}）。可在运行历史里重新指定快照目录关联后再试。",
+            run_id, list[pos].backup_dir
+        )
+    })?;
     let snap_cards = read_snapshot_file(&run_dir)?;
     ac_ready().await?;
 
-    let mut by_old: BTreeMap<String, Vec<i64>> = BTreeMap::new();
+    // 回滚前逐卡预检：只回滚「当前仍在这次运行的目标牌组」的卡片；
+    // 后来被手动/外部移到其他牌组的、或已不存在的卡片跳过并列清单，绝不把用户后来自行移动的卡搬回去。
+    let live_snap = collection::snapshot()?;
+    let deck_db = collection::deck_map(&live_snap)?;
+    let ui_by_did: HashMap<i64, String> = deck_db
+        .iter()
+        .map(|(id, n)| (*id, n.replace('\u{1f}', "::")))
+        .collect();
+    let live = load_all_cards(&live_snap.conn)?;
+    let total = snap_cards.len();
+    let mut eligible: Vec<SnapCard> = Vec::new();
+    let mut skipped_manual = 0usize;
+    let mut skipped_missing = 0usize;
+    let mut skipped_items: Vec<super::RollbackSkipItem> = Vec::new();
     for c in &snap_cards {
+        match live.get(&c.cid) {
+            None => {
+                skipped_missing += 1;
+                if skipped_items.len() < 200 {
+                    skipped_items.push(super::RollbackSkipItem {
+                        cid: c.cid,
+                        nid: c.nid,
+                        expected_deck: c.new_name.clone(),
+                        current_deck: "(卡片不存在)".into(),
+                        reason: "卡片已不存在（可能已删除）".into(),
+                    });
+                }
+            }
+            Some(lc) => {
+                if lc.did != c.new_did {
+                    skipped_manual += 1;
+                    if skipped_items.len() < 200 {
+                        skipped_items.push(super::RollbackSkipItem {
+                            cid: c.cid,
+                            nid: c.nid,
+                            expected_deck: c.new_name.clone(),
+                            current_deck: ui_by_did
+                                .get(&lc.did)
+                                .cloned()
+                                .unwrap_or_else(|| "(未知牌组)".into()),
+                            reason: "当前已不在该次运行的目标牌组（之后被手动/外部移动），跳过".into(),
+                        });
+                    }
+                } else {
+                    eligible.push(c.clone());
+                }
+            }
+        }
+    }
+    let eligible_total = eligible.len();
+
+    let mut by_old: BTreeMap<String, Vec<i64>> = BTreeMap::new();
+    for c in &eligible {
         by_old.entry(c.old_name.clone()).or_default().push(c.cid);
     }
-    let total = snap_cards.len();
     let mut done = 0usize;
     let mut first_err: Option<String> = None;
     let mut cancelled = false;
@@ -883,9 +1207,9 @@ async fn rollback_inner(
                 app,
                 "rollback",
                 done,
-                total,
-                total.saturating_sub(done),
-                &format!("回滚到「{}」", old_deck),
+                eligible_total,
+                eligible_total.saturating_sub(done),
+                &format!("回滚到「{}」（跳过 {} 张）", old_deck, skipped_manual + skipped_missing),
             );
             if !ok {
                 break 'outer;
@@ -893,8 +1217,8 @@ async fn rollback_inner(
             tokio::time::sleep(Duration::from_millis(30)).await;
         }
     }
-    let failed = total.saturating_sub(done);
-    let sync_msg = if sync_after && failed == 0 {
+    let failed = eligible_total.saturating_sub(done);
+    let sync_msg = if sync_after && failed == 0 && done > 0 {
         match crate::anki::ac("sync", serde_json::json!({})).await {
             Ok(_) => "，已同步到当前同步服务",
             Err(_) => "，但同步到当前服务失败（不影响本地回滚）",
@@ -902,20 +1226,42 @@ async fn rollback_inner(
     } else {
         ""
     };
+    let skip_note = if skipped_manual + skipped_missing > 0 {
+        format!(
+            "；跳过 {} 张（已手动/外部移动 {} 张、已不存在 {} 张）",
+            skipped_manual + skipped_missing,
+            skipped_manual,
+            skipped_missing
+        )
+    } else {
+        String::new()
+    };
     if failed == 0 {
         let now = now_iso();
         let rec = &mut list[pos];
         rec.rolled_back = true;
-        rec.rolled_back_at = Some(now);
+        rec.rolled_back_at = Some(now.clone());
         save_history(&list)?;
-        // 清掉本次运行写入的台账记录，回滚后的笔记下次会重新参与匹配（手动基线不受影响）
-        let _ = super::ledger::delete_run(run_id);
+        // 回滚成功：删除本轮写入的台账行，并恢复执行前保存的旧行（ledger_before.jsonl）
+        let restored = match super::ledger::restore_run(&run_dir, run_id) {
+            Ok(n) => n,
+            Err(e) => {
+                // 台账恢复失败不应推翻已经完成的卡片回滚，但要在日志与结果里明示
+                first_err = Some(format!("卡片已回滚，但恢复台账旧行失败：{e}"));
+                0
+            }
+        };
         let rb = serde_json::json!({
             "run_id": run_id,
             "at": now_iso(),
             "total_cards": total,
+            "eligible_cards": eligible_total,
             "done_cards": done,
             "failed_cards": failed,
+            "skipped_manual_cards": skipped_manual,
+            "skipped_missing_cards": skipped_missing,
+            "skipped_items": skipped_items,
+            "restored_ledger_rows": restored,
         });
         let _ = fs::write(
             run_dir.join("rollback_result.json"),
@@ -925,29 +1271,36 @@ async fn rollback_inner(
             LOG_ROLLBACK_ACTION,
             &format!("{} · 运行 {}", list[pos].rule_set_name, run_id),
             done as i64,
-            "成功回滚",
+            &format!("成功回滚 {} 张{}", done, skip_note),
         );
         emit_refresh(app);
-        emit_progress(app, "done", done, total, 0, "回滚完成");
+        emit_progress(app, "done", done, eligible_total, 0, "回滚完成");
+        let summary = if let Some(e) = &first_err {
+            format!("已按快照回滚 {} 张卡片到原牌组{}{}（{}）", done, if done > 0 { sync_msg } else { "" }, skip_note, e)
+        } else {
+            format!("已按快照回滚 {} 张卡片到原牌组{}{}", done, if done > 0 { sync_msg } else { "" }, skip_note)
+        };
         Ok(RollbackResult {
             run_id: run_id.to_string(),
             total_cards: total,
             done_cards: done,
             failed_cards: 0,
-            error: None,
-            summary: format!(
-                "已按快照回滚 {} 张卡片到原牌组{}",
-                done, sync_msg
-            ),
+            skipped_manual_cards: skipped_manual,
+            skipped_missing_cards: skipped_missing,
+            skipped_items,
+            restored_ledger_rows: restored,
+            error: first_err,
+            summary,
         })
     } else {
         let msg = if cancelled {
             "回滚已取消（尚未完成，可重新执行回滚）".to_string()
         } else {
             format!(
-                "回滚未完成：成功 {} 张 / 失败 {} 张{}",
+                "回滚未完成：成功 {} 张 / 失败 {} 张{}{}",
                 done,
                 failed,
+                skip_note,
                 first_err
                     .as_ref()
                     .map(|e| format!("（{}）", e))
@@ -955,12 +1308,16 @@ async fn rollback_inner(
             )
         };
         emit_refresh(app);
-        emit_progress(app, "done", done, total, failed, &msg);
+        emit_progress(app, "done", done, eligible_total, failed, &msg);
         Ok(RollbackResult {
             run_id: run_id.to_string(),
             total_cards: total,
             done_cards: done,
             failed_cards: failed,
+            skipped_manual_cards: skipped_manual,
+            skipped_missing_cards: skipped_missing,
+            skipped_items,
+            restored_ledger_rows: 0,
             error: Some(msg.clone()),
             summary: msg,
         })
@@ -978,5 +1335,178 @@ mod tests {
         assert!(!cids_match_plan(&[101, 102], &[101, 102, 103]));
         assert!(!cids_match_plan(&[101, 102], &[101, 103]));
         assert!(!cids_match_plan(&[], &[1]));
+    }
+
+    fn plan_entry(nid: i64, target: &str) -> engine::PlanEntry {
+        engine::PlanEntry {
+            row: PlanRow {
+                nid,
+                current_deck: "未分类".into(),
+                target_deck: target.into(),
+                rule_id: format!("r{nid}"),
+                rule_name: "规则".into(),
+                category: "分类".into(),
+                question: "题".into(),
+                stem: "题".into(),
+                answer_preview: String::new(),
+                tags: String::new(),
+                source_text: String::new(),
+                book: String::new(),
+                chapter: String::new(),
+                cards: 1,
+                pool: "auto".into(),
+                score: 0,
+                reason: String::new(),
+                other_rules: Vec::new(),
+            },
+            card_ids: vec![nid * 10],
+        }
+    }
+
+    fn mk_job(nids: &[i64]) -> Job {
+        let entries: Vec<_> = nids
+            .iter()
+            .map(|n| plan_entry(*n, if *n == 2 { "目标B" } else { "目标A" }))
+            .collect();
+        Job { summary: Default::default(), entries, ledger_marks: Vec::new() }
+    }
+
+    #[test]
+    fn build_effective_job_honors_approved_subset_overrides_and_keep() {
+        let job = mk_job(&[1, 2, 3]);
+        // 空 included/excluded 兼容旧客户端：保持全部
+        let all = build_effective_job(&job, &ExecuteRequest { job_id: "j".into(), sync_after: false, included_nids: vec![], excluded_nids: vec![], target_overrides: Default::default() }).unwrap();
+        assert_eq!(all.entries.len(), 3);
+        // 只批准 1、2，并排除 2
+        let sub = build_effective_job(&job, &ExecuteRequest { job_id: "j".into(), sync_after: false, included_nids: vec![1, 2], excluded_nids: vec![2], target_overrides: Default::default() }).unwrap();
+        assert_eq!(sub.entries.iter().map(|e| e.row.nid).collect::<Vec<_>>(), vec![1]);
+        // 逐条改目标：1 改到新目标；2 改为 __keep__ 保留原位（移出迁移集）；3 未批准不执行
+        let mut ov = BTreeMap::new();
+        ov.insert(1, "新目标".to_string());
+        ov.insert(2, "__keep__".to_string());
+        let eff = build_effective_job(&job, &ExecuteRequest { job_id: "j".into(), sync_after: false, included_nids: vec![1, 2, 3], excluded_nids: vec![], target_overrides: ov }).unwrap();
+        assert_eq!(eff.entries.len(), 2);
+        assert_eq!(eff.entries.iter().find(|e| e.row.nid == 1).unwrap().row.target_deck, "新目标");
+        assert!(eff.entries.iter().all(|e| e.row.nid != 2), "__keep__ 必须移出迁移集");
+        assert_eq!(eff.entries.iter().find(|e| e.row.nid == 3).unwrap().row.target_deck, "目标A");
+        // 批准清单包含不在当前预览的 nid（预览已过期）必须报错
+        let err = match build_effective_job(&job, &ExecuteRequest { job_id: "j".into(), sync_after: false, included_nids: vec![1, 99], excluded_nids: vec![], target_overrides: Default::default() }) {
+            Ok(_) => panic!("批准清单包含未知 nid 必须报错"),
+            Err(e) => e,
+        };
+        assert!(err.contains("99") && err.contains("重新预览"), "错误应指出过期 nid 并要求重新预览: {err}");
+        // 原始 job 不能被就地修改
+        assert_eq!(job.entries[0].row.target_deck, "目标A");
+    }
+
+    fn run_rec(run_id: &str, backup_dir: &str, rolled: bool, rolled_at: Option<&str>) -> RunRecord {
+        RunRecord {
+            run_id: run_id.into(),
+            created_at: "2026-12-01T00:00:00+08:00".into(),
+            finished_at: "2026-12-01T00:00:01+08:00".into(),
+            rule_set_name: "v3".into(),
+            source_decks: vec!["未分类".into()],
+            include_children: true,
+            scanned_notes: 10,
+            planned_notes: 3,
+            planned_cards: 3,
+            done_cards: if rolled { 0 } else { 3 },
+            failed_cards: 0,
+            status: "done".into(),
+            error: None,
+            backup_dir: backup_dir.into(),
+            verified: Some(true),
+            verify_summary: None,
+            rolled_back: rolled,
+            rolled_back_at: rolled_at.map(|s| s.to_string()),
+            sync_after: false,
+            sync_ok: None,
+            sync_error: None,
+            snapshot_available: false,
+            snapshot_cards: None,
+            resolved_backup_dir: None,
+            approved_notes: Some(3),
+            approved_cards: Some(3),
+        }
+    }
+
+    fn with_temp_apply_env<T>(tag: &str, f: impl FnOnce(&std::path::Path) -> T) -> T {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let _g = crate::classify::TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev_s = std::env::var("ANKIHUB_SETTINGS_DIR").ok();
+        let prev_b = std::env::var("ANKIHUB_BACKUP_DIR").ok();
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("ankihub-apply-test-{tag}-{}-{}-{}", std::process::id(), stamp, SEQ.fetch_add(1, Ordering::Relaxed)));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("settings")).unwrap();
+        fs::create_dir_all(dir.join("backups")).unwrap();
+        std::env::set_var("ANKIHUB_SETTINGS_DIR", dir.join("settings"));
+        std::env::set_var("ANKIHUB_BACKUP_DIR", dir.join("backups"));
+        let out = f(&dir);
+        match prev_s { Some(v) => std::env::set_var("ANKIHUB_SETTINGS_DIR", v), None => std::env::remove_var("ANKIHUB_SETTINGS_DIR") }
+        match prev_b { Some(v) => std::env::set_var("ANKIHUB_BACKUP_DIR", v), None => std::env::remove_var("ANKIHUB_BACKUP_DIR") }
+        let _ = fs::remove_dir_all(&dir);
+        out
+    }
+
+    fn write_snap(dir: &std::path::Path, lines: usize) {
+        fs::create_dir_all(dir).unwrap();
+        let mut out = String::new();
+        for i in 0..lines {
+            out.push_str(&format!("{{\"cid\":{}}}\n", i + 1));
+        }
+        fs::write(dir.join("snapshot.jsonl"), out).unwrap();
+    }
+
+    #[test]
+    fn history_health_relink_and_cleanup_only_rolled_back_under_root_beyond_keep() {
+        with_temp_apply_env("cleanup", |dir| {
+            let root = dir.join("backups").join("classify");
+            let old_dir = root.join("run-old");
+            let keep_dir = root.join("run-keep");
+            let unrolled_dir = root.join("run-unrolled");
+            let missing_record_dir = root.join("run-moved-away");
+            let moved_to = dir.join("moved").join("run-moved-away");
+            write_snap(&old_dir, 2);
+            write_snap(&keep_dir, 2);
+            write_snap(&unrolled_dir, 2);
+            write_snap(&moved_to, 3);
+
+            save_history(&[
+                run_rec("run-old", &old_dir.display().to_string(), true, Some("2026-12-01T10:00:00+08:00")),
+                run_rec("run-keep", &keep_dir.display().to_string(), true, Some("2026-12-02T10:00:00+08:00")),
+                run_rec("run-unrolled", &unrolled_dir.display().to_string(), false, None),
+                run_rec("run-moved-away", &missing_record_dir.display().to_string(), true, Some("2026-12-03T10:00:00+08:00")),
+            ])
+            .unwrap();
+
+            let hist = history().unwrap();
+            let by = |id: &str| hist.iter().find(|r| r.run_id == id).unwrap();
+            assert!(by("run-old").snapshot_available && by("run-old").snapshot_cards == Some(2));
+            assert!(!by("run-moved-away").snapshot_available, "记录目录不存在且回退目录也没有快照时必须报缺失");
+            assert!(by("run-moved-away").resolved_backup_dir.is_none());
+
+            // 重关联：无效目录报错；有效目录写回并健康
+            let bad = relink_history("run-moved-away", dir.join("no-such-dir").display().to_string()).unwrap_err();
+            assert!(bad.contains("snapshot.jsonl"), "错误应说明缺少 snapshot.jsonl: {bad}");
+            let relinked = relink_history("run-moved-away", moved_to.display().to_string()).unwrap();
+            assert!(relinked.snapshot_available);
+            assert_eq!(relinked.snapshot_cards, Some(3));
+            let hist2 = history().unwrap();
+            let rel = hist2.iter().find(|r| r.run_id == "run-moved-away").unwrap();
+            assert!(rel.snapshot_available && rel.snapshot_cards == Some(3));
+            // moved_to 不在 classify/ 根下 → 不参与清理；剩下 root 下已回滚的 old/keep，保留最新 1 个 → 只清 old
+            let prev = cleanup_preview(1).unwrap();
+            assert_eq!(prev.candidates.len(), 1, "应只候选 run-old: {:?}", prev.candidates);
+            assert_eq!(prev.candidates[0].run_id, "run-old");
+            let res = cleanup_run(1).unwrap();
+            assert_eq!(res.removed_dirs, 1);
+            assert!(!old_dir.exists(), "超过保留数的已回滚目录应被删除");
+            assert!(keep_dir.exists(), "保留数内最新已回滚目录不能删除");
+            assert!(unrolled_dir.exists(), "未回滚目录绝不能删除");
+            assert!(moved_to.exists(), "不在 classify 根下的目录绝不能删除");
+            assert!(res.errors.is_empty());
+        });
     }
 }

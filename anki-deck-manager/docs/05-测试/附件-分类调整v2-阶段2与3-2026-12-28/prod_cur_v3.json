@@ -1,0 +1,874 @@
+{
+  "all_review": false,
+  "auto_pool_notes": 104,
+  "by_rule": {
+    "v3-dify": 22,
+    "v3-kb-rag": 78,
+    "v3-prompt": 3,
+    "v3-writing": 1
+  },
+  "by_target": {
+    "AI智能体::01-提示词": 3,
+    "AI智能体::04-智能体::三方平台::Dify": 22,
+    "AI智能体::04-智能体::知识库": 78,
+    "管个人::一人公司::AI写作": 1
+  },
+  "cross_deck_notes": 0,
+  "db": "/Volumes/SanDis1TB/anki笔记/90-备份/classify/forensic/current_snapshot.anki2",
+  "elapsed_ms": 4733,
+  "entries": [
+    {
+      "cards": 1,
+      "current": "AI全栈开发::03-开发::后端",
+      "nid": 1740555968453,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈开发::03-开发::后端",
+      "nid": 1740556030261,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::产品经理",
+      "nid": 1740732675868,
+      "pool": "auto",
+      "rule_id": "v3-dify",
+      "target": "AI智能体::04-智能体::三方平台::Dify"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::产品经理",
+      "nid": 1740789865958,
+      "pool": "auto",
+      "rule_id": "v3-dify",
+      "target": "AI智能体::04-智能体::三方平台::Dify"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::产品经理",
+      "nid": 1740790135471,
+      "pool": "auto",
+      "rule_id": "v3-dify",
+      "target": "AI智能体::04-智能体::三方平台::Dify"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::产品经理",
+      "nid": 1741142104040,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::产品经理",
+      "nid": 1741142153851,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::产品经理",
+      "nid": 1742550096300,
+      "pool": "auto",
+      "rule_id": "v3-dify",
+      "target": "AI智能体::04-智能体::三方平台::Dify"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::产品经理",
+      "nid": 1742550137212,
+      "pool": "auto",
+      "rule_id": "v3-dify",
+      "target": "AI智能体::04-智能体::三方平台::Dify"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::产品经理",
+      "nid": 1742550160145,
+      "pool": "auto",
+      "rule_id": "v3-dify",
+      "target": "AI智能体::04-智能体::三方平台::Dify"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::产品经理",
+      "nid": 1742550217923,
+      "pool": "auto",
+      "rule_id": "v3-dify",
+      "target": "AI智能体::04-智能体::三方平台::Dify"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::产品经理",
+      "nid": 1742550260394,
+      "pool": "auto",
+      "rule_id": "v3-dify",
+      "target": "AI智能体::04-智能体::三方平台::Dify"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::产品经理",
+      "nid": 1742550309241,
+      "pool": "auto",
+      "rule_id": "v3-dify",
+      "target": "AI智能体::04-智能体::三方平台::Dify"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::产品经理",
+      "nid": 1742551047832,
+      "pool": "auto",
+      "rule_id": "v3-dify",
+      "target": "AI智能体::04-智能体::三方平台::Dify"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::产品经理",
+      "nid": 1742551075784,
+      "pool": "auto",
+      "rule_id": "v3-dify",
+      "target": "AI智能体::04-智能体::三方平台::Dify"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::产品经理",
+      "nid": 1742551127914,
+      "pool": "auto",
+      "rule_id": "v3-dify",
+      "target": "AI智能体::04-智能体::三方平台::Dify"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::产品经理",
+      "nid": 1742551152972,
+      "pool": "auto",
+      "rule_id": "v3-dify",
+      "target": "AI智能体::04-智能体::三方平台::Dify"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::产品经理",
+      "nid": 1742551233800,
+      "pool": "auto",
+      "rule_id": "v3-dify",
+      "target": "AI智能体::04-智能体::三方平台::Dify"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::产品经理",
+      "nid": 1742871065953,
+      "pool": "auto",
+      "rule_id": "v3-dify",
+      "target": "AI智能体::04-智能体::三方平台::Dify"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈开发::03-开发::前端::M8",
+      "nid": 1745023689090,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::产品经理",
+      "nid": 1747186754082,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈开发::03-开发::后端",
+      "nid": 1758889012699,
+      "pool": "auto",
+      "rule_id": "v3-dify",
+      "target": "AI智能体::04-智能体::三方平台::Dify"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::产品经理",
+      "nid": 1776837166346,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "管个人",
+      "nid": 1779259584651,
+      "pool": "auto",
+      "rule_id": "v3-dify",
+      "target": "AI智能体::04-智能体::三方平台::Dify"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::产品经理",
+      "nid": 1779263131176,
+      "pool": "auto",
+      "rule_id": "v3-dify",
+      "target": "AI智能体::04-智能体::三方平台::Dify"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::产品经理",
+      "nid": 1779264074321,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈开发::03-开发::后端",
+      "nid": 1779265913997,
+      "pool": "auto",
+      "rule_id": "v3-dify",
+      "target": "AI智能体::04-智能体::三方平台::Dify"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈开发::03-开发::后端",
+      "nid": 1779698794822,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈开发::03-开发::后端",
+      "nid": 1779698874453,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::产品经理",
+      "nid": 1780050936061,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::产品经理",
+      "nid": 1780051025597,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::产品经理",
+      "nid": 1780051093325,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::产品经理",
+      "nid": 1780051131549,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::产品经理",
+      "nid": 1780051215776,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::产品经理",
+      "nid": 1780051276766,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::产品经理",
+      "nid": 1780194030016,
+      "pool": "auto",
+      "rule_id": "v3-dify",
+      "target": "AI智能体::04-智能体::三方平台::Dify"
+    },
+    {
+      "cards": 1,
+      "current": "管个人",
+      "nid": 1780385608028,
+      "pool": "auto",
+      "rule_id": "v3-dify",
+      "target": "AI智能体::04-智能体::三方平台::Dify"
+    },
+    {
+      "cards": 1,
+      "current": "管个人",
+      "nid": 1780387097434,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "管个人",
+      "nid": 1780390234634,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "管个人",
+      "nid": 1780390304015,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "管个人",
+      "nid": 1780461821584,
+      "pool": "auto",
+      "rule_id": "v3-dify",
+      "target": "AI智能体::04-智能体::三方平台::Dify"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::产品经理",
+      "nid": 1780469902832,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::产品经理",
+      "nid": 1780469997491,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::产品经理",
+      "nid": 1780470095440,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::产品经理",
+      "nid": 1780470310947,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::产品经理",
+      "nid": 1780470364306,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "管个人",
+      "nid": 1780470668881,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "管个人",
+      "nid": 1780660343369,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "管个人",
+      "nid": 1780663041487,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "管个人",
+      "nid": 1780663052628,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "管个人",
+      "nid": 1780663066838,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "管个人",
+      "nid": 1780663095995,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "管个人",
+      "nid": 1780663916427,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "管个人",
+      "nid": 1780664531529,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "管个人",
+      "nid": 1780664551767,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "管个人",
+      "nid": 1780664581802,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "管个人",
+      "nid": 1780664611304,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "管个人",
+      "nid": 1780664638096,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "管个人",
+      "nid": 1780664663855,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "管个人",
+      "nid": 1780664722958,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付",
+      "nid": 1796296130382,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::产品经理",
+      "nid": 1796301213155,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::产品经理",
+      "nid": 1796301213157,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "管个人",
+      "nid": 1796301372374,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "管团队",
+      "nid": 1796304017495,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "管团队",
+      "nid": 1796304017553,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付",
+      "nid": 1796449526163,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈开发::低代码",
+      "nid": 1796719805961,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈开发::低代码",
+      "nid": 1796719805983,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈开发::低代码",
+      "nid": 1796719805985,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "开发基础::01-后端",
+      "nid": 1796730169254,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈开发::03-开发::前端::PC",
+      "nid": 1796795886780,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈开发::03-开发::前端::PC",
+      "nid": 1796795886784,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈开发::03-开发::前端::PC",
+      "nid": 1796795886830,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈开发::03-开发::前端::PC",
+      "nid": 1796795886838,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "管个人::一人公司",
+      "nid": 1796811098333,
+      "pool": "auto",
+      "rule_id": "v3-writing",
+      "target": "管个人::一人公司::AI写作"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::01-项目经理::FDE",
+      "nid": 1796816453274,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::01-项目经理::FDE",
+      "nid": 1796816453346,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈开发::03-开发::前端::M8::接入三方",
+      "nid": 1797127120306,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::01-项目经理",
+      "nid": 1797322622902,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::01-项目经理",
+      "nid": 1797322622904,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::01-项目经理",
+      "nid": 1797404154199,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::01-项目经理",
+      "nid": 1797404154223,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈开发",
+      "nid": 1797407674122,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈开发",
+      "nid": 1797407674124,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈开发",
+      "nid": 1797421444614,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈开发",
+      "nid": 1797421444616,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "管团队",
+      "nid": 1797467611932,
+      "pool": "auto",
+      "rule_id": "v3-prompt",
+      "target": "AI智能体::01-提示词"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈开发",
+      "nid": 1797568540956,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::01-项目经理::FDE",
+      "nid": 1797845866987,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::01-项目经理::FDE",
+      "nid": 1797845866991,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::01-项目经理::FDE",
+      "nid": 1797845866993,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::01-项目经理::FDE",
+      "nid": 1797845866997,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::01-项目经理::FDE",
+      "nid": 1797845867001,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::01-项目经理::FDE",
+      "nid": 1797845867003,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::01-项目经理::FDE",
+      "nid": 1797845867007,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::01-项目经理::FDE",
+      "nid": 1797845867009,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::01-项目经理::FDE",
+      "nid": 1797845867067,
+      "pool": "auto",
+      "rule_id": "v3-prompt",
+      "target": "AI智能体::01-提示词"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::01-项目经理::FDE",
+      "nid": 1797845867069,
+      "pool": "auto",
+      "rule_id": "v3-prompt",
+      "target": "AI智能体::01-提示词"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付::01-项目经理::FDE",
+      "nid": 1797845867167,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "管个人",
+      "nid": 1797935900938,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈开发::02-设计::库表设计",
+      "nid": 1798123513132,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付",
+      "nid": 1798370719188,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    },
+    {
+      "cards": 1,
+      "current": "AI全栈交付",
+      "nid": 1798370719190,
+      "pool": "auto",
+      "rule_id": "v3-kb-rag",
+      "target": "AI智能体::04-智能体::知识库"
+    }
+  ],
+  "invalid_target_notes": 0,
+  "kept_by_rule_notes": 3,
+  "kept_notes": 251773,
+  "kept_same_deck_notes": 0,
+  "kept_subtree_notes": 0,
+  "missing_targets": [],
+  "orphan_notes": 1,
+  "protected_notes": 71514,
+  "review_pool_notes": 0,
+  "scanned_cards": 252555,
+  "scanned_notes": 251877,
+  "to_move_cards": 104,
+  "to_move_notes": 104,
+  "unknown_did_cards": 452,
+  "unknown_did_notes": 452,
+  "unmatched_notes": 180256,
+  "warm_cache_skipped_notes": 180256,
+  "warm_elapsed_ms": 851,
+  "warm_ledger_skipped_notes": 3,
+  "warm_to_move_notes": 0,
+  "warm_unmatched_notes": 0
+}

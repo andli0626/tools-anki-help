@@ -1,0 +1,22 @@
+PASS rule_test 命中/未命中
+PREVIEW scanned_notes=7 scanned_cards=9 move_notes=4 move_cards=5 auto=3 review=1 protected=1 cross=1 unmatched=1 auto_nids=[1, 2, 6] review_nids=[3]
+PASS 预览范围/分池/保护/跨牌组
+PASS auto/review nid 列表
+PASS job_entries 全量 4 条含 review
+RUN status=success planned=2/3 done=3 approved=Some(2)/Some(3) snap_cards=Some(3) snap_ok=true backup=/var/folders/71/8sphcv212gjcnpl016_sdtgw0000gn/T/classify-stage2-e2e-83012-1798468189522023000/backups/classify/20261228-222949-87010
+PASS 批准子集只迁移勾选
+PASS 逐条改目标 + 同组多卡整迁
+PASS 未批准笔记保持原位
+PASS 保护/跨牌组未动
+PASS 历史快照健康字段
+PASS 执行后校验通过
+PREVIEW2 move=2 auto=[2] review=[3] ledger_skipped=2 cache_skipped=1 unmatched=0
+PASS 二次预览：台账跳过 + 缓存跳过
+PASS 台账 v2 写入 2 条 rule_moved
+PASS 台账分页/过滤
+ROLLBACK done=2 failed=0 skipped_manual=1 skipped_missing=0 items=[(107, "当前已不在该次运行的目标牌组（之后被手动/外部移动），跳过")] restored_ledger=0
+PASS 回滚预检跳过手动移动卡
+PASS 回滚恢复其余卡、保留手动移动
+PASS 回滚后台账恢复为空
+PASS 历史标记已回滚且快照仍可用
+PASS mock AnkiConnect changeDeck 被调用（执行3 + 回滚2 张卡）

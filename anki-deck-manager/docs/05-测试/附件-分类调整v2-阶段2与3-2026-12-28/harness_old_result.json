@@ -1,0 +1,153 @@
+{
+  "ok": true,
+  "failures": [],
+  "report": {
+    "preview": {
+      "stdout": "MS tag=PREVIEW ms=14\nPREVIEW job=job-20261228-222949-2f9d3968 scanned_notes=11 scanned_cards=12 move_notes=4 move_cards=5 kept=7 kept_rule=1 kept_same=1 kept_subtree=1 ledger_skipped=0 cache_skipped=0 reclassify=false protected=1 unmatched=3 invalid=0 orphan=0 targets=[\"目标视频:2n/3c\", \"目标智能体:1n/1c\", \"目标智能体::02-Skills:1n/1c\"] missing=[]\nROWS total=4 rows=[\"t-video|源|目标视频|Seedance 怎么用？\", \"t-agent|源|目标智能体|Agent 怎么用？\", \"t-skill|源|目标智能体::02-Skills|Claude Skills 怎么用？\", \"t-video|源|目标视频|Seedance 多卡\"]",
+      "parsed": {
+        "PREVIEW": {
+          "__tag": "PREVIEW",
+          "job": "job-20261228-222949-2f9d3968",
+          "scanned_notes": "11",
+          "scanned_cards": "12",
+          "move_notes": "4",
+          "move_cards": "5",
+          "kept": "7",
+          "kept_rule": "1",
+          "kept_same": "1",
+          "kept_subtree": "1",
+          "ledger_skipped": "0",
+          "cache_skipped": "0",
+          "reclassify": "false",
+          "protected": "1",
+          "unmatched": "3",
+          "invalid": "0",
+          "orphan": "0",
+          "targets": "[\"目标视频:2n/3c\",",
+          "missing": "[]"
+        },
+        "ROWS_total": 4,
+        "ROWS": [
+          "t-agent|源|目标智能体|Agent 怎么用？",
+          "t-skill|源|目标智能体::02-Skills|Claude Skills 怎么用？",
+          "t-video|源|目标视频|Seedance 多卡",
+          "t-video|源|目标视频|Seedance 怎么用？"
+        ]
+      }
+    },
+    "ledger": {
+      "stdout": "MS tag=PREVIEW ms=4\nPREVIEW job=job-20261228-222950-1129a188 scanned_notes=11 scanned_cards=12 move_notes=4 move_cards=5 kept=7 kept_rule=1 kept_same=1 kept_subtree=1 ledger_skipped=0 cache_skipped=0 reclassify=false protected=1 unmatched=3 invalid=0 orphan=0 targets=[\"目标视频:2n/3c\", \"目标智能体:1n/1c\", \"目标智能体::02-Skills:1n/1c\"] missing=[]\nROWS total=4 rows=[\"t-video|源|目标视频|Seedance 怎么用？\", \"t-agent|源|目标智能体|Agent 怎么用？\", \"t-skill|源|目标智能体::02-Skills|Claude Skills 怎么用？\", \"t-video|源|目标视频|Seedance 多卡\"]\nRUN status=success done=5 failed=0 verified=Some(true)\nVERIFY ok=true not_in_target=0 sched_changed=0 missing=0\nLEDGER1 total=7 baseline=0 moved=4 kept=3\nMS tag=PREVIEW_LEDGER ms=3\nPREVIEW_LEDGER job=job-20261228-222950-18a5f3a8 scanned_notes=11 scanned_cards=12 move_notes=0 move_cards=0 kept=11 kept_rule=0 kept_same=0 kept_subtree=0 ledger_skipped=7 cache_skipped=3 reclassify=false protected=1 unmatched=0 invalid=0 orphan=0 targets=[] missing=[]\nPREVIEW_RECLASSIFY job=job-20261228-222950-18c83530 scanned_notes=11 scanned_cards=12 move_notes=0 move_cards=0 kept=11 kept_rule=1 kept_same=5 kept_subtree=1 ledger_skipped=0 cache_skipped=0 reclassify=true protected=1 unmatched=3 invalid=0 orphan=0 targets=[] missing=[]\nROLLBACK done=5 failed=0 err=None\nLEDGER2 total=0 baseline=0 moved=0 kept=0\nHISTORY n=1 rolled_back=Some(true)",
+      "parsed": {
+        "PREVIEW": {
+          "__tag": "PREVIEW",
+          "job": "job-20261228-222950-1129a188",
+          "scanned_notes": "11",
+          "scanned_cards": "12",
+          "move_notes": "4",
+          "move_cards": "5",
+          "kept": "7",
+          "kept_rule": "1",
+          "kept_same": "1",
+          "kept_subtree": "1",
+          "ledger_skipped": "0",
+          "cache_skipped": "0",
+          "reclassify": "false",
+          "protected": "1",
+          "unmatched": "3",
+          "invalid": "0",
+          "orphan": "0",
+          "targets": "[\"目标视频:2n/3c\",",
+          "missing": "[]"
+        },
+        "ROWS_total": 4,
+        "ROWS": [
+          "t-agent|源|目标智能体|Agent 怎么用？",
+          "t-skill|源|目标智能体::02-Skills|Claude Skills 怎么用？",
+          "t-video|源|目标视频|Seedance 多卡",
+          "t-video|源|目标视频|Seedance 怎么用？"
+        ],
+        "RUN": {
+          "__tag": "RUN",
+          "status": "success",
+          "done": "5",
+          "failed": "0",
+          "verified": "Some(true)"
+        },
+        "VERIFY": {
+          "__tag": "VERIFY",
+          "ok": "true",
+          "not_in_target": "0",
+          "sched_changed": "0",
+          "missing": "0"
+        },
+        "LEDGER1": {
+          "__tag": "LEDGER1",
+          "total": "7",
+          "baseline": "0",
+          "moved": "4",
+          "kept": "3"
+        },
+        "PREVIEW_LEDGER": {
+          "__tag": "PREVIEW_LEDGER",
+          "job": "job-20261228-222950-18a5f3a8",
+          "scanned_notes": "11",
+          "scanned_cards": "12",
+          "move_notes": "0",
+          "move_cards": "0",
+          "kept": "11",
+          "kept_rule": "0",
+          "kept_same": "0",
+          "kept_subtree": "0",
+          "ledger_skipped": "7",
+          "cache_skipped": "3",
+          "reclassify": "false",
+          "protected": "1",
+          "unmatched": "0",
+          "invalid": "0",
+          "orphan": "0",
+          "targets": "[]",
+          "missing": "[]"
+        },
+        "PREVIEW_RECLASSIFY": {
+          "__tag": "PREVIEW_RECLASSIFY",
+          "job": "job-20261228-222950-18c83530",
+          "scanned_notes": "11",
+          "scanned_cards": "12",
+          "move_notes": "0",
+          "move_cards": "0",
+          "kept": "11",
+          "kept_rule": "1",
+          "kept_same": "5",
+          "kept_subtree": "1",
+          "ledger_skipped": "0",
+          "cache_skipped": "0",
+          "reclassify": "true",
+          "protected": "1",
+          "unmatched": "3",
+          "invalid": "0",
+          "orphan": "0",
+          "targets": "[]",
+          "missing": "[]"
+        },
+        "ROLLBACK": {
+          "__tag": "ROLLBACK",
+          "done": "5",
+          "failed": "0",
+          "err": "None"
+        },
+        "LEDGER2": {
+          "__tag": "LEDGER2",
+          "total": "0",
+          "baseline": "0",
+          "moved": "0",
+          "kept": "0"
+        },
+        "HISTORY": {
+          "__tag": "HISTORY",
+          "n": "1",
+          "rolled_back": "Some(true)"
+        }
+      }
+    }
+  }
+}

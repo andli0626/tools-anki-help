@@ -10,6 +10,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::sync::{Mutex, OnceLock};
 
+/// 解析器语义版本：解析逻辑变化时递增，使 scan_cache 自动失效。
+pub const PARSER_VERSION: &str = "rich-v2-stem-20261228";
+
 #[derive(Clone, Debug)]
 pub(crate) struct PlanEntry {
     pub row: PlanRow,
@@ -30,6 +33,16 @@ pub(crate) fn jobs() -> &'static Mutex<HashMap<String, Job>> {
     JOBS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn unescape_entities(s: &str) -> String {
+    s.replace("&nbsp;", " ")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
 fn strip_tags_entities(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     let mut in_tag = false;
@@ -44,16 +57,10 @@ fn strip_tags_entities(s: &str) -> String {
             out.push(ch);
         }
     }
-    let mut t = out
-        .replace("&nbsp;", " ")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&apos;", "'")
-        .replace("&amp;", "&");
-    t = t.split_whitespace().collect::<Vec<_>>().join(" ");
-    t
+    unescape_entities(&out)
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn category_re() -> &'static Regex {
@@ -87,10 +94,54 @@ fn is_meta_only(text: &str) -> bool {
     meta_marker_re().find(t).map(|m| m.start() == 0).unwrap_or(false)
 }
 
-/// 去掉答案尾部的元信息尾巴（「… 分类：xxx 生成：xxx 来源：xxx」），避免污染全文匹配。
+/// 判断某个元信息标记的值是否符合该字段的形态（避免把正文中部的「生成：示例」误当尾巴截断）。
+fn meta_value_looks_valid(name: &str, value: &str) -> bool {
+    let v = value.trim();
+    if v.is_empty() || v.chars().count() > 120 {
+        return false;
+    }
+    let starts_digit4 = v.chars().take(4).all(|c| c.is_ascii_digit()) && v.chars().count() >= 4;
+    match name {
+        "分类" => v.chars().count() <= 40 && !v.contains(|c: char| "。！？!?；;".contains(c)),
+        "生成时间" | "生成日期" | "日期" => starts_digit4 || v.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false),
+        "生成" => starts_digit4,
+        "来源" | "出处" => !v.contains(|c: char| "。！？!?".contains(c)),
+        _ => false,
+    }
+}
+
+/// 只剥掉答案**尾部连续**的元信息块（「… 分类：xxx 生成：xxx 来源：xxx」），
+/// 不误伤正文中部的「生成：示例」等普通文本。从最后一个标记向前逐块验证形态。
 fn strip_answer_meta(answer: &str) -> String {
-    match meta_marker_re().find(answer) {
-        Some(m) => answer[..m.start()].trim_end().to_string(),
+    static EXT_RE: OnceLock<Regex> = OnceLock::new();
+    let re = EXT_RE.get_or_init(|| {
+        Regex::new(r"(?:^|\s)(分类|生成时间|生成日期|生成|来源|出处|日期)\s*[:：]").unwrap()
+    });
+    let matches: Vec<(usize, usize, String)> = re
+        .captures_iter(answer)
+        .map(|c| {
+            let m = c.get(0).unwrap();
+            // 记录标记自身起点（跳过前导空白）
+            let name = c[1].to_string();
+            let lead = if answer[m.start()..].chars().next().map(|c| c.is_whitespace()).unwrap_or(false) { 1 } else { 0 };
+            (m.start() + lead, m.end(), name)
+        })
+        .collect();
+    if matches.is_empty() {
+        return answer.trim_end().to_string();
+    }
+    let mut cut: Option<usize> = None;
+    for idx in (0..matches.len()).rev() {
+        let (mstart, vstart, ref name) = matches[idx];
+        let vend = if idx + 1 < matches.len() { matches[idx + 1].0 } else { answer.len() };
+        let value = &answer[vstart..vend];
+        if !meta_value_looks_valid(name, value) {
+            break;
+        }
+        cut = Some(mstart);
+    }
+    match cut {
+        Some(pos) => answer[..pos].trim_end().to_string(),
         None => answer.trim_end().to_string(),
     }
 }
@@ -115,15 +166,53 @@ fn name_is_question(n: &str) -> bool {
         || l.starts_with("question")
 }
 
-fn name_is_answer(n: &str) -> bool {
+fn name_is_answer_primary(n: &str) -> bool {
     let l = norm_name(n);
     l.contains("背面")
         || l.contains("答案")
-        || l.contains("解析")
         || l == "答"
         || l == "answer"
         || l == "back"
         || l == "a"
+}
+
+fn name_is_answer(n: &str) -> bool {
+    name_is_answer_primary(n) || name_is_answer_secondary(n)
+}
+
+fn name_is_answer_secondary(n: &str) -> bool {
+    let l = norm_name(n);
+    l.contains("解析") || l.contains("参考分析") || l.contains("解析补充")
+}
+
+/// 题干字段优先级：正面/题干/问题/问题文本/Front/Question/Text 优先，
+/// 避免「标题/书名/备注」等字段抢题干；数值越小越优先。
+fn q_field_priority(n: &str) -> i32 {
+    let l = norm_name(n);
+    if l == "正面" || l == "front" || l.starts_with("question") || l == "问题文本" {
+        return 0;
+    }
+    if l == "题干" || l == "问题" || l == "text" || l == "正文" {
+        return 1;
+    }
+    if l == "问" || l == "q" {
+        return 2;
+    }
+    if l.contains("题干") || l.contains("问题") || l.contains("正面") {
+        return 3;
+    }
+    9
+}
+
+/// 答案字段优先级：背面/答案/Answer/Back 优先于 解析/参考分析/解析补充。
+fn a_field_priority(n: &str) -> i32 {
+    if name_is_answer_primary(n) {
+        return if norm_name(n) == "背面" || norm_name(n) == "答案" || norm_name(n) == "answer" || norm_name(n) == "back" { 0 } else { 1 };
+    }
+    if name_is_answer_secondary(n) {
+        return 2;
+    }
+    9
 }
 
 fn name_is_meta(n: &str) -> bool {
@@ -149,57 +238,57 @@ pub(crate) struct ParsedFields {
 
 /// 按笔记类型的字段名解析：优先「正面/问题/题干」为题干、「背面/答案/解析」为答案、「分类」为分类；
 /// 没有字段名时，跳过整字段都是元信息（如首字段是「分类：xxx」）的字段，取前两个非元信息字段作为题干与答案。
-pub(crate) fn parse_note_fields(flds: &str, field_names: &[String]) -> ParsedFields {
-    let raw_parts: Vec<&str> = flds.split('\u{1f}').collect();
-    let raw_join = raw_parts.join("\n");
-    let cleaned: Vec<String> = raw_parts.iter().map(|p| strip_tags_entities(p)).collect();
-    let n = raw_parts.len();
+/// 字段索引选择：供生产 `parse_note_fields` 与富文本解析 `parse_note_fields_rich` 共用，
+/// 保证两者选出的题干/答案字段下标完全一致。
+fn resolve_q_a_indices(cleaned: &[String], field_names: &[String]) -> (Option<usize>, Option<usize>) {
+    let n = cleaned.len();
     let has_names = field_names.len() == n && n > 0;
-
-    let mut category = String::new();
-    if has_names {
-        if let Some(i) =
-            (0..n).find(|&i| name_is_category(&field_names[i]) && !cleaned[i].trim().is_empty())
-        {
-            category = cleaned[i].trim().to_string();
-        }
-    }
-
     let mut q_idx: Option<usize> = None;
     let mut a_idx: Option<usize> = None;
 
     if has_names {
-        q_idx = (0..n).find(|&i| {
-            !cleaned[i].trim().is_empty()
-                && name_is_question(&field_names[i])
-                && !name_is_category(&field_names[i])
-        });
+        // 显式字段名优先级（不依赖字段顺序）：标题/书名/备注等不会被当作题干
+        q_idx = (0..n)
+            .filter(|&i| {
+                !cleaned[i].trim().is_empty()
+                    && name_is_question(&field_names[i])
+                    && !name_is_category(&field_names[i])
+                    && !name_is_answer_primary(&field_names[i])
+            })
+            .min_by_key(|&i| (q_field_priority(&field_names[i]), i));
         if q_idx.is_none() {
-            q_idx = (0..n).find(|&i| {
-                let t = cleaned[i].trim();
-                !t.is_empty()
-                    && !name_is_category(&field_names[i])
-                    && !name_is_meta(&field_names[i])
-                    && !name_is_answer(&field_names[i])
-                    && !is_meta_only(t)
-            });
+            q_idx = (0..n)
+                .filter(|&i| {
+                    let t = cleaned[i].trim();
+                    !t.is_empty()
+                        && !name_is_category(&field_names[i])
+                        && !name_is_meta(&field_names[i])
+                        && !name_is_answer(&field_names[i])
+                        && !is_meta_only(t)
+                })
+                .min_by_key(|&i| (q_field_priority(&field_names[i]), i));
         }
-        a_idx = (0..n).find(|&i| {
-            Some(i) != q_idx
-                && !cleaned[i].trim().is_empty()
-                && name_is_answer(&field_names[i])
-                && !name_is_meta(&field_names[i])
-        });
-        if a_idx.is_none() {
-            a_idx = (0..n).find(|&i| {
-                let t = cleaned[i].trim();
+        // 答案：背面/答案 优先于 解析；同优先级按字段顺序
+        a_idx = (0..n)
+            .filter(|&i| {
                 Some(i) != q_idx
-                    && !t.is_empty()
-                    && !name_is_category(&field_names[i])
+                    && !cleaned[i].trim().is_empty()
+                    && name_is_answer(&field_names[i])
                     && !name_is_meta(&field_names[i])
-                    && !name_is_answer(&field_names[i])
-                    && !is_meta_only(t)
-            });
+            })
+            .min_by_key(|&i| (a_field_priority(&field_names[i]), i));
+        if a_idx.is_none() {
+            a_idx = (0..n)
+                .filter(|&i| {
+                    let t = cleaned[i].trim();
+                    Some(i) != q_idx
+                        && !t.is_empty()
+                        && !name_is_category(&field_names[i])
+                        && !name_is_meta(&field_names[i])
+                        && !name_is_answer(&field_names[i])
+                        && !is_meta_only(t)
+                })
+                .min_by_key(|&i| i);
         }
     } else {
         let content: Vec<usize> = (0..n)
@@ -208,10 +297,27 @@ pub(crate) fn parse_note_fields(flds: &str, field_names: &[String]) -> ParsedFie
         q_idx = content.first().copied();
         a_idx = content.get(1).copied();
     }
-    // 兜底：所有字段都是元信息（或全为空）时退化为第一个非空字段
     if q_idx.is_none() {
         q_idx = (0..n).find(|&i| !cleaned[i].trim().is_empty());
     }
+    (q_idx, a_idx)
+}
+
+pub(crate) fn parse_note_fields(flds: &str, field_names: &[String]) -> ParsedFields {
+    let raw_parts: Vec<&str> = flds.split('\u{1f}').collect();
+    let raw_join = raw_parts.join("\n");
+    let cleaned: Vec<String> = raw_parts.iter().map(|p| strip_tags_entities(p)).collect();
+    let n = raw_parts.len();
+
+    let mut category = String::new();
+    if field_names.len() == n && n > 0 {
+        if let Some(i) =
+            (0..n).find(|&i| name_is_category(&field_names[i]) && !cleaned[i].trim().is_empty())
+        {
+            category = cleaned[i].trim().to_string();
+        }
+    }
+    let (q_idx, a_idx) = resolve_q_a_indices(&cleaned, field_names);
 
     let question = q_idx.map(|i| cleaned[i].trim().to_string()).unwrap_or_default();
     let answer = match a_idx {
@@ -228,6 +334,219 @@ pub(crate) fn parse_note_fields(flds: &str, field_names: &[String]) -> ParsedFie
     }
 }
 
+/// 富文本解析结果：在生产 `ParsedFields` 之外，额外保留题干行结构并切出「题干主干（stem）」与选项区。
+/// 注意：生产 `parse_note_fields` 会把 `<br>`/块标签折叠成空格，导致选项与题干混在同一行，
+/// 因此 `stem` 必须先对原始题干字段做换行还原，再切掉选项区与尾部元信息，供 schema v2 `stem_regex` 使用。
+#[derive(Debug, Clone, PartialEq)]
+pub struct RichParsedFields {
+    pub legacy: ParsedFields,
+    /// 去掉题型标签、选项区与尾部元信息后的题干主干（可含多行题干原文换行）
+    pub stem: String,
+    /// 识别出的题型（单选题/多选题/填空题/判断题/问答题 等；无则为空串）
+    pub card_kind: String,
+    /// 切出的选项区文本（未识别到 A+B 成对选项时为空串）
+    pub options: String,
+    pub has_options: bool,
+    /// 显式来源字段或 `来源：…` 提取出的来源文本
+    pub source_text: String,
+    /// 去掉被吞入的「生成：/来源：」尾巴后的干净分类（供 schema v2 category_regex 使用）
+    pub clean_category: String,
+    /// 书名/章节字段（若笔记类型提供；供明细展示与筛选）
+    pub book: String,
+    pub chapter: String,
+}
+
+fn html_to_lines(raw: &str) -> String {
+    static BR_BLOCK: OnceLock<Regex> = OnceLock::new();
+    let re = BR_BLOCK.get_or_init(|| {
+        Regex::new(r"(?i)<br\s*/?>|</?(?:div|p|li|tr|h[1-6]|section|blockquote)\b[^>]*>").unwrap()
+    });
+    let marked = re.replace_all(raw, "\n");
+    let mut out = String::with_capacity(marked.len());
+    let mut in_tag = false;
+    for ch in marked.chars() {
+        if ch == '<' {
+            in_tag = true;
+            out.push(' ');
+        } else if ch == '>' {
+            in_tag = false;
+            out.push(' ');
+        } else if !in_tag {
+            out.push(ch);
+        }
+    }
+    unescape_entities(&out)
+        .split('\n')
+        .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn opt_a_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?m)(?:^|\s|[？?。.!！:：])\s*(?P<a>A\s*(?:[、．)]|[.])\s*|（\s*A\s*）\s*|\(\s*A\s*\)\s*)").unwrap()
+    })
+}
+
+fn opt_b_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?m)(?:^|\s|[？?。.!！:：])\s*(?:B\s*(?:[、．)]|[.])\s*|（\s*B\s*）\s*|\(\s*B\s*\)\s*)").unwrap()
+    })
+}
+
+fn stem_gen_tail_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"(?:^|\s)(?:生成时间|生成日期|生成)\s*[:：]\s*20\d\d").unwrap())
+}
+
+fn kind_prefix_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"^\s*(单选题|多选题|填空题|判断题|问答题|简答题|代码题|论述题|选择题)\s*[:：]?\s*").unwrap())
+}
+
+fn name_is_source(n: &str) -> bool {
+    let l = norm_name(n);
+    l.contains("来源")
+        || l.contains("出处")
+        || l.contains("book")
+        || l == "source"
+        || l == "url"
+        || l == "link"
+}
+
+/// 按生产同一题干字段下标，解析出保留换行的题干、无选项题干主干、选项与来源。
+pub fn parse_note_fields_rich(flds: &str, field_names: &[String]) -> RichParsedFields {
+    let legacy = parse_note_fields(flds, field_names);
+    let raw_parts: Vec<&str> = flds.split('\u{1f}').collect();
+    let raw_join = raw_parts.join("\n");
+    let cleaned: Vec<String> = raw_parts.iter().map(|p| strip_tags_entities(p)).collect();
+    let (q_idx, _) = resolve_q_a_indices(&cleaned, field_names);
+    let q_raw = q_idx.map(|i| raw_parts[i]).unwrap_or("");
+    let lines_text = html_to_lines(q_raw);
+
+    // 丢掉独立成行的分类/生成/来源元信息行与从“答案：/解析：”开始的答案混入行
+    static META_LINE_RE: OnceLock<Regex> = OnceLock::new();
+    static ANS_LINE_RE: OnceLock<Regex> = OnceLock::new();
+    let meta_line_re = META_LINE_RE.get_or_init(|| {
+        Regex::new(r"^(?:分类|生成时间|生成日期|生成|来源|出处)\s*[:：]").unwrap()
+    });
+    let ans_line_re = ANS_LINE_RE
+        .get_or_init(|| Regex::new(r"^(?:正确答案|答案|解析)\s*[:：]").unwrap());
+    let mut kept_lines: Vec<&str> = Vec::new();
+    for line in lines_text.split('\n') {
+        let lt = line.trim();
+        if meta_line_re.is_match(lt) {
+            continue;
+        }
+        if !kept_lines.is_empty() && ans_line_re.is_match(lt) {
+            break;
+        }
+        kept_lines.push(line);
+    }
+    let mut joined = kept_lines.join("\n");
+    if let Some(m) = stem_gen_tail_re().find(&joined) {
+        joined = joined[..m.start()].trim_end().to_string();
+    }
+
+    // 选项切点：第一个后面能再找到 B 选项的 A 选项标记；兼容单行内联选项与多行选项
+    let mut cut_pos: Option<usize> = None;
+    for caps in opt_a_re().captures_iter(&joined) {
+        let m = caps.get(0).unwrap();
+        let after = &joined[m.end()..];
+        if opt_b_re().is_match(after) {
+            // 切到 A 标记本身（保留题干末尾的问号/句号等标点）
+            cut_pos = caps.name("a").map(|g| g.start()).or(Some(m.start()));
+            break;
+        }
+    }
+    let (mut stem, options, has_options) = match cut_pos {
+        Some(pos) => {
+            let opt_raw = joined[pos..].trim();
+            let opt_clean = match meta_marker_re().find(opt_raw) {
+                Some(m) => opt_raw[..m.start()].trim_end().to_string(),
+                None => opt_raw.to_string(),
+            };
+            (joined[..pos].trim().to_string(), opt_clean, true)
+        }
+        None => (joined.trim().to_string(), String::new(), false),
+    };
+
+    let mut card_kind = String::new();
+    if let Some(c) = kind_prefix_re().captures(&stem) {
+        card_kind = c[1].to_string();
+        stem = stem[c.get(0).unwrap().end()..].trim().to_string();
+    }
+
+    let mut source_text = String::new();
+    if field_names.len() == raw_parts.len() {
+        for (i, name) in field_names.iter().enumerate() {
+            if name_is_source(name) {
+                let mut vt = strip_tags_entities(raw_parts[i]).trim().to_string();
+                for p in ["来源：", "来源:", "出处：", "出处:"] {
+                    if let Some(rest) = vt.strip_prefix(p) {
+                        vt = rest.trim().to_string();
+                        break;
+                    }
+                }
+                if !vt.is_empty() && !vt.starts_with("生成：") {
+                    source_text = if source_text.is_empty() {
+                        vt
+                    } else {
+                        format!("{} | {}", source_text, vt)
+                    };
+                }
+            }
+        }
+    }
+    if source_text.is_empty() {
+        static SRC_RE: OnceLock<Regex> = OnceLock::new();
+        let re = SRC_RE.get_or_init(|| Regex::new(r"来源\s*[:：]\s*([^<\n\r}]+)").unwrap());
+        if let Some(c) = re.captures(&raw_join) {
+            source_text = strip_tags_entities(&c[1]).trim().to_string();
+        }
+    }
+
+    static CAT_PREFIX_RE: OnceLock<Regex> = OnceLock::new();
+    let cat_prefix_re = CAT_PREFIX_RE.get_or_init(|| Regex::new(r"^(?:分类)\s*[:：]\s*").unwrap());
+    let cat_body = cat_prefix_re.replace(legacy.category.trim(), "").to_string();
+    let clean_category = match meta_marker_re().find(&cat_body) {
+        Some(m) if m.start() > 0 => cat_body[..m.start()].trim_end().to_string(),
+        _ => cat_body.trim().to_string(),
+    };
+
+    let mut book = String::new();
+    let mut chapter = String::new();
+    if field_names.len() == raw_parts.len() {
+        for (i, name) in field_names.iter().enumerate() {
+            let l = norm_name(name);
+            let vt = cleaned[i].trim().to_string();
+            if vt.is_empty() {
+                continue;
+            }
+            if book.is_empty() && (l.contains("书名") || l == "书" || l.contains("book")) {
+                book = vt;
+            } else if chapter.is_empty() && (l.contains("章节") || l.contains("chapter") || l == "章") {
+                chapter = vt;
+            }
+        }
+    }
+
+    RichParsedFields {
+        legacy,
+        stem,
+        card_kind,
+        options,
+        has_options,
+        source_text,
+        clean_category,
+        book,
+        chapter,
+    }
+}
+
 /// 兼容旧测试入口：返回（题干, 答案），按无字段名规则解析。
 #[cfg(test)]
 fn pick_q_a(flds: &str) -> (String, String) {
@@ -236,7 +555,7 @@ fn pick_q_a(flds: &str) -> (String, String) {
 }
 
 /// 按笔记类型 ID 读取字段名（来自 col.models JSON 的 flds[].name，顺序即 ord）。
-fn load_field_names(conn: &rusqlite::Connection) -> HashMap<i64, Vec<String>> {
+pub(crate) fn load_field_names(conn: &rusqlite::Connection) -> HashMap<i64, Vec<String>> {
     let mut map: HashMap<i64, Vec<String>> = HashMap::new();
     // 1) 现代 Anki schema（2.1.45+，schema 15+）：字段名在 fields / notetypes 表里，
     //    此时 col.models 列是空的（真实 24.8 万条笔记的集合就是这种结构）。
@@ -297,7 +616,7 @@ fn truncate(s: &str, n: usize) -> String {
     t
 }
 
-fn load_note_types(conn: &rusqlite::Connection) -> HashMap<i64, String> {
+pub(crate) fn load_note_types(conn: &rusqlite::Connection) -> HashMap<i64, String> {
     let mut map = HashMap::new();
     if let Ok(mut stmt) = conn.prepare("SELECT id, name FROM notetypes") {
         if let Ok(rows) = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))) {
@@ -324,16 +643,27 @@ fn load_note_types(conn: &rusqlite::Connection) -> HashMap<i64, String> {
     map
 }
 
-struct CompiledRule {
-    rule: Rule,
+pub(crate) struct CompiledRule {
+    pub(crate) rule: Rule,
+    /// schema_version >= 2：category_regex 匹配 clean_category，full 文本用 stem+clean_category+answer
+    v2_mode: bool,
     deck_re: Option<Regex>,
     cat_re: Option<Regex>,
     q_re: Option<Regex>,
+    stem_re: Option<Regex>,
     text_re: Option<Regex>,
     excl_re: Option<Regex>,
     nt_re: Option<Regex>,
+    excl_stem_re: Option<Regex>,
+    excl_cat_re: Option<Regex>,
     tags_any: Vec<String>,
     tags_all: Vec<String>,
+    exclude_deck_prefixes: Vec<String>,
+    source_deck_prefixes: Vec<String>,
+    stem_terms_any: Vec<String>,
+    stem_context_all: Vec<Vec<String>>,
+    exclude_stem_terms: Vec<String>,
+    excl_scope: String,
 }
 
 fn opt_re(pat: &str) -> Result<Option<Regex>, String> {
@@ -344,86 +674,248 @@ fn opt_re(pat: &str) -> Result<Option<Regex>, String> {
     }
 }
 
-fn compile_rules(rs: &RuleSet) -> Result<Vec<CompiledRule>, String> {
+pub(crate) fn compile_rules(rs: &RuleSet) -> Result<Vec<CompiledRule>, String> {
     let mut out = Vec::new();
     for r in &rs.rules {
         if !r.enabled {
             continue;
         }
         let m = &r.match_rule;
+        let scope = m.exclude_regex_scope.trim().to_lowercase();
         out.push(CompiledRule {
             rule: r.clone(),
+            v2_mode: rs.schema_version >= 2,
             deck_re: opt_re(&m.deck_regex)?,
             cat_re: opt_re(&m.category_regex)?,
             q_re: opt_re(&m.question_regex)?,
+            stem_re: opt_re(&m.stem_regex)?,
             text_re: opt_re(&m.text_regex)?,
             excl_re: opt_re(&m.exclude_regex)?,
             nt_re: opt_re(&m.note_type_regex)?,
-            tags_any: m.tags_any.iter().map(|t| t.to_lowercase()).collect(),
-            tags_all: m.tags_all.iter().map(|t| t.to_lowercase()).collect(),
+            excl_stem_re: opt_re(&m.exclude_stem_regex)?,
+            excl_cat_re: opt_re(&m.exclude_category_regex)?,
+            tags_any: m.tags_any.iter().map(|t| t.trim().to_lowercase()).collect(),
+            tags_all: m.tags_all.iter().map(|t| t.trim().to_lowercase()).collect(),
+            exclude_deck_prefixes: m.exclude_deck_prefixes.clone(),
+            source_deck_prefixes: m.source_deck_prefixes.clone(),
+            stem_terms_any: m.stem_terms_any.iter().map(|t| t.trim().to_lowercase()).filter(|t| !t.is_empty()).collect(),
+            stem_context_all: m
+                .stem_context_all
+                .iter()
+                .map(|g| g.split('|').map(|a| a.trim().to_lowercase()).filter(|a| !a.is_empty()).collect::<Vec<_>>())
+                .filter(|g| !g.is_empty())
+                .collect(),
+            exclude_stem_terms: m.exclude_stem_terms.iter().map(|t| t.trim().to_lowercase()).filter(|t| !t.is_empty()).collect(),
+            excl_scope: if scope.is_empty() { "full".into() } else { scope },
         });
     }
     Ok(out)
 }
 
-struct NoteCtx {
-    deck_ui: String,
-    category: String,
-    question: String,
-    answer: String,
-    note_type: String,
-    tags_lower: HashSet<String>,
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RuleCheck {
+    pub matched: bool,
+    pub excluded: bool,
+    pub exclude_hit: Option<String>,
+    pub reason: String,
+    pub signals: Vec<&'static str>,
+}
+
+fn hit_snippet(text: &str, start: usize, end: usize) -> String {
+    let cs: Vec<char> = text.chars().collect();
+    // byte 偏移转字符窗口：足够用于 UI 展示命中位置附近 24 字
+    let byte_to_char = |b: usize| text[..b.min(text.len())].chars().count();
+    let cstart = byte_to_char(start).min(cs.len());
+    let cend = byte_to_char(end).min(cs.len());
+    let a = cstart.saturating_sub(12);
+    let b = (cend + 12).min(cs.len());
+    let mut out: String = cs[a..b].iter().collect();
+    if a > 0 {
+        out.insert(0, '…');
+    }
+    if b < cs.len() {
+        out.push('…');
+    }
+    out.replace('\n', " ")
+}
+
+fn tag_hit(pat: &str, tags: &HashSet<String>) -> bool {
+    if let Some(prefix) = pat.strip_suffix("::") {
+        let p_colon = format!("{}::", prefix);
+        tags.iter().any(|t| t == prefix || t.starts_with(&p_colon))
+    } else if let Some(prefix) = pat.strip_suffix('*') {
+        tags.iter().any(|t| t.starts_with(prefix))
+    } else {
+        tags.contains(pat)
+    }
+}
+
+fn term_in(lower_haystack: &str, term: &str) -> bool {
+    !term.is_empty() && lower_haystack.contains(term)
+}
+
+pub(crate) struct NoteCtx {
+    pub(crate) deck_ui: String,
+    pub(crate) category: String,
+    pub(crate) question: String,
+    pub(crate) answer: String,
+    pub(crate) note_type: String,
+    pub(crate) tags_lower: HashSet<String>,
+    /// 题干主干（schema v2 使用）
+    pub(crate) stem: String,
+    /// 去掉被吞入元信息后的干净分类
+    pub(crate) clean_category: String,
+    /// 选项区文本
+    pub(crate) options: String,
 }
 
 impl NoteCtx {
     fn qt(&self) -> String {
         format!("{}\n{}", self.question, self.category)
     }
-    fn full(&self) -> String {
+    fn full_legacy(&self) -> String {
         format!("{}\n{}\n{}", self.question, self.category, self.answer)
     }
-    fn matches(&self, c: &CompiledRule) -> bool {
+    fn full_v2(&self) -> String {
+        format!("{}\n{}\n{}", self.stem, self.clean_category, self.answer)
+    }
+    fn cat_text<'a>(&'a self, c: &CompiledRule) -> &'a str {
+        if c.v2_mode {
+            &self.clean_category
+        } else {
+            &self.category
+        }
+    }
+    pub(crate) fn matches(&self, c: &CompiledRule) -> bool {
+        self.check(c).matched
+    }
+
+    /// 返回完整可解释检查结果（命中/被排除/首个未满足条件/命中信号）。
+    pub(crate) fn check(&self, c: &CompiledRule) -> RuleCheck {
+        let mut signals: Vec<&'static str> = Vec::new();
+        let m = &c.rule.match_rule;
+        let mut fail = |label: String| RuleCheck { matched: false, excluded: false, exclude_hit: None, reason: label, signals: Vec::new() };
+
+        // 规则级牌组作用域（来源轴）
+        if !c.exclude_deck_prefixes.is_empty() && is_protected(&self.deck_ui, &c.exclude_deck_prefixes) {
+            return fail(format!("当前牌组位于规则排除前缀内（{}）", self.deck_ui));
+        }
+        if !c.source_deck_prefixes.is_empty() && !is_protected(&self.deck_ui, &c.source_deck_prefixes) {
+            return fail(format!("来源轴不满足：当前牌组「{}」不在限定来源前缀内", self.deck_ui));
+        }
         if let Some(re) = &c.deck_re {
             if !re.is_match(&self.deck_ui) {
-                return false;
+                return fail("未满足：当前牌组正则".into());
             }
+            signals.push("当前牌组");
         }
+        let cat_text = self.cat_text(c);
         if let Some(re) = &c.cat_re {
-            if !re.is_match(&self.category) {
-                return false;
+            if !re.is_match(cat_text) {
+                return fail("未满足：分类正则".into());
             }
+            signals.push("分类");
         }
         if let Some(re) = &c.q_re {
             if !re.is_match(&self.qt()) {
-                return false;
+                return fail("未满足：题干+分类正则（旧口径，含选项）".into());
             }
+            signals.push("题干");
         }
-        if let Some(re) = &c.text_re {
-            if !re.is_match(&self.full()) {
-                return false;
+        if let Some(re) = &c.stem_re {
+            if !re.is_match(&self.stem) {
+                return fail("未满足：题干主干正则".into());
             }
+            signals.push("题干主干");
+        }
+        let full_owned = if c.v2_mode { self.full_v2() } else { self.full_legacy() };
+        if let Some(re) = &c.text_re {
+            if !re.is_match(&full_owned) {
+                return fail("未满足：全文正则".into());
+            }
+            signals.push("正文");
         }
         if let Some(re) = &c.nt_re {
             if !re.is_match(&self.note_type) {
-                return false;
+                return fail("未满足：笔记类型正则".into());
+            }
+            signals.push("笔记类型");
+        }
+        if !c.tags_any.is_empty() && !c.tags_any.iter().any(|t| tag_hit(t, &self.tags_lower)) {
+            return fail("未满足：标签任一".into());
+        }
+        if !c.tags_all.is_empty() && !c.tags_all.iter().all(|t| tag_hit(t, &self.tags_lower)) {
+            return fail("未满足：标签全部".into());
+        }
+        if c.tags_any.len() + c.tags_all.len() > 0 {
+            signals.push("标签");
+        }
+        let stem_lower = self.stem.to_lowercase();
+        let terms_used = !c.stem_terms_any.is_empty() || !c.stem_context_all.is_empty();
+        if !c.stem_terms_any.is_empty() && !c.stem_terms_any.iter().any(|t| term_in(&stem_lower, t)) {
+            return fail("未满足：题干关键词任一".into());
+        }
+        for group in &c.stem_context_all {
+            if !group.iter().any(|t| term_in(&stem_lower, t)) {
+                return fail(format!("未满足：题干语境词组「{}」", group.join("|")));
             }
         }
-        if !c.tags_any.is_empty() && !c.tags_any.iter().any(|t| self.tags_lower.contains(t)) {
-            return false;
+        if terms_used {
+            signals.push("题干关键词");
         }
-        if !c.tags_all.is_empty() && !c.tags_all.iter().all(|t| self.tags_lower.contains(t)) {
-            return false;
-        }
+
+        // 排除条件（任一命中即排除本规则）
+        let mut excluded_hit: Option<String> = None;
         if let Some(re) = &c.excl_re {
-            if re.is_match(&self.full()) {
-                return false;
+            let scope_text: std::borrow::Cow<str> = match c.excl_scope.as_str() {
+                "stem" => std::borrow::Cow::Borrowed(&self.stem),
+                "category" => std::borrow::Cow::Borrowed(cat_text),
+                "answer" => std::borrow::Cow::Borrowed(&self.answer),
+                "options" => std::borrow::Cow::Borrowed(&self.options),
+                _ => std::borrow::Cow::Borrowed(&full_owned),
+            };
+            if let Some(mm) = re.find(&scope_text) {
+                excluded_hit = Some(format!(
+                    "排除正则（{}）命中：「{}」",
+                    match c.excl_scope.as_str() { "stem" => "题干主干", "category" => "分类", "answer" => "答案", "options" => "选项", _ => "全文" },
+                    hit_snippet(&scope_text, mm.start(), mm.end())
+                ));
             }
         }
-        true
+        if excluded_hit.is_none() {
+            if let Some(re) = &c.excl_stem_re {
+                if let Some(mm) = re.find(&self.stem) {
+                    excluded_hit = Some(format!("题干主干排除正则命中：「{}」", hit_snippet(&self.stem, mm.start(), mm.end())));
+                }
+            }
+        }
+        if excluded_hit.is_none() {
+            if let Some(re) = &c.excl_cat_re {
+                if let Some(mm) = re.find(cat_text) {
+                    excluded_hit = Some(format!("分类排除正则命中：「{}」", hit_snippet(cat_text, mm.start(), mm.end())));
+                }
+            }
+        }
+        if excluded_hit.is_none() {
+            if let Some(term) = c.exclude_stem_terms.iter().find(|t| term_in(&stem_lower, t)) {
+                excluded_hit = Some(format!("题干排除词命中：「{}」", term));
+            }
+        }
+        let _ = m;
+        if let Some(hit) = excluded_hit {
+            return RuleCheck { matched: false, excluded: true, exclude_hit: Some(hit.clone()), reason: hit, signals };
+        }
+        RuleCheck {
+            matched: true,
+            excluded: false,
+            exclude_hit: None,
+            reason: format!("命中：{}", if signals.is_empty() { "规则条件".to_string() } else { signals.join(" + ") }),
+            signals,
+        }
     }
 }
 
-fn is_protected(deck: &str, prefixes: &[String]) -> bool {
+pub(crate) fn is_protected(deck: &str, prefixes: &[String]) -> bool {
     prefixes.iter().any(|p| {
         let p = p.trim().trim_end_matches("::");
         if p.is_empty() {
@@ -472,36 +964,77 @@ struct NoteAgg {
     mid: i64,
     tags: String,
     flds: String,
-    cards: Vec<(i64, i64)>, // (cid, did)，首张卡决定当前牌组
+    cards: Vec<(i64, i64)>, // (cid, did)，升序；首张卡（最小 cid）决定当前牌组
 }
 
-/// 流式扫描累加器：一次只保留当前笔记，跳过（保护牌组 / 台账命中）的笔记不再解析匹配。
+/// 流式扫描累加器：一次只保留当前笔记；跳过（保护 / 手动锁定 / 外部移动 / 未变缓存 / 台账）的笔记不再解析匹配。
 struct PreviewAcc<'a> {
     compiled: &'a [CompiledRule],
     rs: &'a RuleSet,
     ui_by_did: &'a HashMap<i64, String>,
+    did_by_ui: &'a HashMap<String, i64>,
     existing: &'a HashSet<String>,
     nt_map: &'a HashMap<i64, String>,
     nt_fields: &'a HashMap<i64, Vec<String>>,
-    ledger_map: &'a HashMap<i64, String>,
+    ledger_map: &'a HashMap<i64, LedgerPlacementRow>,
+    cache_map: &'a HashMap<i64, String>,
+    source_dids: &'a HashSet<i64>,
     reclassify: bool,
+    rule_set_version: &'a str,
+    rule_pack_hash: &'a str,
+    parser_version: &'a str,
     scanned_notes: usize,
     kept_notes: usize,
     kept_by_rule_notes: usize,
     kept_same_deck_notes: usize,
     kept_subtree_notes: usize,
     ledger_skipped_notes: usize,
+    manual_locked_notes: usize,
+    external_moved_notes: usize,
+    cache_skipped_notes: usize,
+    cross_deck_notes: usize,
+    cross_deck_review: Vec<CrossDeckReview>,
+    auto_pool_notes: usize,
+    review_pool_notes: usize,
     protected_notes: usize,
     unmatched_notes: usize,
     invalid_target_notes: usize,
     missing_targets: HashSet<String>,
     target_map: BTreeMap<String, (usize, usize)>,
     rule_hits: Vec<usize>,
+    rule_matched_hits: Vec<usize>,
     entries: Vec<PlanEntry>,
     ledger_marks: Vec<LedgerMark>,
+    cache_marks: Vec<(i64, String)>,
+    external_marks: Vec<(i64, String, String)>,
+}
+
+fn rule_display_name(c: &CompiledRule) -> String {
+    if c.rule.name.trim().is_empty() {
+        "(未命名规则)".into()
+    } else {
+        c.rule.name.clone()
+    }
+}
+
+fn rule_pool(c: &CompiledRule) -> String {
+    let p = c.rule.meta.pool.trim().to_lowercase();
+    if p == "review" { "review".into() } else { "auto".into() }
 }
 
 impl<'a> PreviewAcc<'a> {
+    fn kept_mark(&self, nid: i64, deck: &str, sig: &str, c: &CompiledRule) -> LedgerMark {
+        LedgerMark {
+            nid,
+            deck: deck.to_string(),
+            kind: ledger::KIND_RULE_KEPT,
+            card_sig: sig.to_string(),
+            rule_id: c.rule.id.clone(),
+            rule_set_version: self.rule_set_version.to_string(),
+            locked: false,
+        }
+    }
+
     fn handle(&mut self, nid: i64, agg: NoteAgg) {
         self.scanned_notes += 1;
         let (_, first_did) = agg.cards[0];
@@ -510,68 +1043,117 @@ impl<'a> PreviewAcc<'a> {
             .get(&first_did)
             .cloned()
             .unwrap_or_else(|| "(未知牌组)".into());
-        // 1) 保护牌组：直接跳过，不解析
+        // 1) 保护牌组：首卡所在牌组位于保护前缀内 → 直接跳过，不解析
         if is_protected(&deck_ui, &self.rs.defaults.protected_deck_prefixes) {
             self.protected_notes += 1;
             self.kept_notes += 1;
             return;
         }
-        // 2) 分类台账：已明确分类且牌组未变 → 默认跳过（开启重新分类历史时忽略台账）
-        if !self.reclassify {
-            if let Some(led_deck) = self.ledger_map.get(&nid) {
-                if led_deck == &deck_ui {
-                    self.ledger_skipped_notes += 1;
-                    self.kept_notes += 1;
-                    return;
+        let cur_sig = ledger::card_sig(&agg.cards);
+        // 2) 分类台账 v2：
+        //    - 卡片映射摘要变了（手动/外部移动）→ 标 manual_external 并锁定跳过（无论是否重新分类历史）
+        //    - 已锁定（人工确认/外部移动）→ 始终跳过（保护与手动锁定优先于「重新分类历史」）
+        //    - 未锁定规则台账且摘要一致 → 默认跳过；开启重新分类历史时忽略并重新评估
+        if let Some(p) = self.ledger_map.get(&nid) {
+            let sig_match = if p.card_sig.is_empty() {
+                p.deck == deck_ui
+            } else {
+                p.card_sig == cur_sig
+            };
+            if !sig_match {
+                self.external_moved_notes += 1;
+                self.kept_notes += 1;
+                self.external_marks.push((nid, cur_sig.clone(), deck_ui.clone()));
+                return;
+            }
+            if p.locked {
+                if p.kind == ledger::KIND_MANUAL_EXTERNAL {
+                    self.external_moved_notes += 1;
+                } else {
+                    self.manual_locked_notes += 1;
                 }
+                self.kept_notes += 1;
+                return;
+            }
+            if !self.reclassify {
+                self.ledger_skipped_notes += 1;
+                self.kept_notes += 1;
+                return;
             }
         }
-        // 3) 字段感知解析 + 规则匹配
+        // 3) 未命中缓存：内容+规则包+解析器版本均未变，且上次为 unmatched → 只计数跳过（不冒充已明确分类）
+        let chash = ledger::content_hash(agg.mid, &agg.tags, &agg.flds);
+        if !self.reclassify
+            && self
+                .cache_map
+                .get(&nid)
+                .map(|h| h == &chash)
+                .unwrap_or(false)
+        {
+            self.cache_skipped_notes += 1;
+            self.kept_notes += 1;
+            return;
+        }
+        // 4) 富文本解析 + 规则匹配（评估全部启用规则以得到 Top-2 候选与重叠信息）
         let field_names: &[String] = self
             .nt_fields
             .get(&agg.mid)
             .map(|v| v.as_slice())
             .unwrap_or(&[]);
-        let parsed = parse_note_fields(&agg.flds, field_names);
+        let rich = parse_note_fields_rich(&agg.flds, field_names);
         let tags_lower: HashSet<String> = agg
             .tags
             .split_whitespace()
             .map(|t| t.to_lowercase())
             .collect();
+        let note_type = self.nt_map.get(&agg.mid).cloned().unwrap_or_default();
         let ctx = NoteCtx {
             deck_ui: deck_ui.clone(),
-            category: parsed.category.clone(),
-            question: parsed.question.clone(),
-            answer: parsed.answer.clone(),
-            note_type: self.nt_map.get(&agg.mid).cloned().unwrap_or_default(),
+            category: rich.legacy.category.clone(),
+            question: rich.legacy.question.clone(),
+            answer: rich.legacy.answer.clone(),
+            note_type,
             tags_lower,
+            stem: rich.stem.clone(),
+            clean_category: rich.clean_category.clone(),
+            options: rich.options.clone(),
         };
-        let mut hit: Option<(usize, &CompiledRule)> = None;
+        let mut hits: Vec<(usize, RuleCheck)> = Vec::new();
         for (i, c) in self.compiled.iter().enumerate() {
-            if ctx.matches(c) {
-                hit = Some((i, c));
-                break;
+            let ck = ctx.check(c);
+            if ck.matched {
+                hits.push((i, ck));
             }
         }
-        let (i, c) = match hit {
-            None => {
-                self.unmatched_notes += 1;
-                self.kept_notes += 1;
-                return;
-            }
-            Some(x) => x,
-        };
-        self.rule_hits[i] += 1;
+        if hits.is_empty() {
+            self.unmatched_notes += 1;
+            self.kept_notes += 1;
+            self.cache_marks.push((nid, chash));
+            return;
+        }
+        let (win_i, win_ck) = hits[0].clone();
+        for (i, _) in &hits {
+            self.rule_matched_hits[*i] += 1;
+        }
+        self.rule_hits[win_i] += 1;
+        let c: &'a CompiledRule = &self.compiled[win_i];
         let target = c.rule.target_deck.trim().to_string();
+        let pool = rule_pool(c);
+        let display_question = if rich.stem.trim().is_empty() {
+            rich.legacy.question.clone()
+        } else {
+            rich.stem.replace('\n', " ")
+        };
+        let display_category = if !rich.clean_category.trim().is_empty() {
+            rich.clean_category.clone()
+        } else {
+            rich.legacy.category.clone()
+        };
         match decide_target(&deck_ui, &target, self.existing) {
             TargetDecision::KeepByRule => {
                 self.kept_by_rule_notes += 1;
                 self.kept_notes += 1;
-                self.ledger_marks.push(LedgerMark {
-                    nid,
-                    deck: deck_ui,
-                    kind: ledger::KIND_RULE_KEPT,
-                });
+                self.ledger_marks.push(self.kept_mark(nid, &deck_ui, &cur_sig, c));
             }
             TargetDecision::MissingTarget => {
                 self.invalid_target_notes += 1;
@@ -581,47 +1163,124 @@ impl<'a> PreviewAcc<'a> {
             TargetDecision::KeepSameDeck => {
                 self.kept_same_deck_notes += 1;
                 self.kept_notes += 1;
-                self.ledger_marks.push(LedgerMark {
-                    nid,
-                    deck: deck_ui,
-                    kind: ledger::KIND_RULE_KEPT,
-                });
+                self.ledger_marks.push(self.kept_mark(nid, &deck_ui, &cur_sig, c));
             }
             TargetDecision::KeepSubtree => {
                 self.kept_subtree_notes += 1;
                 self.kept_notes += 1;
-                self.ledger_marks.push(LedgerMark {
-                    nid,
-                    deck: deck_ui,
-                    kind: ledger::KIND_RULE_KEPT,
-                });
+                self.ledger_marks.push(self.kept_mark(nid, &deck_ui, &cur_sig, c));
             }
             TargetDecision::Move => {
+                let distinct_dids: HashSet<i64> = agg.cards.iter().map(|x| x.1).collect();
+                if distinct_dids.len() > 1 {
+                    // 跨牌组多卡笔记：默认不自动迁移，进入人工复核清单（逐卡展示当前牌组/是否保护/是否在源范围）
+                    self.cross_deck_notes += 1;
+                    self.kept_notes += 1;
+                    if self.cross_deck_review.len() < 300 {
+                        let any_protected = agg
+                            .cards
+                            .iter()
+                            .any(|(_, d)| self.ui_by_did.get(d).map(|n| is_protected(n, &self.rs.defaults.protected_deck_prefixes)).unwrap_or(false));
+                        let cards = agg
+                            .cards
+                            .iter()
+                            .map(|(cid, did)| {
+                                let dn = self.ui_by_did.get(did).cloned().unwrap_or_else(|| "(未知牌组)".into());
+                                CrossDeckCard {
+                                    cid: *cid,
+                                    did: *did,
+                                    protected: is_protected(&dn, &self.rs.defaults.protected_deck_prefixes),
+                                    in_scope: self.source_dids.contains(did),
+                                    deck: dn,
+                                }
+                            })
+                            .collect();
+                        self.cross_deck_review.push(CrossDeckReview {
+                            nid,
+                            question: truncate(&display_question, 140),
+                            category: truncate(&display_category, 80),
+                            cards,
+                            target_deck: target,
+                            rule_id: c.rule.id.clone(),
+                            rule_name: rule_display_name(c),
+                            reason: if any_protected {
+                                "跨牌组多卡（含保护牌组）：默认不自动迁移，请逐卡确认或手动处理".into()
+                            } else {
+                                "跨牌组多卡：默认不自动迁移，需显式选择合并目标或逐卡处理".into()
+                            },
+                        });
+                    }
+                    return;
+                }
                 let card_ids: Vec<i64> = agg.cards.iter().map(|x| x.0).collect();
                 let cards_n = card_ids.len();
+                let target_did = self.did_by_ui.get(&target).copied().unwrap_or(first_did);
+                let after_sig = ledger::card_sig(
+                    &agg.cards.iter().map(|(cid, _)| (*cid, target_did)).collect::<Vec<_>>(),
+                );
                 let t = self.target_map.entry(target.clone()).or_insert((0, 0));
                 t.0 += 1;
                 t.1 += cards_n;
+                if pool == "review" {
+                    self.review_pool_notes += 1;
+                } else {
+                    self.auto_pool_notes += 1;
+                }
                 self.ledger_marks.push(LedgerMark {
                     nid,
                     deck: target.clone(),
                     kind: ledger::KIND_RULE_MOVED,
+                    card_sig: after_sig,
+                    rule_id: c.rule.id.clone(),
+                    rule_set_version: self.rule_set_version.to_string(),
+                    locked: false,
                 });
+                let other_rules: Vec<OtherRuleCandidate> = hits
+                    .iter()
+                    .skip(1)
+                    .take(2)
+                    .map(|(i, _)| {
+                        let oc = &self.compiled[*i];
+                        OtherRuleCandidate {
+                            rule_id: oc.rule.id.clone(),
+                            rule_name: rule_display_name(oc),
+                            target_deck: oc.rule.target_deck.clone(),
+                            pool: rule_pool(oc),
+                        }
+                    })
+                    .collect();
+                let score = (55 + (win_ck.signals.len() as i32) * 10 + if pool == "auto" { 15 } else { 0 }).min(99);
+                let top2 = if hits.len() > 1 {
+                    format!("；Top-2 其它候选：{}", hits.iter().skip(1).take(2).map(|(i, _)| rule_display_name(&self.compiled[*i])).collect::<Vec<_>>().join(" / "))
+                } else {
+                    String::new()
+                };
+                let reason = format!(
+                    "{}；{}{}",
+                    win_ck.reason,
+                    if pool == "review" { "中置信复核池（默认不勾选）" } else { "高置信自动池（默认勾选）" },
+                    top2
+                );
                 self.entries.push(PlanEntry {
                     row: PlanRow {
                         nid,
                         current_deck: deck_ui.clone(),
                         target_deck: target,
                         rule_id: c.rule.id.clone(),
-                        rule_name: if c.rule.name.trim().is_empty() {
-                            "(未命名规则)".into()
-                        } else {
-                            c.rule.name.clone()
-                        },
-                        category: truncate(&parsed.category, 80),
-                        question: truncate(&parsed.question, 140),
-                        answer_preview: truncate(&parsed.answer, 100),
+                        rule_name: rule_display_name(c),
+                        category: truncate(&display_category, 80),
+                        question: truncate(&display_question, 140),
+                        stem: truncate(&rich.stem, 300),
+                        answer_preview: truncate(&rich.legacy.answer, 100),
+                        tags: truncate(agg.tags.trim(), 120),
+                        source_text: truncate(&rich.source_text, 120),
+                        book: truncate(&rich.book, 80),
+                        chapter: truncate(&rich.chapter, 80),
                         cards: cards_n,
+                        pool: pool.clone(),
+                        score,
+                        reason,
+                        other_rules,
                     },
                     card_ids,
                 });
@@ -630,7 +1289,61 @@ impl<'a> PreviewAcc<'a> {
     }
 }
 
-pub(crate) fn build_preview(req: PreviewRequest) -> Result<PreviewSummary, String> {
+pub(crate) struct PreviewCoreResult {
+    pub summary: PreviewSummary,
+    pub entries: Vec<PlanEntry>,
+    pub ledger_marks: Vec<LedgerMark>,
+    /// 需要写回 scan_cache 的未命中笔记（nid, content_hash）
+    pub cache_marks: Vec<(i64, String)>,
+    /// 需要写回台账的外部移动记录（nid, 当前卡片摘要, 当前牌组）
+    pub external_marks: Vec<(i64, String, String)>,
+    pub rule_pack_hash: String,
+    pub rule_set_version: String,
+}
+
+/// 兼容旧离线评测调用：把旧 `nid → deck` 台账表转成 v2 placement 行（摘要为空→按牌组相等判断）。
+pub(crate) fn build_preview_on_conn(
+    conn: &rusqlite::Connection,
+    req: &PreviewRequest,
+    ledger_map: &HashMap<i64, String>,
+    warnings: Vec<String>,
+) -> Result<PreviewCoreResult, String> {
+    let placements: HashMap<i64, LedgerPlacementRow> = ledger_map
+        .iter()
+        .map(|(nid, deck)| {
+            (
+                *nid,
+                LedgerPlacementRow {
+                    nid: *nid,
+                    card_sig: String::new(),
+                    deck: deck.clone(),
+                    kind: ledger::KIND_RULE_KEPT.to_string(),
+                    locked: false,
+                    rule_id: String::new(),
+                    rule_set_version: String::new(),
+                    run_id: String::new(),
+                    updated_at: String::new(),
+                },
+            )
+        })
+        .collect();
+    let empty_cache: HashMap<i64, String> = HashMap::new();
+    let hash = super::rules::rule_pack_hash(&req.rule_set);
+    let version = super::rules::rule_set_version(&req.rule_set);
+    build_preview_on_conn_v2(conn, req, &placements, &empty_cache, warnings, &hash, &version)
+}
+
+/// 生产预览核心（不写 JOBS、不写台账/缓存、不碰 AnkiConnect）：
+/// 在线预览与离线只读评测 example 共用 parse + match + decide 同一套逻辑。
+pub(crate) fn build_preview_on_conn_v2(
+    conn: &rusqlite::Connection,
+    req: &PreviewRequest,
+    ledger_map: &HashMap<i64, LedgerPlacementRow>,
+    cache_map: &HashMap<i64, String>,
+    mut warnings: Vec<String>,
+    rule_pack_hash: &str,
+    rule_set_version: &str,
+) -> Result<PreviewCoreResult, String> {
     validate_rule_set(&req.rule_set)?;
     if req.decks.is_empty() {
         return Err("请先选择源牌组".into());
@@ -645,13 +1358,17 @@ pub(crate) fn build_preview(req: PreviewRequest) -> Result<PreviewSummary, Strin
     let rule_set_name = rs.name.clone();
     let reclassify = req.reclassify_history;
 
-    let snap = collection::snapshot()?;
-    let deck_db = collection::deck_map(&snap)?;
-    let ui_by_did: HashMap<i64, String> = deck_db
-        .iter()
-        .map(|(id, n)| (*id, n.replace('\u{1f}', "::")))
-        .collect();
+    let mut deck_stmt = conn.prepare("SELECT id, name FROM decks").map_err(|e| e.to_string())?;
+    let deck_rows = deck_stmt
+        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+        .map_err(|e| e.to_string())?;
+    let mut ui_by_did: HashMap<i64, String> = HashMap::new();
+    for row in deck_rows {
+        let (id, name) = row.map_err(|e| e.to_string())?;
+        ui_by_did.insert(id, name.replace('\u{1f}', "::"));
+    }
     let existing: HashSet<String> = ui_by_did.values().cloned().collect();
+    let did_by_ui: HashMap<String, i64> = ui_by_did.iter().map(|(d, n)| (n.clone(), *d)).collect();
 
     let mut source_dids: HashSet<i64> = HashSet::new();
     for (did, ui) in &ui_by_did {
@@ -669,29 +1386,19 @@ pub(crate) fn build_preview(req: PreviewRequest) -> Result<PreviewSummary, Strin
         return Err("所选源牌组在当前集合中不存在或没有卡片，请重新同步牌组".into());
     }
 
-    let nt_map = load_note_types(&snap.conn);
-    let nt_fields = load_field_names(&snap.conn);
-    let mut warnings: Vec<String> = Vec::new();
-    let ledger_map: HashMap<i64, String> = if reclassify {
-        HashMap::new()
-    } else {
-        match ledger::load_map() {
-            Ok(m) => m,
-            Err(e) => {
-                warnings.push(format!("读取分类台账失败，已按无台账全量扫描：{e}"));
-                HashMap::new()
-            }
-        }
-    };
+    let nt_map = load_note_types(conn);
+    let nt_fields = load_field_names(conn);
 
     let mut dids: Vec<i64> = source_dids.iter().copied().collect();
     dids.sort_unstable();
     let placeholders = dids.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+    // 先取「在源范围内有至少一张卡」的笔记，再把这些笔记的**全部卡片**取出来：
+    // 多卡笔记若跨牌组（含跨出源范围/跨保护）必须全量可见，不能只看范围内那几张卡。
     let sql = format!(
-        "SELECT n.id, n.mid, n.tags, n.flds, c.id, c.did FROM notes n JOIN cards c ON c.nid = n.id WHERE c.did IN ({}) ORDER BY n.id, c.id",
+        "SELECT n.id, n.mid, n.tags, n.flds, c.id, c.did FROM notes n JOIN cards c ON c.nid = n.id WHERE n.id IN (SELECT nid FROM cards WHERE did IN ({})) ORDER BY n.id, c.id",
         placeholders
     );
-    let mut stmt = snap.conn.prepare(&sql).map_err(|e| e.to_string())?;
+    let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
     let mut rows = stmt
         .query(params_from_iter(dids.iter()))
         .map_err(|e| e.to_string())?;
@@ -700,28 +1407,44 @@ pub(crate) fn build_preview(req: PreviewRequest) -> Result<PreviewSummary, Strin
         compiled: &compiled,
         rs: &rs,
         ui_by_did: &ui_by_did,
+        did_by_ui: &did_by_ui,
         existing: &existing,
         nt_map: &nt_map,
         nt_fields: &nt_fields,
-        ledger_map: &ledger_map,
+        ledger_map,
+        cache_map,
+        source_dids: &source_dids,
         reclassify,
+        rule_set_version,
+        rule_pack_hash,
+        parser_version: PARSER_VERSION,
         scanned_notes: 0,
         kept_notes: 0,
         kept_by_rule_notes: 0,
         kept_same_deck_notes: 0,
         kept_subtree_notes: 0,
         ledger_skipped_notes: 0,
+        manual_locked_notes: 0,
+        external_moved_notes: 0,
+        cache_skipped_notes: 0,
+        cross_deck_notes: 0,
+        cross_deck_review: Vec::new(),
+        auto_pool_notes: 0,
+        review_pool_notes: 0,
         protected_notes: 0,
         unmatched_notes: 0,
         invalid_target_notes: 0,
         missing_targets: HashSet::new(),
         target_map: BTreeMap::new(),
         rule_hits: vec![0; compiled.len()],
+        rule_matched_hits: vec![0; compiled.len()],
         entries: Vec::new(),
         ledger_marks: Vec::new(),
+        cache_marks: Vec::new(),
+        external_marks: Vec::new(),
     };
 
-    // 流式扫描：按 nid 顺序逐条处理，只保留当前笔记的字段，不再把整库装入 BTreeMap
+    // 流式扫描：按 nid 顺序逐条处理，只保留当前笔记的字段
     let mut scanned_cards = 0usize;
     let mut cur_nid = i64::MIN;
     let mut cur: Option<NoteAgg> = None;
@@ -729,7 +1452,9 @@ pub(crate) fn build_preview(req: PreviewRequest) -> Result<PreviewSummary, Strin
         let nid: i64 = row.get(0).map_err(|e| e.to_string())?;
         let cid: i64 = row.get(4).map_err(|e| e.to_string())?;
         let did: i64 = row.get(5).map_err(|e| e.to_string())?;
-        scanned_cards += 1;
+        if source_dids.contains(&did) {
+            scanned_cards += 1;
+        }
         if cur_nid != nid {
             if let Some(agg) = cur.take() {
                 acc.handle(cur_nid, agg);
@@ -751,21 +1476,26 @@ pub(crate) fn build_preview(req: PreviewRequest) -> Result<PreviewSummary, Strin
     if let Some(agg) = cur.take() {
         acc.handle(cur_nid, agg);
     }
-    let scanned_notes = acc.scanned_notes;
 
-    let orphan_notes: i64 = snap
-        .conn
-        .query_row(
-            "SELECT count(*) FROM notes WHERE id NOT IN (SELECT nid FROM cards)",
-            [],
-            |r| r.get(0),
-        )
+    let scanned_notes = acc.scanned_notes;
+    let orphan_notes: i64 = conn
+        .query_row("SELECT count(*) FROM notes WHERE id NOT IN (SELECT nid FROM cards)", [], |r| r.get(0))
         .unwrap_or(0);
+    let (unknown_did_notes, unknown_did_cards): (i64, i64) = conn
+        .query_row(
+            "SELECT count(DISTINCT c.nid), count(*) FROM cards c LEFT JOIN decks d ON d.id = c.did WHERE d.id IS NULL",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap_or((0, 0));
 
     let entries = acc.entries;
     let ledger_marks = acc.ledger_marks;
+    let cache_marks = acc.cache_marks;
+    let external_marks = acc.external_marks;
     let target_map = acc.target_map;
     let rule_hits = acc.rule_hits;
+    let rule_matched_hits = acc.rule_matched_hits;
     let missing_targets = acc.missing_targets;
     let invalid_target_notes = acc.invalid_target_notes;
     let protected_notes = acc.protected_notes;
@@ -774,15 +1504,20 @@ pub(crate) fn build_preview(req: PreviewRequest) -> Result<PreviewSummary, Strin
     let kept_same_deck_notes = acc.kept_same_deck_notes;
     let kept_subtree_notes = acc.kept_subtree_notes;
     let ledger_skipped_notes = acc.ledger_skipped_notes;
+    let manual_locked_notes = acc.manual_locked_notes;
+    let external_moved_notes = acc.external_moved_notes;
+    let cache_skipped_notes = acc.cache_skipped_notes;
+    let cross_deck_notes = acc.cross_deck_notes;
+    let cross_deck_review = acc.cross_deck_review;
+    let auto_pool_notes = acc.auto_pool_notes;
+    let review_pool_notes = acc.review_pool_notes;
+    let auto_nids: Vec<i64> = entries.iter().filter(|e| e.row.pool == "auto").map(|e| e.row.nid).collect();
+    let review_nids: Vec<i64> = entries.iter().filter(|e| e.row.pool == "review").map(|e| e.row.nid).collect();
     let unmatched_notes = acc.unmatched_notes;
 
     let mut by_target: Vec<TargetStat> = target_map
         .into_iter()
-        .map(|(target_deck, (n, c))| TargetStat {
-            target_deck,
-            notes: n,
-            cards: c,
-        })
+        .map(|(target_deck, (n, c))| TargetStat { target_deck, notes: n, cards: c })
         .collect();
     by_target.sort_by(|a, b| b.notes.cmp(&a.notes).then(a.target_deck.cmp(&b.target_deck)));
     let by_rule: Vec<RuleStat> = compiled
@@ -790,13 +1525,11 @@ pub(crate) fn build_preview(req: PreviewRequest) -> Result<PreviewSummary, Strin
         .enumerate()
         .map(|(i, c)| RuleStat {
             rule_id: c.rule.id.clone(),
-            rule_name: if c.rule.name.trim().is_empty() {
-                "(未命名规则)".into()
-            } else {
-                c.rule.name.clone()
-            },
+            rule_name: rule_display_name(c),
             target_deck: c.rule.target_deck.clone(),
             notes: rule_hits[i],
+            matched_notes: rule_matched_hits[i],
+            pool: rule_pool(c),
         })
         .collect();
 
@@ -817,10 +1550,46 @@ pub(crate) fn build_preview(req: PreviewRequest) -> Result<PreviewSummary, Strin
             orphan_notes
         ));
     }
+    if unknown_did_cards > 0 {
+        warnings.push(format!(
+            "库内有 {} 条笔记 / {} 张卡片的 did 指向不存在的牌组（口径差来源之一），已按未知牌组计入。",
+            unknown_did_notes, unknown_did_cards
+        ));
+    }
     if ledger_skipped_notes > 0 {
         warnings.push(format!(
-            "分类台账命中：{} 条已明确分类的笔记默认跳过；如需重新评估它们，请开启「重新分类历史笔记」后重新扫描。",
+            "规则台账命中：{} 条已明确分类的笔记默认跳过；如需重新评估，请开启「重新分类历史笔记」后重新扫描。",
             ledger_skipped_notes
+        ));
+    }
+    if manual_locked_notes > 0 {
+        warnings.push(format!(
+            "手动锁定跳过 {} 条（人工确认 / 外部移动保护）：即使开启「重新分类历史笔记」也不会改动，需在台账中解锁。",
+            manual_locked_notes
+        ));
+    }
+    if external_moved_notes > 0 {
+        warnings.push(format!(
+            "检测到 {} 条台账记录之后被手动/外部移动过的笔记，已自动标为「外部移动」并锁定跳过（不再交给规则搬回）。",
+            external_moved_notes
+        ));
+    }
+    if cache_skipped_notes > 0 {
+        warnings.push(format!(
+            "未变缓存跳过 {} 条（内容、规则包与解析器版本均未变，且上次未命中任何规则）。",
+            cache_skipped_notes
+        ));
+    }
+    if cross_deck_notes > 0 {
+        warnings.push(format!(
+            "有 {} 条多卡笔记的卡片分布在多个牌组，默认不自动迁移，已列入跨牌组复核清单。",
+            cross_deck_notes
+        ));
+    }
+    if review_pool_notes > 0 {
+        warnings.push(format!(
+            "另有 {} 条命中中置信复核池（review）规则，界面上默认不勾选；确认后再逐条勾选执行。",
+            review_pool_notes
         ));
     }
     if to_move_notes == 0 {
@@ -852,6 +1621,17 @@ pub(crate) fn build_preview(req: PreviewRequest) -> Result<PreviewSummary, Strin
         ledger_skipped_notes,
         reclassify_history: reclassify,
         protected_notes,
+        manual_locked_notes,
+        external_moved_notes,
+        cache_skipped_notes,
+        cross_deck_notes,
+        cross_deck_review,
+        unknown_did_notes: unknown_did_notes as usize,
+        unknown_did_cards: unknown_did_cards as usize,
+        auto_pool_notes,
+        review_pool_notes,
+        auto_nids,
+        review_nids,
         unmatched_notes,
         invalid_target_notes,
         orphan_notes: orphan_notes as usize,
@@ -860,18 +1640,99 @@ pub(crate) fn build_preview(req: PreviewRequest) -> Result<PreviewSummary, Strin
         by_rule,
         warnings,
     };
+    Ok(PreviewCoreResult {
+        summary,
+        entries,
+        ledger_marks,
+        cache_marks,
+        external_marks,
+        rule_pack_hash: rule_pack_hash.to_string(),
+        rule_set_version: rule_set_version.to_string(),
+    })
+}
+
+pub(crate) fn build_preview(req: PreviewRequest) -> Result<PreviewSummary, String> {
+    let reclassify = req.reclassify_history;
+    let mut warnings: Vec<String> = Vec::new();
+    let pack_hash = super::rules::rule_pack_hash(&req.rule_set);
+    let rs_version = super::rules::rule_set_version(&req.rule_set);
+    let ledger_map: HashMap<i64, LedgerPlacementRow> = match ledger::load_placements() {
+        Ok(m) => m,
+        Err(e) => {
+            warnings.push(format!("读取分类台账失败，已按无台账全量扫描：{e}"));
+            HashMap::new()
+        }
+    };
+    let cache_map: HashMap<i64, String> = if reclassify {
+        HashMap::new()
+    } else {
+        match ledger::load_cache_map(&pack_hash, PARSER_VERSION) {
+            Ok(m) => m,
+            Err(e) => {
+                warnings.push(format!("读取扫描缓存失败，本次全量重算：{e}"));
+                HashMap::new()
+            }
+        }
+    };
+    let snap = collection::snapshot()?;
+    let mut core = build_preview_on_conn_v2(&snap.conn, &req, &ledger_map, &cache_map, warnings, &pack_hash, &rs_version)?;
+    let job_id = format!(
+        "job-{}-{:x}",
+        now_stamp(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0)
+    );
+    core.summary.job_id = job_id.clone();
+    core.summary.created_at = now_iso();
+
+    // 持久化台账 v2 的预览期副作用（均为幂等缓存/检测，不影响集合）：
+    if !core.external_marks.is_empty() {
+        match ledger::mark_external_batch(&core.external_marks) {
+            Ok(n) => {
+                core.summary.warnings.push(format!(
+                    "已把 {} 条外部移动笔记写入台账并锁定（manual_external）。",
+                    n
+                ));
+            }
+            Err(e) => core.summary.warnings.push(format!("外部移动写入台账失败（不影响预览）：{e}")),
+        }
+    }
+    if !core.cache_marks.is_empty() {
+        let mut failed: Option<String> = None;
+        for chunk in core.cache_marks.chunks(5000) {
+            if let Err(e) = ledger::save_cache_batch(&pack_hash, PARSER_VERSION, chunk) {
+                failed = Some(e);
+                break;
+            }
+        }
+        if let Some(e) = failed {
+            core.summary.warnings.push(format!("写入未命中缓存失败（不影响预览）：{e}"));
+        }
+    }
+    let _ = &rs_version;
+
     jobs()
         .lock()
         .map_err(|e| e.to_string())?
         .insert(
             job_id,
             Job {
-                summary: summary.clone(),
-                entries,
-                ledger_marks,
+                summary: core.summary.clone(),
+                entries: core.entries,
+                ledger_marks: core.ledger_marks,
             },
         );
-    Ok(summary)
+    Ok(core.summary)
+}
+
+pub(crate) fn job_entries(job_id: &str) -> Result<Vec<PlanRow>, String> {
+    let guard = jobs().lock().map_err(|e| e.to_string())?;
+    let job = guard
+        .get(job_id)
+        .ok_or_else(|| "预览任务不存在或已过期，请重新预览".to_string())?;
+    Ok(job.entries.iter().map(|e| e.row.clone()).collect())
 }
 
 pub(crate) fn job_rows(job_id: &str, filter: RowFilter) -> Result<RowPage, String> {
@@ -881,35 +1742,29 @@ pub(crate) fn job_rows(job_id: &str, filter: RowFilter) -> Result<RowPage, Strin
         .ok_or_else(|| "预览任务不存在或已过期，请重新预览".to_string())?;
     let page_size = filter.page_size.unwrap_or(50).clamp(10, 500);
     let page = filter.page.unwrap_or(1).max(1);
-    let target = filter
-        .target_deck
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let rule_id = filter
-        .rule_id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty());
-    let kw = filter
-        .keyword
-        .as_deref()
-        .map(|s| s.trim().to_lowercase())
-        .filter(|s| !s.is_empty());
+    let target = filter.target_deck.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let rule_id = filter.rule_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let pool = filter.pool.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let kw = filter.keyword.as_deref().map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
     let rows: Vec<PlanRow> = job
         .entries
         .iter()
         .map(|e| &e.row)
         .filter(|r| target.map(|t| r.target_deck == t).unwrap_or(true))
         .filter(|r| rule_id.map(|rid| r.rule_id == rid).unwrap_or(true))
+        .filter(|r| pool.map(|p| r.pool == p).unwrap_or(true))
         .filter(|r| {
             kw.as_ref()
                 .map(|k| {
                     r.question.to_lowercase().contains(k)
+                        || r.stem.to_lowercase().contains(k)
                         || r.category.to_lowercase().contains(k)
                         || r.current_deck.to_lowercase().contains(k)
                         || r.target_deck.to_lowercase().contains(k)
                         || r.answer_preview.to_lowercase().contains(k)
+                        || r.tags.to_lowercase().contains(k)
+                        || r.source_text.to_lowercase().contains(k)
+                        || r.reason.to_lowercase().contains(k)
                 })
                 .unwrap_or(true)
         })
@@ -922,12 +1777,7 @@ pub(crate) fn job_rows(job_id: &str, filter: RowFilter) -> Result<RowPage, Strin
     } else {
         rows.into_iter().skip(start).take(page_size).collect()
     };
-    Ok(RowPage {
-        total,
-        page,
-        page_size,
-        rows: slice,
-    })
+    Ok(RowPage { total, page, page_size, rows: slice })
 }
 
 fn csv_escape(s: &str) -> String {
@@ -938,20 +1788,26 @@ fn csv_escape(s: &str) -> String {
     }
 }
 
-pub(crate) fn export_plan_csv(job_id: &str) -> Result<String, String> {
+pub(crate) fn export_plan_csv(job_id: &str, approved: Option<&HashSet<i64>>) -> Result<String, String> {
     let guard = jobs().lock().map_err(|e| e.to_string())?;
     let job = guard
         .get(job_id)
         .ok_or_else(|| "预览任务不存在或已过期，请重新预览".to_string())?;
     let dir = super::rules::classify_dir().join("exports");
     fs::create_dir_all(&dir).map_err(|e| format!("创建导出目录失败：{e}"))?;
-    let path = dir.join(format!("分类调整计划_{}.csv", job_id));
-    let mut out = String::from("\u{feff}");
-    out.push_str("nid,current_deck,target_deck,rule_id,rule_name,category,question,cards\n");
+    let suffix = if approved.is_some() { "批准子集" } else { "全量计划" };
+    let path = dir.join(format!("分类调整计划_{}_{}.csv", suffix, job_id));
+    let mut out = String::from("\u{feff}nid,current_deck,target_deck,rule_id,rule_name,category,question,cards,pool,score,reason,tags,source_text,other_rule_ids\n");
     for e in &job.entries {
         let r = &e.row;
+        if let Some(set) = approved {
+            if !set.contains(&r.nid) {
+                continue;
+            }
+        }
+        let others = r.other_rules.iter().map(|o| o.rule_id.as_str()).collect::<Vec<_>>().join("|");
         out.push_str(&format!(
-            "{},{},{},{},{},{},{},{}\n",
+            "{},{},{},{},{},{},{},{},{},{},{},{},{},{}\n",
             r.nid,
             csv_escape(&r.current_deck),
             csv_escape(&r.target_deck),
@@ -959,11 +1815,104 @@ pub(crate) fn export_plan_csv(job_id: &str) -> Result<String, String> {
             csv_escape(&r.rule_name),
             csv_escape(&r.category),
             csv_escape(&r.question),
-            r.cards
+            r.cards,
+            csv_escape(&r.pool),
+            r.score,
+            csv_escape(&r.reason),
+            csv_escape(&r.tags),
+            csv_escape(&r.source_text),
+            csv_escape(&others)
         ));
     }
     fs::write(&path, out).map_err(|e| format!("写入 CSV 失败：{e}"))?;
     Ok(path.display().to_string())
+}
+
+fn clean_test_category(raw: &str) -> String {
+    match meta_marker_re().find(raw.trim()) {
+        Some(m) if m.start() > 0 => raw[..m.start()].trim_end().to_string(),
+        _ => raw.trim().to_string(),
+    }
+}
+
+pub(crate) fn rule_test(req: RuleTestRequest) -> Result<RuleTestResponse, String> {
+    let compiled = compile_rules(&req.rule_set)?;
+    let mut existing: HashSet<String> = req.deck_names.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+    for s in &req.samples {
+        if !s.deck.trim().is_empty() {
+            existing.insert(s.deck.trim().to_string());
+        }
+    }
+    let mut warnings = Vec::new();
+    if compiled.is_empty() {
+        warnings.push("当前方案没有启用的规则".into());
+    }
+    let mut results = Vec::new();
+    for (idx, s) in req.samples.iter().enumerate() {
+        let tags_lower: HashSet<String> = s
+            .tags
+            .replace([',', '，', ';', '；'], " ")
+            .split_whitespace()
+            .map(|t| t.to_lowercase())
+            .collect();
+        let ctx = NoteCtx {
+            deck_ui: s.deck.trim().to_string(),
+            category: s.category.trim().to_string(),
+            clean_category: clean_test_category(&s.category),
+            question: s.question.trim().to_string(),
+            stem: s.question.trim().to_string(),
+            answer: s.answer.trim().to_string(),
+            note_type: s.note_type.trim().to_string(),
+            tags_lower,
+            options: s.options.trim().to_string(),
+        };
+        let mut traces = Vec::new();
+        let mut winner: Option<(String, String)> = None;
+        for c in &compiled {
+            let ck = ctx.check(c);
+            if ck.matched && winner.is_none() {
+                winner = Some((c.rule.id.clone(), c.rule.target_deck.clone()));
+            }
+            traces.push(RuleTrace {
+                rule_id: c.rule.id.clone(),
+                rule_name: rule_display_name(c),
+                target_deck: c.rule.target_deck.clone(),
+                pool: rule_pool(c),
+                matched: ck.matched,
+                excluded: !ck.matched && ck.excluded,
+                reason: ck.reason.clone(),
+                exclude_hit: ck.exclude_hit.clone(),
+            });
+        }
+        let decision = match &winner {
+            None => "unmatched（未命中任何启用规则）".to_string(),
+            Some((_, target)) => {
+                if req.deck_names.is_empty() {
+                    if target == KEEP_TARGET {
+                        "keep（保留原位）".to_string()
+                    } else {
+                        format!("move → {}", target)
+                    }
+                } else {
+                    let d = decide_target(s.deck.trim(), target, &existing);
+                    match d {
+                        TargetDecision::Move => format!("move → {}", target),
+                        TargetDecision::KeepByRule => "keep（保留原位并终止）".into(),
+                        TargetDecision::KeepSameDeck => "keep（已在目标牌组）".into(),
+                        TargetDecision::KeepSubtree => "keep（当前在目标子树内，不降级）".into(),
+                        TargetDecision::MissingTarget => format!("invalid（目标牌组不存在：{}）", target),
+                    }
+                }
+            }
+        };
+        results.push(RuleTestSampleResult {
+            index: idx,
+            winner_rule_id: winner.map(|x| x.0),
+            decision,
+            traces,
+        });
+    }
+    Ok(RuleTestResponse { results, warnings })
 }
 
 #[cfg(test)]
@@ -1111,30 +2060,58 @@ mod tests {
         let existing: HashSet<String> = ui_by_did.values().cloned().collect();
         let nt_map = HashMap::new();
         let nt_fields = HashMap::new();
-        let ledger_map: HM<i64, String> = [(10i64, "源".to_string()), (11, "旧牌组".to_string())].into_iter().collect();
+        let did_by_ui: HashMap<String, i64> = ui_by_did.iter().map(|(d, n)| (n.clone(), *d)).collect();
+        let source_dids: HashSet<i64> = [1i64, 2, 3].into_iter().collect();
+        let cache_map: HashMap<i64, String> = HashMap::new();
+        let placement = |nid: i64, deck: &str| LedgerPlacementRow {
+            nid,
+            card_sig: String::new(),
+            deck: deck.to_string(),
+            kind: ledger::KIND_RULE_KEPT.to_string(),
+            locked: false,
+            ..Default::default()
+        };
+        let ledger_map: HashMap<i64, LedgerPlacementRow> =
+            [(10i64, placement(10, "源")), (11, placement(11, "旧牌组"))].into_iter().collect();
         let make = |reclassify: bool| PreviewAcc {
             compiled: &compiled,
             rs: &rs,
             ui_by_did: &ui_by_did,
+            did_by_ui: &did_by_ui,
             existing: &existing,
             nt_map: &nt_map,
             nt_fields: &nt_fields,
             ledger_map: &ledger_map,
+            cache_map: &cache_map,
+            source_dids: &source_dids,
             reclassify,
+            rule_set_version: "v",
+            rule_pack_hash: "h",
+            parser_version: PARSER_VERSION,
             scanned_notes: 0,
             kept_notes: 0,
             kept_by_rule_notes: 0,
             kept_same_deck_notes: 0,
             kept_subtree_notes: 0,
             ledger_skipped_notes: 0,
+            manual_locked_notes: 0,
+            external_moved_notes: 0,
+            cache_skipped_notes: 0,
+            cross_deck_notes: 0,
+            cross_deck_review: Vec::new(),
+            auto_pool_notes: 0,
+            review_pool_notes: 0,
             protected_notes: 0,
             unmatched_notes: 0,
             invalid_target_notes: 0,
             missing_targets: HashSet::new(),
             target_map: BTreeMap::new(),
             rule_hits: Vec::new(),
+            rule_matched_hits: Vec::new(),
             entries: Vec::new(),
             ledger_marks: Vec::new(),
+            cache_marks: Vec::new(),
+            external_marks: Vec::new(),
         };
         let note = |did: i64| NoteAgg { mid: 1, tags: String::new(), flds: "题干\x1f答案".into(), cards: vec![(100 + did, did)] };
 
@@ -1142,16 +2119,308 @@ mod tests {
         let mut acc = make(false);
         acc.handle(10, note(1));
         assert_eq!((acc.scanned_notes, acc.ledger_skipped_notes, acc.unmatched_notes), (1, 1, 0));
-        // 牌组已变（旧牌组→新牌组）→ 不跳过，继续匹配（无规则命中 → unmatched）
+        // 牌组已变（旧牌组→新牌组）→ 判定为外部移动：自动锁定跳过，不再交规则搬回（也不计入 unmatched）
         acc.handle(11, note(3));
-        assert_eq!((acc.scanned_notes, acc.ledger_skipped_notes, acc.unmatched_notes), (2, 1, 1));
+        assert_eq!((acc.scanned_notes, acc.ledger_skipped_notes, acc.unmatched_notes, acc.external_moved_notes), (2, 1, 0, 1));
+        assert_eq!(acc.external_marks.len(), 1);
         // 有台账但位于保护牌组 → 保护优先
         acc.handle(10, note(2));
         assert_eq!((acc.protected_notes, acc.ledger_skipped_notes), (1, 1));
 
-        // 开启重新分类历史：忽略台账
+        // 开启重新分类历史：未锁定规则台账被忽略、重新评估（但锁定/外部移动始终跳过）
         let mut acc2 = make(true);
         acc2.handle(10, note(1));
         assert_eq!((acc2.scanned_notes, acc2.ledger_skipped_notes, acc2.unmatched_notes), (1, 0, 1));
     }
+
+    #[test]
+    fn rich_parsing_separates_stem_inline_and_multiline_options() {
+        let flds = "单选题 页面请求列表接口提示找不到地址，第一步最应检查什么？ A. 数据库是否有数据 B. VITE_API_BASE_URL 与后端路径 C. 直接改 Dify 配置<br>分类：Spring 基础 生成：2026-12-27 12:11 来源：notes.md\x1f<b>答案：B</b>".to_string();
+        let ns1 = names(&["正面", "背面"]);
+        let legacy = parse_note_fields(&flds, &ns1);
+        let rich = parse_note_fields_rich(&flds, &ns1);
+        assert_eq!(rich.legacy, legacy);
+        assert_eq!(rich.card_kind, "单选题");
+        assert!(rich.has_options);
+        assert_eq!(rich.stem, "页面请求列表接口提示找不到地址，第一步最应检查什么？");
+        assert!(rich.options.contains("Dify"));
+        assert!(!rich.stem.contains("Dify"));
+        assert_eq!(rich.clean_category, "Spring 基础");
+        assert!(rich.legacy.category.contains("生成：")); // 生产旧解析原样保留（记录在报告里供阶段 2 修正）
+        assert_eq!(rich.source_text, "notes.md");
+
+        let flds2 = "<div>什么是 Skills 的按需加载？</div><div>A、每次全量塞入上下文</div><div>B、用到时再读取 SKILL.md</div>\x1f答：B\x1f技能工程\x1f<a href='https://x'>a.md</a>".to_string();
+        let ns2 = names(&["问题", "答案", "分类", "来源"]);
+        let rich2 = parse_note_fields_rich(&flds2, &ns2);
+        assert!(rich2.has_options);
+        assert_eq!(rich2.stem, "什么是 Skills 的按需加载？");
+        assert!(!rich2.stem.contains("SKILL.md"));
+        assert_eq!(rich2.legacy.category, "技能工程");
+        assert_eq!(rich2.source_text, "a.md");
+
+        // 只有 A 没有 B 时不误判为选项（例如正文里出现“方案 A.”）
+        let rich3 = parse_note_fields_rich("方案 A. 先对比两种架构再决定？", &[]);
+        assert!(!rich3.has_options);
+        assert!(rich3.stem.contains("方案 A."));
+    }
+
+    fn mk_v2_match() -> MatchRule {
+        MatchRule::default()
+    }
+
+    fn mk_v2_rule(id: &str, name: &str, target: &str, pool: &str, f: impl FnOnce(&mut MatchRule)) -> Rule {
+        let mut m = mk_v2_match();
+        f(&mut m);
+        Rule {
+            id: id.into(),
+            name: name.into(),
+            enabled: true,
+            target_deck: target.into(),
+            match_rule: m,
+            note: String::new(),
+            meta: RuleMeta { axis: "测试轴".into(), pool: pool.into(), priority_rank: 0, rationale: "单测".into() },
+        }
+    }
+
+    fn mk_v2_ruleset(rules: Vec<Rule>, protected: &[&str]) -> RuleSet {
+        RuleSet {
+            schema_version: 2,
+            id: "test-v2".into(),
+            name: "单测 v2".into(),
+            description: String::new(),
+            defaults: RuleDefaults {
+                protected_deck_prefixes: protected.iter().map(|s| s.to_string()).collect(),
+                keep_unmatched: true,
+            },
+            rules,
+            created_at: String::new(),
+            updated_at: String::new(),
+        }
+    }
+
+    fn mk_test_conn(
+        decks: &[(i64, &str)],
+        notes: &[(i64, &str, &str)],
+        cards: &[(i64, i64, i64)],
+    ) -> rusqlite::Connection {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE col (id INTEGER PRIMARY KEY, models TEXT);
+             CREATE TABLE notetypes (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+             CREATE TABLE fields (ntid INTEGER NOT NULL, ord INTEGER NOT NULL, name TEXT NOT NULL);
+             CREATE TABLE notes (id INTEGER PRIMARY KEY, mid INTEGER NOT NULL, tags TEXT NOT NULL, flds TEXT NOT NULL);
+             CREATE TABLE cards (id INTEGER PRIMARY KEY, nid INTEGER NOT NULL, did INTEGER NOT NULL);
+             CREATE TABLE decks (id INTEGER PRIMARY KEY, name TEXT NOT NULL);",
+        )
+        .unwrap();
+        conn.execute("INSERT INTO col VALUES (1, '')", []).unwrap();
+        conn.execute("INSERT INTO notetypes VALUES (1, '问答题')", []).unwrap();
+        conn.execute("INSERT INTO fields VALUES (1, 0, '正面'), (1, 1, '背面')", []).unwrap();
+        for (id, name) in decks {
+            conn.execute("INSERT INTO decks VALUES (?1, ?2)", rusqlite::params![id, name.replace("::", "\u{1f}")]).unwrap();
+        }
+        for (id, tags, flds) in notes {
+            conn.execute("INSERT INTO notes VALUES (?1, 1, ?2, ?3)", rusqlite::params![id, tags, flds]).unwrap();
+        }
+        for (cid, nid, did) in cards {
+            conn.execute("INSERT INTO cards VALUES (?1, ?2, ?3)", rusqlite::params![cid, nid, did]).unwrap();
+        }
+        conn
+    }
+
+    #[test]
+    fn rich_parsing_prefers_answer_field_and_keeps_body_meta_words() {
+        let flds = "<div>示例：如何理解生成：示例说明？</div>\x1f<b>答案：B</b>\x1f解析：很长的解析文字，不应被当成答案\x1f分类：测试 生成：2026-12-28 来源：a.md";
+        let p = parse_note_fields_rich(flds, &names(&["正面", "背面", "解析", "分类"]));
+        assert!(p.legacy.answer.contains('B'));
+        assert!(!p.legacy.answer.contains("解析文字"));
+        assert_eq!(p.clean_category, "测试");
+        assert_eq!(p.source_text, "a.md");
+        assert!(p.stem.contains("生成：示例说明"));
+        // A./B. 紧贴正文也识别为选项并剥离出主干
+        let inline = parse_note_fields_rich("页面请求失败第一步应检查什么？A.看数据库 B.检查接口路径 C.改配置", &[]);
+        assert!(inline.has_options);
+        assert_eq!(inline.stem, "页面请求失败第一步应检查什么？");
+    }
+
+    #[test]
+    fn schema_v2_rule_test_uses_production_semantics_and_excludes_with_trace() {
+        let rs = mk_v2_ruleset(
+            vec![
+                mk_v2_rule("rag-move", "RAG 迁移", "AI::RAG", "auto", |m| {
+                    m.stem_terms_any = vec!["切片".into(), "向量库".into()];
+                    m.category_regex = "^RAG".into();
+                    m.exclude_category_regex = "^RAG.*(习题|测验)$".into();
+                }),
+                mk_v2_rule("review-move", "复核候选", "AI::其他", "review", |m| {
+                    m.stem_context_all = vec!["埋点".into(), "上报|采集".into()];
+                    m.exclude_stem_terms = vec!["隐私".into()];
+                }),
+            ],
+            &[],
+        );
+        let res = rule_test(RuleTestRequest {
+            rule_set: rs,
+            samples: vec![
+                RuleTestSample {
+                    question: "Guide 知识库切片与对话消息为何物理分开？".into(),
+                    answer: "为了隔离更新频率".into(),
+                    category: "RAG".into(),
+                    ..Default::default()
+                },
+                RuleTestSample {
+                    question: "RAG 切片测验题".into(),
+                    answer: "".into(),
+                    category: "RAG 测验".into(),
+                    ..Default::default()
+                },
+                RuleTestSample {
+                    question: "埋点如何上报？".into(),
+                    answer: "".into(),
+                    category: "统计".into(),
+                    ..Default::default()
+                },
+                RuleTestSample {
+                    question: "埋点如何上报隐私数据？".into(),
+                    answer: "".into(),
+                    category: "统计".into(),
+                    ..Default::default()
+                },
+            ],
+            deck_names: vec!["未分类".into(), "AI::RAG".into(), "AI::其他".into()],
+        })
+        .unwrap();
+        assert_eq!(res.results.len(), 4);
+        assert_eq!(res.results[0].winner_rule_id.as_deref(), Some("rag-move"));
+        assert!(res.results[0].decision.starts_with("move"));
+        assert!(res.results[1].winner_rule_id.is_none());
+        let rag_trace = res.results[1].traces.iter().find(|t| t.rule_id == "rag-move").unwrap();
+        assert!(rag_trace.excluded && rag_trace.exclude_hit.is_some(), "分类排除应给出命中片段");
+        assert_eq!(res.results[2].winner_rule_id.as_deref(), Some("review-move"));
+        assert!(res.results[3].winner_rule_id.is_none(), "排除主干词应 veto 本规则");
+        let rev_trace = res.results[3].traces.iter().find(|t| t.rule_id == "review-move").unwrap();
+        assert!(rev_trace.excluded);
+    }
+
+    #[test]
+    fn production_preview_v2_pools_multicard_crossdeck_protection_and_source_axis() {
+        let rs = mk_v2_ruleset(
+            vec![
+                mk_v2_rule("rag-auto", "RAG 自动", "AI::RAG", "auto", |m| {
+                    m.stem_terms_any = vec!["RAG".into()];
+                    m.source_deck_prefixes = vec!["未分类".into()];
+                }),
+                mk_v2_rule("track-review", "埋点复核", "AI::其他", "review", |m| {
+                    m.stem_terms_any = vec!["埋点".into()];
+                }),
+            ],
+            &["保护"],
+        );
+        let conn = mk_test_conn(
+            &[(1, "未分类"), (2, "AI::RAG"), (3, "保护::专题"), (4, "AI::其他")],
+            &[
+                (100, "", "RAG 切片为什么要分开？\x1f答案一"),
+                (101, "", "埋点事件如何上报？\x1f答案二"),
+                (102, "", "RAG 多卡同牌组问题？\x1f答案三"),
+                (103, "", "RAG 跨牌组多卡问题？\x1f答案四"),
+                (104, "", "RAG 保护牌组问题？\x1f答案五"),
+                (105, "", "完全无关的普通笔记？\x1f答案六"),
+                (106, "", "RAG 来自非未分类的问题？\x1f答案七"),
+            ],
+            &[
+                (1000, 100, 1),
+                (1001, 101, 1),
+                (1002, 102, 1), (1003, 102, 1),
+                (1004, 103, 1), (1005, 103, 3),
+                (1006, 104, 3),
+                (1007, 105, 1),
+                (1008, 106, 4),
+            ],
+        );
+        let req = PreviewRequest {
+            decks: vec!["未分类".into(), "保护".into(), "AI::其他".into()],
+            include_children: true,
+            rule_set: rs.clone(),
+            reclassify_history: false,
+        };
+        let core = build_preview_on_conn_v2(
+            &conn,
+            &req,
+            &HashMap::new(),
+            &HashMap::new(),
+            Vec::new(),
+            "hash-1",
+            "ver-1",
+        )
+        .unwrap();
+        let s = &core.summary;
+        assert_eq!(s.scanned_notes, 7);
+        assert_eq!(s.scanned_cards, 9, "scanned_cards 只应计源范围内卡片（nid103 在保护::专题的 3 号卡因保护也在范围内，共 9 张）");
+        assert_eq!(s.to_move_notes, 3, "nid100 auto + nid101 review + nid102 同牌组多卡");
+        assert_eq!(s.auto_pool_notes, 2);
+        assert_eq!(s.review_pool_notes, 1);
+        assert_eq!(s.auto_nids, vec![100, 102]);
+        assert_eq!(s.review_nids, vec![101]);
+        assert_eq!(s.cross_deck_notes, 1);
+        assert_eq!(s.cross_deck_review.len(), 1);
+        assert_eq!(s.cross_deck_review[0].nid, 103);
+        assert_eq!(s.cross_deck_review[0].cards.len(), 2);
+        assert!(s.cross_deck_review[0].cards.iter().any(|c| c.protected && c.did == 3));
+        assert_eq!(s.protected_notes, 1);
+        let n102 = core.entries.iter().find(|e| e.row.nid == 102).unwrap();
+        assert_eq!(n102.card_ids.len(), 2, "同一笔记两张同牌组卡片应一起迁移");
+        assert_eq!(n102.row.cards, 2);
+        assert_eq!(n102.row.pool, "auto");
+        // nid106 位于 AI::其他，source_deck_prefixes=[未分类] 不满足；且 AI::其他 != 未分类，不迁移
+        assert!(core.entries.iter().all(|e| e.row.nid != 106));
+        let n100 = core.entries.iter().find(|e| e.row.nid == 100).unwrap();
+        assert!(n100.row.reason.contains("关键词") || n100.row.reason.contains("命中"), "应带可解释理由: {}", n100.row.reason);
+        assert!(core.rule_pack_hash == "hash-1" && core.rule_set_version == "ver-1");
+
+        // 未变缓存：nid105 上次 unmatched 且内容哈希一致 → 走缓存跳过（不再计入 unmatched）
+        let mut cache = HashMap::new();
+        cache.insert(105i64, content_hash_of(&conn, 105));
+        let core2 = build_preview_on_conn_v2(&conn, &req, &HashMap::new(), &cache, Vec::new(), "hash-1", "ver-1").unwrap();
+        assert_eq!(core2.summary.cache_skipped_notes, 1);
+        assert_eq!(core2.summary.unmatched_notes, 1, "nid105 走缓存跳过，但 nid106（来源轴不满足）仍应计未命中");
+        // 内容变化（缓存哈希不匹配）→ 缓存失效，重新评估
+        cache.insert(105, "different-hash".into());
+        let core3 = build_preview_on_conn_v2(&conn, &req, &HashMap::new(), &cache, Vec::new(), "hash-1", "ver-1").unwrap();
+        assert_eq!(core3.summary.cache_skipped_notes, 0);
+        assert_eq!(core3.summary.unmatched_notes, 2, "缓存失效后 nid105 与 nid106 都重新计未命中");
+    }
+
+    fn content_hash_of(conn: &rusqlite::Connection, nid: i64) -> String {
+        let (mid, tags, flds): (i64, String, String) = conn
+            .query_row("SELECT mid, tags, flds FROM notes WHERE id=?1", [nid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap();
+        super::ledger::content_hash(mid, &tags, &flds)
+    }
+
+    #[test]
+    fn preview_v2_honors_locked_ledger_and_external_move_detection() {
+        use super::ledger::{KIND_MANUAL_CONFIRMED, KIND_RULE_KEPT};
+        let rs = mk_v2_ruleset(
+            vec![mk_v2_rule("rag-auto", "RAG 自动", "AI::RAG", "auto", |m| m.stem_terms_any = vec!["RAG".into()])],
+            &[],
+        );
+        let conn = mk_test_conn(
+            &[(1, "未分类"), (2, "AI::RAG"), (3, "其他")],
+            &[(100, "", "RAG 问题一？\x1f答"), (101, "", "RAG 问题二？\x1f答")],
+            &[(1000, 100, 1), (1001, 101, 3)],
+        );
+        // nid100 手动锁定 → 始终跳过；nid101 台账记录牌组=未分类但实际已在其他 → 外部移动
+        let ledger_map = HashMap::from([
+            (100i64, LedgerPlacementRow { nid: 100, deck: "未分类".into(), kind: KIND_MANUAL_CONFIRMED.into(), locked: true, ..Default::default() }),
+            (101i64, LedgerPlacementRow { nid: 101, card_sig: String::new(), deck: "未分类".into(), kind: KIND_RULE_KEPT.into(), locked: false, ..Default::default() }),
+        ]);
+        let req = PreviewRequest { decks: vec!["未分类".into(), "其他".into()], include_children: true, rule_set: rs.clone(), reclassify_history: true };
+        let core = build_preview_on_conn_v2(&conn, &req, &ledger_map, &HashMap::new(), Vec::new(), "h", "v").unwrap();
+        assert_eq!(core.summary.manual_locked_notes, 1, "即使开启重分类历史，手动锁定仍跳过");
+        assert_eq!(core.summary.external_moved_notes, 1);
+        assert_eq!(core.summary.to_move_notes, 0);
+        assert_eq!(core.external_marks.len(), 1);
+        assert_eq!(core.external_marks[0].0, 101);
+    }
+
 }

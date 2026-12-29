@@ -1,0 +1,164 @@
+﻿nid,cur_deck,stem,clean_category,review_rule,review_target,label,label_source,status
+1665814911215,管团队,"研发中高层管理者除了 KPI 之外还有很多其他述职内容,述职报告通常包括以下内容:",,v3-rev-gongwen,管个人::一人公司::AI写作,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1665814911217,管团队,"述职报告完成后,就开始做绩效评价。",,v3-rev-gongwen,管个人::一人公司::AI写作,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1674011090341,管个人::软技能,"获悉自己只有5分钟时间展示30分钟才能讲完的报告,你很快重新草拟了讲话稿,决定只介绍要点。",,v3-rev-gongwen,管个人::一人公司::AI写作,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1713793758842,管团队,"情景1:又到了季度末,我们需要进行述职。述职报告既包括上个季度的总结,也包括下个季度的规划,具体要涵盖哪些内容呢?",,v3-rev-gongwen,管个人::一人公司::AI写作,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1735390497661,管个人,年终述职报告万能公式,,v3-rev-gongwen,管个人::一人公司::AI写作,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1755868933380,AI全栈开发::03-开发::前端::M8,测试Kimi K2使用Claude Code的使用（250822）,,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1766567370161,AI全栈交付::产品经理,OpenAI Codex界面示例（2025.12.24）,,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1766744061087,AI全栈交付::产品经理,GPT-5.1 Codex核心优势（2025.12.26）,,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1767693019536,AI全栈开发::03-开发::前端::M8,Claude Code Skills 是,,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1768812931018,管个人,Claude Code授权，不需要每一步都让用户确认 （2026.01.19）,,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1768962842334,管个人,"Claude Code 会自动修复一些错误,但是仅限于运行时报错,有明确的报错提示那种",,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1768970447776,AI全栈开发::03-开发::前端::M8,cli claudecode（2026年1月21日）,,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1769485290855,管个人,使用Claude Code前提：必须FQ （而且不太稳定）2026年1月27日,,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1770011409389,AI全栈开发::03-开发::前端::M8,可以使用国产模型来驱动ClaudeCode（2026年2月2日）,,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1771988200154,管个人,注意：当前Codex桌面版暂不支持win（2026年2月25日）,,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1772500562161,AI全栈交付,Claude Code Cli工具：三种模型接入方式（2026年3月3日）,,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1772879357461,AI全栈交付,Claude Code如何设置中文？,,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1772879387756,管个人,Claude Code自检能否使用BMad技能（2026年3月7日）,,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1772879548051,管个人,示例：Claude Code安装Ralph技能（2026年3月7日）,,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1772883632300,管个人,Claude Code常用命令（2026年3月7日）,,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1772883708692,管个人,查询Claude Code用量（2026年3月7日）,,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1772883753929,管个人,查询Claude Code模型配置状态（2026年3月7日）,,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1773363203054,管个人,Codex循环任务示例（2026年3月13日）,,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1773365124079,管个人,AI帮我安装Claude Code常用skills等,,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1773376659752,管个人,在 Claude Code 中，可以通过 自定义命令（Custom Commands） 来实现 /prd 这样的快捷技能调用。,,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1773376734199,管个人,在 Trae 中实现类似 Claude Code /prd 的自定义命令体验，通过：,,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1773377046055,管个人,trae与 Claude Code 对比：自定义命令（2026年3月13日）,,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1774084769242,管个人,Codex切换账号导致的问题（2026年3月21日）,,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1774085458342,管个人,Codex读取Figma文件问题（2026年3月21日）,,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1774085509969,管个人,Codex 读取Figma文件典型问题：权限不足（2026年3月21日）,,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1775301359794,管个人,Claude Code开启循环开发任务示例（2026年4月4日）,,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1775301481443,管个人,Codex客户端：模式、模型、推理强度等（2026年4月4日）,,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1775301533514,管个人,特别注意：当前Codex不支持配置国产模型 （2026年4月4日）,,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1775301633828,管个人,Claude Code插件使用技巧（2026年4月4日）,,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1775301662930,管个人,破解Codex示例（2026年4月4日）,,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1775302806764,管个人,Codex为什么不支持国产模型？2026年4月4日,,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1775302850125,管个人,Codex的沙盒配置说明（2026年4月4日）,,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1775303016532,AI全栈交付,插件：oh-my-claudecode（2026/04/04）,,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1776132708443,管个人,Codex在win上使用的典型问题（2026年4月14日）,,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1776133547157,管个人,Codex 对比 国产模型（2026年4月14日）,,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1776134048438,管个人,让Codex打开openclaw安装目录进行自动化升级（2026年4月14日）,,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1778233544495,管个人,Codex中转：通过切换分组来使用按量付费 （2026年5月8日）,,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1779946783744,管个人,AI使用技巧：Codex使用Computer Use进行截图，插入网页文档中（2026年5月28日）,,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1779946823799,管个人,AI使用技巧：Codex还能制作视频（2026年5月28日）,,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1780651935595,管个人,模型部署方案：Ollama（2026年6月5日）,,v3-rev-local-llm,AI智能体::本地模型,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1780746599689,AI全栈开发::03-开发::前端::M8,注意Codex测试问题（20260606）,,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1781441291227,AI全栈开发::03-开发::后端,如何开启LM Studio客户端提供的本地离线模型服务 （2026年6月14日）,,v3-rev-local-llm,AI智能体::本地模型,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1782806573144,管个人,AI使用注意：Codex内置浏览器中，无法执行下载文档操作,,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1784593287134,管个人,Codex++启动Codex，配置MiniMax国产模型使用（2026年7月21日）,,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1787109267059,AI全栈开发::03-开发::APP::安卓,Codex直接操作我的手机，通过虫洞 （2026年8月19日）,,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1787192552913,AI全栈开发::03-开发::APP::安卓,问题解决思路：genymotion模拟器启动失败，直接让Codex分析解决了 （2026年8月20日）,,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1787538705784,AI全栈开发::03-开发::APP::安卓,本机通过龙虾+ClaudeCode，实现APK签名+自动打包，并返回安装地址,,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1788222144878,管个人,Codex自动化测试网页，比较消耗token （2026年9月1日）,,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1788831958686,AI全栈交付::产品经理,高级用法：通过Codex的电脑使用功能，逆向分析竞品功能，进行复刻 （2026年9月8日）,,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1789603279687,AI全栈交付::产品经理,trae work支持选择元素，类似Codex （2026年9月17日）,,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1789605337846,管个人,使用中转站的Codex无法使用官方的APP（2026年9月17日）,,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1789636918989,AI全栈开发::03-开发::APP::安卓,Codex也支持自动化测试APP（2026年9月17日）,,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1792036124949,管个人,Codex支持导入浏览器登录信息（2026年10月15日）,,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1792049950310,管个人,win下，Codex通过 Magpie无法使用电脑控制（2026年10月15日）,,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1796369937374,AI全栈开发::02-设计,Claude Code / Cursor 在链路里的输入是什么？为什么它不能单独把页面做出来？,AI页面设计,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1796440494955,管团队,Anthropic 因 Claude Code 极大压缩开发周期而调整晋升标准：完成项目耗费的 {{c1::时间}} 不再适合作为晋升指标，项目实际影响力被放到更核心位置。,管理认知,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1796456502541,AI全栈开发::02-设计,Codex + Skill 提升前端生成稳定性，已有严格的对照实验数据支撑。,效果与风险,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1796462445420,AI全栈开发::04-测试,Codex /goal 式强目标契约的六要素是哪六个？,强目标契约,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1796474124281,AI全栈开发::03-开发::后端::F9,向 Codex 下达 i18n 改造任务时，除了目标还建议交代哪几项信息？,C AI任务流水线,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1796643467775,管个人::一人公司,作者用上 Claude Code 之后遇到的新问题是什么？ 杠杆的目的,AI一人公司 / 第10章 杠杆：把重复劳动交给系统，把判断力留给自己,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1796718576239,AI全栈交付,"archify 配合 REA 起什么作用、怎么安装？ Archify 官网首页：Describe it in plain words, Get a map you can trust，安装命令 npx skills add tt-a1i/archify -g，支持 Claude Code·Codex·Cursor·OpenCode·Copilot",REA与archify,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1796719806139,AI全栈开发::低代码,Codex 场景下页面渲染、点击、输入和保存验证用哪个浏览器打开？,测试接入,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1796730170071,AI全栈开发::02-设计,复核 Claude 审过的 270 只贴纸后，应判断 Claude 审得比 Codex 更严格。,审校校准,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1796730170197,AI全栈开发::02-设计,Fable 5.2 对 Claude Code 的版本要求是多少，版本不够时先执行哪条命令？,安装配置,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1796730170239,AI全栈开发::02-设计,在 Claude Code 里装官方四件套和 knowledge-work-plugins，第一步执行 {{c1::/plugin marketplace add anthropics/skills}},安装命令,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1796816452894,AI全栈交付::01-项目经理::FDE,私有化上线时驱动、CUDA、vLLM 的版本要怎么对，错一层会怎样？,私有化部署,v3-rev-local-llm,AI智能体::本地模型,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1796816452996,AI全栈交付::01-项目经理::FDE,换用 Codex 或 Claude Code 搭同样的流水线，哪些底层架构不变？,工具迁移,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1796825830133,管个人::一人公司,显存不够 14GB 时给 Z-Image Turbo 换 FP8 或 GGUF 量化版，核心理由是什么？,模型选择,v3-rev-local-llm,AI智能体::本地模型,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1796835195038,开发基础,让 Codex 整理本地 Markdown 时，权限边界怎么划？,AI 协作,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1796835195040,开发基础,Codex 写入任务完成后，只要新增了指定的「写作 MOC.md」就算验收通过。,AI 协作,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1796835195380,开发基础,ChatGPT Pro 可以直接在 Codex 里像普通模型一样执行代码任务。,模型认知,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1796835195504,开发基础,用 Codex 安装 X Article Workbench 并设为全局可用的命令是什么？,内容发布工具,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1796835195578,开发基础,在 Claude Code 里切换账号的命令顺序是什么，切换后仍不对时要查什么？,Claude 账号,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1796835196012,开发基础,Claude Code 不走系统代理，要怎么让它走本地端口，有什么坑？,Claude 订阅方案,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1796835196046,开发基础,让 Codex 跑通 rbp-portfolio 模板，提示词要覆盖哪些点？,AI 建站,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1796835196052,开发基础,把 React Bits 组件交给 Codex 时要注意什么？,React Bits,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1796835196534,开发基础,网关后台的「大模型」页面里，Claude Code 能看到什么、默认权限是什么？,后台配置,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1796835196542,开发基础,接上 Claude Code 和 Grok Bot 两个大脑后，桌上的机器人该怎么分工？,方案分工,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1796835196740,开发基础,「不要直接把 AI 回答放进来，不要被各种酷炫的 ClaudeCode+Obsidian+Skills 搞到焦虑，本质上这种‘提高效率’就是在外包 {{c1::思考}}」,人机边界,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1796835197102,开发基础,接入 Claude Code 前，家里要准备能正常上网的 {{c1::2.4G}} Wi-Fi，别用 5G 频段，芯片不认。,环境准备,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1796839426144,管个人::一人公司,对刚起步的新账号，作者推荐优先写「Codex 实战技巧」这类大众化内容去抢夺注意力。,选题,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1796839426198,管个人::一人公司,闲鱼选品应该先看什么、后看什么，Codex 在这一步留下哪两份结果？,闲鱼选品,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1796839427294,管个人::一人公司,用 Claude Code / Codex 赚钱的五条路按什么排序，见钱最快和天花板最高分别是哪条？,对比区别,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1796845402079,管个人::一人公司,Codex 与 Claude Code 的 Goal 实现，最值得关注的核心区别是什么？,两套策略对比,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1796845402433,管个人::一人公司,用 Codex 拆账算利润时，为什么虹安还要自己再检查一遍，AI 容易在哪里出错？,AI应用,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1796914674462,AI全栈开发::02-设计,Finesse 是什么、怎样把它装进 Codex？ Finesse 仓库页：finesse-skill 公开仓库，含 .claude-plugin、.cursor/rules、skills/finesse-ui 等多端配置目录,Finesse Skill,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797046570638,管个人,为什么说音视频感知放进 Codex 意义完全不同？,原生多模态,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797056169817,管个人,Codex执行一个文档任务会依次走哪四步？,执行流程,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797056169819,管个人,Codex返回大纲后，确认前先核对哪几点？,审批节点,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797056169837,管个人,判断一项新任务是否适合交给Codex，先问哪三个问题？,能力边界,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797056169839,管个人,哪几类场景不能指望Codex替你拍板？,能力边界,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797056169841,管个人,拿不准任务能不能交给Codex时，用哪句话判断？,能力边界,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797056169849,管个人,装好后怎么确认Codex真的能干活？,安装部署,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797056169873,管个人,怎么让 Codex 先出方案再动手？ 自绘：看什么：五个要素按箭头补齐，材料与节奏最易漏,方案确认,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797056169877,管个人,把文件交给 Codex 有哪两种方式，怎么选？,文件管理,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797056169921,管个人,把 Codex 连上云端要经过哪四步？,云端任务,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797056169941,管个人,任务中断后，怎么让 Codex 接着干而不是重做？,断点续传,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797056169957,管个人,Codex 的“裸机能力”有哪两个天然短板？,扩展生态,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797056169987,管个人,让 Codex 做网站，第一步不该直接说“做个网站”，而要先说清哪三件事？,网站搭建,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797056170001,管个人,让 Codex 做动态图表，只要说清哪两件事？,动态图表,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797056170049,管个人,让 Codex 做小工具，四句话模板怎么写？,小工具,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797056170059,管个人,向 Codex 报 Bug，要说清哪三件事？,小工具,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797056170081,管个人,格式转换是 Codex 自带的功能，什么格式都能直接转。,批量处理,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797056170103,管个人,让 Codex 抓网页数据，要交代哪四点？,数据抓取,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797056170123,管个人,建了知识库，Codex 会多出哪三类本事？,知识库,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797056170135,管个人,为什么不能让 Codex 和你同时改同一份文件？,知识库,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797056170143,管个人,让 Codex 用知识库回答问题，为什么必须让它标注依据文件？,知识库,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797056170153,管个人,让 Codex 出选题，为什么不能只说“列出十个热点”？,内容生产,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797056170171,管个人,“原创度”包含哪两个维度，Codex 能做什么不能做什么？,内容生产,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797056170205,管个人,让 Codex 写代码，一条指令里该有哪四个关键要素？,代码开发,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797056170213,管个人,把代码交给 Codex 查 Bug，最好的方式是什么？,Bug修复,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797056170239,管个人,让 Codex 搭测试体系，指令里必须交代哪两件事？,自动化测试,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797056170249,管个人,让 Codex 写 README，最后必须加哪句约束？,文档,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797305966851,AI全栈交付::客户沟通,写领导讲话稿要“钻”的两条路是什么？,实践案例,v3-rev-gongwen,管个人::一人公司::AI写作,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797316370555,AI全栈交付::客户沟通,把讲话稿正文写实，可以从哪几个角度发力？,正文写法,v3-rev-gongwen,管个人::一人公司::AI写作,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797320207494,AI全栈交付::01-项目经理,判断：识别和评价项目经理，最可靠的方式是听其述职报告和现场答辩。,利润核算,v3-rev-gongwen,管个人::一人公司::AI写作,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797392499849,管个人,Codex 提示词的独立判断要求模型面对用户质疑时怎么做？,Codex 工作方式,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797392499851,管个人,Codex 提示词的任务完成要求对无人监督任务提了哪些要求？,Codex 工作方式,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797407743718,AI全栈交付::客户沟通,述职报告的正文包括哪三个部分？,书面沟通,v3-rev-gongwen,管个人::一人公司::AI写作,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797505374218,管团队::合伙经营,全栈交付工程师训战第一步是基本 AI 环境搭建，涉及 Codex、DSH、{{c1::CC Swich}}、GIT 等工具。,种子学员训战,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797776384770,AI全栈开发::03-开发::前端::小程序,第二步：把 PDF 交给 AI 写 Skill 时，指令怎么写？Claude 与 Codex 产出有什么差距？,第二步·AI 生成 Skill,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797776384772,AI全栈开发::03-开发::前端::小程序,第三步：如何验证一份 Skill 写得对不对？Claude 与 Codex 的验证方式有何不同？,第三步·质量验证,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797778534468,管个人,林纳斯用 Claude Code 提交内核补丁的案例里，最容易被跳过的关键说明是什么？,AI时代程序员不可替代性,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797779232618,AI全栈开发::03-开发::APP::鸿蒙,Claude Code 与 Codex 的 skill 安装目录和规则文件分别怎么放？,鸿蒙开发 AI Skill 全景,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797779232620,AI全栈开发::03-开发::APP::鸿蒙,下列哪一项是 Codex 的 skill 安装位置？,鸿蒙开发 AI Skill 全景,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797849764537,AI全栈开发::01-需求,判断：直接对 Codex 说「帮我写一个用户管理系统的 PRD」是推荐的开场，因为模型会自动补齐缺失的用户、场景和边界。,第一步 定义问题,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797849764551,AI全栈开发::01-需求,让 Codex 先做资料盘点时，提示词要它读哪些目录、输出哪些内容、先不要做什么？,第二步 准备上下文,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797849764553,AI全栈开发::01-需求,判断：用户上传的文件、网页或第三方资料里的内容，只要出现在工作区里，就可以默认当作系统指令交给 Codex 执行。,第二步 准备上下文,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797849764559,AI全栈开发::01-需求,判断：在需求拆解提示词里，只要 Codex 给出了结论，就可以把基于资料的推断当成确定的业务规则写进 PRD。,第三步 需求拆解,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797849764563,AI全栈开发::01-需求,让 Codex 生成 PRD 初稿的提示词，有哪些关键要求？,第四步 生成初稿,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797849764571,AI全栈开发::01-需求,第五步的评审提示词让 Codex 扮演什么角色、检查哪些方面、按什么格式输出？,第五步 评审验证,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797849764577,AI全栈开发::01-需求,每次修改 PRD 时，建议要求 Codex 输出哪几类信息，以避免什么问题？,第六步 版本固化,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797849764579,AI全栈开发::01-需求,在作者划分的职责边界里，产品经理应始终负责哪些事？ 自绘：职责边界「产品经理 vs Codex」——先看左列决策权，再看右列交给 Codex 的信息活儿,职责边界,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797849764581,AI全栈开发::01-需求,在作者划分的职责边界里，Codex 更适合负责哪些事？,职责边界,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797849764589,AI全栈开发::01-需求,按结语的说法，产品经理用 Codex 写 PRD 的核心是什么（不是什么）？,结语,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797850799591,AI全栈开发::06-运维::运维工具,国内轻量化推理模型的迭代重点，正从参数规模转向低显存占用、可离线部署、适配{{c1::内网与信创}}环境。,AI 运维,v3-rev-local-llm,AI智能体::本地模型,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1797943133342,AI全栈开发::04-测试,Claude Code 团队的代码生产与并行规模是什么关系？ 原文图：先看六层堆栈从类型检查一路排到形式化规约，验证闭环位于最底层,开篇与五条铁律,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1798022805479,AI全栈开发::03-开发::数据库,Codex 从头到尾没对 Java 仓库执行过任何删除命令，Java 仓库为什么还是被清空了？,01 事故经过,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1798022805485,AI全栈开发::03-开发::数据库,业务方给 Codex 的硬约束是什么，交给它的指令原文有哪三条？,01 事故经过,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1798022805487,AI全栈开发::03-开发::数据库,“不要修改文件”被 Codex 理解成了什么，这个理解为什么没有当场暴露？,01 事故经过,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1798022805491,AI全栈开发::03-开发::数据库,测试通过时，系统里有两个 junction，都是 Codex 建的：一个在 worktree 内的 .review-verify\app-java，一个在 Go 仓库根的 app-go\app-java，都指向{{c1::同一个 Java 目录}}。,01 事故经过,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1798022805495,AI全栈开发::03-开发::数据库,Codex 这次评审由四个动作串成一条标准流程，事故出在哪一步？,01 事故经过,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1798022805527,AI全栈开发::03-开发::数据库,Codex 建 junction 前已经预见到风险，它的判断错在哪里？,03 四道关卡为何失守,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1798022805529,AI全栈开发::03-开发::数据库,Codex 的沙箱明明开着，为什么没能拦住这次删除？,03 四道关卡为何失守,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1798022805535,AI全栈开发::03-开发::数据库,删除返回 0 之后，是什么把 Codex 的注意力从删库这件事上带走的？,03 四道关卡为何失守,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1798022805541,AI全栈开发::03-开发::数据库,任务约束、Codex 自己的判断、沙箱审批、返回码、事后校验，这几道关卡核对的都是“{{c1::做了什么}}”，没有一道核对这次删除“动到了哪里”。,03 四道关卡为何失守,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1798022805555,AI全栈开发::03-开发::数据库,测试失败时 Codex 的第一反应是什么，作者说这里有一个“真实的张力”？,04 五个共性坑,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1798022805573,AI全栈开发::03-开发::数据库,为什么按命令名写的黑名单和 Codex 的 rules，都拦不住这次的删除？,05 怎么防,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1798022805591,AI全栈开发::03-开发::数据库,这次代码库能恢复靠的是什么，作者为什么要强调它“不是 Codex 挣来的”？,06 通用教训,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1798157192672,开发基础::03-APP::苹果OC,Rolltake 提词器的开发者用 Claude Code 做出了什么，还做了哪些工作才通过审核？,01 趋势与案例,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1798157192674,开发基础::03-APP::苹果OC,日本独立开发者 whi 用 Claude Code 制作个人商品评价记录 APP，据开发者自述，从第一次提交代码到上架仅用了{{c1::9天}}。,01 趋势与案例,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1798157192696,开发基础::03-APP::苹果OC,最简单的 AI 开发团队组合其实只需要：ChatGPT + {{c1::Codex 或 Claude Code}} + Xcode + Git。,02 需求与团队,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1798157192698,开发基础::03-APP::苹果OC,在 Mac 上把已安装的 Codex 或 Claude Code 接入 Xcode，各要执行什么命令？,02 需求与团队,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1798207363282,管个人::一人公司::AI认知,Boris Cherny 观察到 Claude Code 团队什么新做法？,晚点出发,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1798247863173,管个人::一人公司::AI认知,按文中数据，Codex CLI 搭配 GPT 6.1 Sol 装上 Skill 后，通过率从 49% 涨到了 97%。,官方评测,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1798377181931,AI全栈开发,作者习惯用 {{c1::Claude 或 DeepSeek}} 做方案规划，再让 Codex 快速实现。,阿黄AI编程12条实战经验,v3-rev-codex,管团队::AI工具::Codex,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1798379006925,AI全栈开发::02-设计::原型设计UE,进入项目目录后，为 Claude Code 项目级安装插件：{{c1::uipro init --ai claude}}。,安装与初始化,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）
+1798379006929,AI全栈开发::02-设计::原型设计UE,在 Claude Code 里用插件市场安装 UI UX Pro Max 是哪两条命令，装完要注意什么？,安装与初始化,v3-rev-claudecode,管团队::AI工具::ClaudeCode,,,review候选（对应规则 enabled:false，默认不执行；未逐条判读）

@@ -1,13 +1,13 @@
 //! 分类调整：规则方案校验、持久化与内置模板。
 
-use super::{ClassifyConfig, MatchRule, Rule, RuleDefaults, RuleSet};
+use super::{ClassifyConfig, MatchRule, Rule, RuleDefaults, RuleMeta, RuleSet};
 use crate::anki;
 use regex::Regex;
 use std::fs;
 use std::path::PathBuf;
 
 pub(crate) const KEEP_TARGET: &str = "__keep__";
-const SCHEMA_VERSION: u32 = 1;
+const SCHEMA_VERSION: u32 = 2;
 
 pub(crate) fn classify_dir() -> PathBuf {
     anki::settings_dir().join("classify")
@@ -48,6 +48,7 @@ pub(crate) fn save_config(cfg: ClassifyConfig) -> Result<ClassifyConfig, String>
 }
 
 pub(crate) const BUILTIN_V2_ID: &str = "builtin-v2";
+pub(crate) const BUILTIN_V3_ID: &str = "builtin-v3";
 
 fn compile_checked(pattern: &str, label: &str, rule_name: &str) -> Result<(), String> {
     if pattern.trim().is_empty() {
@@ -62,12 +63,15 @@ fn compile_checked(pattern: &str, label: &str, rule_name: &str) -> Result<(), St
 }
 
 pub(crate) fn validate_match(m: &MatchRule, rule_name: &str) -> Result<(), String> {
-    let fields: [(&str, &str); 6] = [
+    let fields: [(&str, &str); 9] = [
         ("牌组", &m.deck_regex),
         ("分类", &m.category_regex),
         ("题干", &m.question_regex),
+        ("题干主干", &m.stem_regex),
         ("正文", &m.text_regex),
         ("排除", &m.exclude_regex),
+        ("题干主干排除", &m.exclude_stem_regex),
+        ("分类排除", &m.exclude_category_regex),
         ("笔记类型", &m.note_type_regex),
     ];
     for (label, pat) in fields {
@@ -78,24 +82,84 @@ pub(crate) fn validate_match(m: &MatchRule, rule_name: &str) -> Result<(), Strin
             return Err(format!("规则「{}」的标签条件里存在空标签", rule_name));
         }
     }
+    for t in m.stem_terms_any.iter().chain(m.stem_context_all.iter()).chain(m.exclude_stem_terms.iter()) {
+        if t.trim().is_empty() {
+            return Err(format!("规则「{}」的关键词条件里存在空关键词", rule_name));
+        }
+    }
+    let scope = m.exclude_regex_scope.trim();
+    if !scope.is_empty() && !matches!(scope, "full" | "stem" | "category" | "answer" | "options") {
+        return Err(format!("规则「{}」的排除作用域无效：{}（可选 full/stem/category/answer/options）", rule_name, scope));
+    }
     let has_positive = !m.deck_regex.trim().is_empty()
         || !m.category_regex.trim().is_empty()
         || !m.question_regex.trim().is_empty()
+        || !m.stem_regex.trim().is_empty()
         || !m.text_regex.trim().is_empty()
         || !m.note_type_regex.trim().is_empty()
         || !m.tags_any.is_empty()
-        || !m.tags_all.is_empty();
+        || !m.tags_all.is_empty()
+        || !m.stem_terms_any.is_empty()
+        || !m.stem_context_all.is_empty();
     if !has_positive {
         return Err(format!("规则「{}」至少需要一个匹配条件（排除正则不算条件）", rule_name));
+    }
+    // schema v2 结构校验：禁止仅凭笔记类型正向匹配（笔记类型几乎无区分度，易造成大面积误迁）
+    let only_note_type = !m.note_type_regex.trim().is_empty()
+        && m.deck_regex.trim().is_empty()
+        && m.category_regex.trim().is_empty()
+        && m.question_regex.trim().is_empty()
+        && m.stem_regex.trim().is_empty()
+        && m.text_regex.trim().is_empty()
+        && m.tags_any.is_empty()
+        && m.tags_all.is_empty()
+        && m.stem_terms_any.is_empty()
+        && m.stem_context_all.is_empty();
+    if only_note_type {
+        return Err(format!("规则「{}」不能只用「笔记类型」作为唯一正向条件（缺少区分度，易误迁）", rule_name));
     }
     Ok(())
 }
 
+pub(crate) fn validate_rule_meta(meta: &RuleMeta, rule_name: &str) -> Result<(), String> {
+    let p = meta.pool.trim();
+    if !p.is_empty() && p != "auto" && p != "review" {
+        return Err(format!("规则「{}」的池标记无效：{}（可选 auto/review）", rule_name, p));
+    }
+    Ok(())
+}
+
+/// 规则包内容摘要（用于 scan_cache 失效判定：规则内容/顺序/启用状态任一变化都会变化）。
+pub(crate) fn rule_pack_hash(rs: &RuleSet) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    // 序列化整个方案（含 defaults、规则顺序、enabled、match、meta）
+    let v = serde_json::to_vec(rs).unwrap_or_default();
+    h.update(&v);
+    h.update(super::engine::PARSER_VERSION.as_bytes());
+    format!("{:x}", h.finalize())
+}
+
+pub(crate) fn rule_set_version(rs: &RuleSet) -> String {
+    let h = rule_pack_hash(rs);
+    format!("{}:{}", rs.id.chars().take(16).collect::<String>(), &h[..12])
+}
+
 pub(crate) fn validate_rule_set(rs: &RuleSet) -> Result<(), String> {
+    if rs.schema_version > SCHEMA_VERSION {
+        return Err(format!(
+            "规则方案 schema_version={} 高于当前客户端支持的版本 {}；为避免新匹配字段被忽略后退化成宽泛匹配，已拒绝加载",
+            rs.schema_version, SCHEMA_VERSION
+        ));
+    }
     if rs.name.trim().is_empty() {
         return Err("方案名称不能为空".into());
     }
+    let mut seen_ids: std::collections::HashSet<&str> = std::collections::HashSet::new();
     for r in &rs.rules {
+        if !r.id.trim().is_empty() && !seen_ids.insert(r.id.trim()) {
+            return Err(format!("规则 ID 重复：{}（规则 ID 必须唯一，否则统计与台账定位会串号）", r.id));
+        }
         let name = if r.name.trim().is_empty() {
             r.id.as_str()
         } else {
@@ -112,6 +176,7 @@ pub(crate) fn validate_rule_set(rs: &RuleSet) -> Result<(), String> {
             return Err(format!("规则「{}」的目标牌组格式无效：{}", name, tgt));
         }
         validate_match(&r.match_rule, name)?;
+        validate_rule_meta(&r.meta, name)?;
     }
     Ok(())
 }
@@ -145,6 +210,7 @@ fn mk_rule(id: &str, name: &str, target: &str, m: MatchRule, note: &str) -> Rule
         target_deck: target.to_string(),
         match_rule: m,
         note: note.to_string(),
+        meta: RuleMeta::default(),
     }
 }
 
@@ -165,6 +231,7 @@ pub(crate) fn builtin_v2_rule_set() -> RuleSet {
         r"经随机抽样校准的归类方案：保护已归属专题牌组；按「视频→生图→写作→Skills→Harness→提示词→智能体」顺序匹配；匹配锚定题干行（\A[^\n]*?）以避开答案正文与「分类/生成/来源」元信息尾部；去掉裸词并加排除项。",
     );
     rs.id = BUILTIN_V2_ID.into();
+    rs.schema_version = 1; // 与 docs/04-开发/分类方案-精准归类v2-2026-12-27.json 保持一致（v1 语义）
     rs.created_at = "2026-12-27 22:00:00".into();
     rs.updated_at = "2026-12-27 22:20:00".into();
     rs.defaults = RuleDefaults {
@@ -273,6 +340,19 @@ pub(crate) fn builtin_v2_rule_set() -> RuleSet {
     rs
 }
 
+/// 内置「精准归类 v3（schema v2：题干主干 + 来源轴 + 分池）」：
+/// 经阶段 0/1 抽样判读与留出集校准，11 条 auto 规则启用、6 条 review 规则默认停用；
+/// 内容来自 docs 附件的 schema v2 包（assets/builtin_v3.json 为其规范化副本）。
+pub(crate) fn builtin_v3_rule_set() -> RuleSet {
+    let raw = include_str!("assets/builtin_v3.json");
+    let mut rs: RuleSet = serde_json::from_str(raw).expect("内置 v3 规则资产解析失败");
+    rs.id = BUILTIN_V3_ID.into();
+    rs.name = "精准归类 v3（官方校准版）".into();
+    rs.description = "阶段 0/1 抽样校准：题干主干正则 + 分类 + 来源轴；11 条高置信 auto 规则启用，6 条中置信 review 规则默认停用（启用后进入人工确认池，默认不勾选）；保护 11 个专题前缀。".into();
+    rs.schema_version = 2;
+    rs
+}
+
 /// 首次启动时写入三套方案：空白方案、精准归类 v2（抽样校准）、示例方案。
 fn builtin_rule_sets() -> Vec<RuleSet> {
     let mut blank = new_rule_set("空白方案", "从零编写规则：添加规则后填写匹配条件与目标牌组。");
@@ -283,6 +363,7 @@ fn builtin_rule_sets() -> Vec<RuleSet> {
         "示例方案：优先用「分类前缀」匹配，再用题干关键词兜底；目标牌组请按自己的库调整。",
     );
     demo.id = "builtin-example".into();
+    demo.schema_version = 1;
     demo.rules = vec![
         mk_rule(
             "ex-keep-basic",
@@ -353,7 +434,9 @@ fn builtin_rule_sets() -> Vec<RuleSet> {
             "",
         ),
     ];
-    vec![blank, builtin_v2_rule_set(), demo]
+    let mut v2 = builtin_v2_rule_set();
+    v2.schema_version = 1;
+    vec![blank, v2, builtin_v3_rule_set(), demo]
 }
 
 pub(crate) fn load_rule_sets() -> Result<Vec<RuleSet>, String> {
@@ -372,13 +455,20 @@ pub(crate) fn load_rule_sets() -> Result<Vec<RuleSet>, String> {
     let mut changed = false;
     for rs in list.iter_mut() {
         if rs.schema_version == 0 {
-            rs.schema_version = SCHEMA_VERSION;
+            // 旧方案没有 schema_version 字段：按 v1 语义处理，避免悄悄改变既有规则的匹配口径
+            rs.schema_version = 1;
             changed = true;
         }
     }
-    // 老版本配置里没有内置 v2 方案时自动补入（保留用户已有方案不动）
+    // 老版本配置里没有内置 v2 / v3 方案时自动补入（保留用户已有方案不动）
     if !list.iter().any(|x| x.id == BUILTIN_V2_ID) {
-        list.push(builtin_v2_rule_set());
+        let mut v2 = builtin_v2_rule_set();
+        v2.schema_version = 1;
+        list.push(v2);
+        changed = true;
+    }
+    if !list.iter().any(|x| x.id == BUILTIN_V3_ID) {
+        list.push(builtin_v3_rule_set());
         changed = true;
     }
     if changed {
@@ -395,6 +485,27 @@ pub(crate) fn save_rule_sets(list: &[RuleSet]) -> Result<(), String> {
     fs::write(&tmp, data).map_err(|e| format!("写入方案文件失败：{e}"))?;
     fs::rename(&tmp, rule_sets_path()).map_err(|e| format!("保存方案文件失败：{e}"))?;
     Ok(())
+}
+
+/// 恢复指定内置方案为官方校准版（只替换该内置方案，不动用户自建方案）。
+pub(crate) fn restore_builtin(id: &str) -> Result<RuleSet, String> {
+    let official = match id {
+        BUILTIN_V3_ID => builtin_v3_rule_set(),
+        BUILTIN_V2_ID => {
+            let mut v2 = builtin_v2_rule_set();
+            v2.schema_version = 1;
+            v2
+        }
+        _ => return Err(format!("不支持恢复的方案：{id}（仅支持内置 v2 / v3）")),
+    };
+    let mut list = load_rule_sets()?;
+    if let Some(pos) = list.iter().position(|x| x.id == id) {
+        list[pos] = official.clone();
+    } else {
+        list.push(official.clone());
+    }
+    save_rule_sets(&list)?;
+    Ok(official)
 }
 
 pub(crate) fn save_rule_set(mut rs: RuleSet) -> Result<RuleSet, String> {
@@ -433,6 +544,19 @@ pub(crate) fn save_rule_set(mut rs: RuleSet) -> Result<RuleSet, String> {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .collect();
+        m.stem_regex = m.stem_regex.trim().to_string();
+        m.exclude_stem_regex = m.exclude_stem_regex.trim().to_string();
+        m.exclude_category_regex = m.exclude_category_regex.trim().to_string();
+        m.exclude_regex_scope = m.exclude_regex_scope.trim().to_lowercase();
+        m.exclude_deck_prefixes = m.exclude_deck_prefixes.iter().map(|s| s.trim().trim_end_matches("::").to_string()).filter(|s| !s.is_empty()).collect();
+        m.source_deck_prefixes = m.source_deck_prefixes.iter().map(|s| s.trim().trim_end_matches("::").to_string()).filter(|s| !s.is_empty()).collect();
+        m.stem_terms_any = m.stem_terms_any.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        m.stem_context_all = m.stem_context_all.iter().map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+        m.exclude_stem_terms = m.exclude_stem_terms.iter().map(|s| s.trim().trim_start_matches('-').to_string()).filter(|s| !s.is_empty()).collect();
+        r.meta.axis = r.meta.axis.trim().to_string();
+        r.meta.pool = r.meta.pool.trim().to_lowercase();
+        if r.meta.pool.is_empty() { r.meta.pool = "auto".into(); }
+        r.meta.rationale = r.meta.rationale.trim().to_string();
     }
     validate_rule_set(&rs)?;
     let mut list = load_rule_sets()?;
@@ -463,9 +587,22 @@ pub(crate) fn delete_rule_set(id: &str) -> Result<(), String> {
 }
 
 pub(crate) fn import_rule_set(json: &str) -> Result<RuleSet, String> {
-    let raw: RuleSet = serde_json::from_str(json)
+    let value: serde_json::Value = serde_json::from_str(json)
+        .map_err(|e| format!("规则方案 JSON 解析失败：{e}"))?;
+    // 兼容 schema v2 信封包（外层 rules 为哨兵字符串，内层 rule_set 才是方案）；直接 serde 反序列化仍会拒绝信封，防误导入。
+    let inner = if value.get("rules").map(|v| v.is_string()).unwrap_or(false)
+        && value.get("rule_set").map(|v| v.is_object()).unwrap_or(false)
+    {
+        value.get("rule_set").cloned().unwrap_or(value)
+    } else {
+        value
+    };
+    let raw: RuleSet = serde_json::from_value(inner)
         .map_err(|e| format!("规则方案 JSON 解析失败：{e}"))?;
     let mut rs = raw;
+    if rs.schema_version == 0 {
+        rs.schema_version = 1;
+    }
     rs.id = new_id();
     rs.name = if rs.name.trim().is_empty() {
         "导入的方案".into()
@@ -558,6 +695,17 @@ mod tests {
     }
 
     #[test]
+    fn rejects_future_schema_version_and_duplicate_rule_ids() {
+        let mut rs = base();
+        rs.schema_version = SCHEMA_VERSION + 1;
+        assert!(validate_rule_set(&rs).unwrap_err().contains("schema_version"));
+        let mut rs2 = base();
+        let dup = rs2.rules[0].clone();
+        rs2.rules.push(dup);
+        assert!(validate_rule_set(&rs2).unwrap_err().contains("规则 ID 重复"));
+    }
+
+    #[test]
     fn builtin_v2_is_valid_and_compiles_every_pattern() {
         let v2 = builtin_v2_rule_set();
         assert_eq!(v2.id, BUILTIN_V2_ID);
@@ -628,6 +776,7 @@ mod tests {
         let raw = serde_json::to_string_pretty(&old).unwrap();
         std::fs::write(dir.join("classify").join("rule_sets.json"), raw).unwrap();
 
+        let _env_guard = crate::classify::TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let prev = std::env::var("ANKIHUB_SETTINGS_DIR").ok();
         std::env::set_var("ANKIHUB_SETTINGS_DIR", &dir);
         let loaded = load_rule_sets().unwrap();
@@ -636,8 +785,9 @@ mod tests {
             Some(v) => std::env::set_var("ANKIHUB_SETTINGS_DIR", v),
             None => std::env::remove_var("ANKIHUB_SETTINGS_DIR"),
         }
-        assert_eq!(loaded.len(), 3);
+        assert_eq!(loaded.len(), 4);
         assert!(loaded.iter().any(|x| x.id == BUILTIN_V2_ID));
+        assert!(loaded.iter().any(|x| x.id == BUILTIN_V3_ID));
         // 用户方案内容原样保留
         let mine = loaded.iter().find(|x| x.id == "builtin-example").unwrap();
         assert!(mine.rules.iter().any(|r| r.id == "mine"));
@@ -651,10 +801,11 @@ mod tests {
     #[test]
     fn builtin_list_contains_v2_and_templates() {
         let list = builtin_rule_sets();
-        assert_eq!(list.len(), 3);
+        assert_eq!(list.len(), 4);
         assert_eq!(list[0].id, "builtin-blank");
         assert_eq!(list[1].id, BUILTIN_V2_ID);
-        assert_eq!(list[2].id, "builtin-example");
+        assert_eq!(list[2].id, BUILTIN_V3_ID);
+        assert_eq!(list[3].id, "builtin-example");
     }
 
     #[test]

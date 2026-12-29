@@ -1,0 +1,315 @@
+{
+  "schema_version": 1,
+  "id": "v3-candidate-20261228",
+  "name": "精准归类 v3（候选校准版）",
+  "description": "v3 候选规则（自动池 enabled=true 共 11 条；确认池 enabled=false 共 6 条）。D1：仅迁移至既有牌组或 __keep__，不新建/改名/删除牌组。默认沿用 v2 保护前缀。注意：v1.14.1 的 question_regex 作用于含选项的折叠题干，120 字符窗口仅为缓解，未根治选项污染；exclude_regex 作用于全文（含答案）。schema v2 接入后将自动使用题干主干 stem_regex。",
+  "defaults": {
+    "protected_deck_prefixes": [
+      "AI智能体",
+      "管团队::AI工具",
+      "管团队::AI Native",
+      "管个人::一人公司::AI视频",
+      "管个人::一人公司::AI生图",
+      "管个人::一人公司::AI写作",
+      "管个人::一人公司::AI建模",
+      "关注项目",
+      "业务专家",
+      "解决方案",
+      "管个人::NAS"
+    ],
+    "keep_unmatched": false
+  },
+  "rules": [
+    {
+      "id": "v3-keep-basic",
+      "name": "保留：AI 基础名词与通识",
+      "enabled": true,
+      "target_deck": "__keep__",
+      "match": {
+        "deck_regex": "",
+        "category_regex": "^(AI 基础名词|大模型通识|常用大模型|大模型模态|大模型能力)",
+        "question_regex": "",
+        "text_regex": "",
+        "exclude_regex": "",
+        "note_type_regex": "",
+        "tags_any": [],
+        "tags_all": []
+      },
+      "note": "[AUTO自动池] 规则ID=v3-keep-basic；轴=keep_basic；理由：沿用 v2 的 __keep__ 拦截：AI 基础名词/大模型通识已在专门分类下，不参与跨专题迁移。"
+    },
+    {
+      "id": "v3-video",
+      "name": "AI 视频 / 短剧 / 漫剧 / 数字人视频",
+      "enabled": true,
+      "target_deck": "管个人::一人公司::AI视频",
+      "match": {
+        "deck_regex": "",
+        "category_regex": "",
+        "question_regex": "\\A[^\\n]{0,120}?(?:(?:AI\\s*视频|视频生成|图生视频|文生视频|首尾帧|AI\\s*短剧|微短剧|短剧(?:制作|创作|剧本|分镜|剪辑|生成|解说|出海)|漫剧|分镜|剪映(?:剪辑|字幕|数字人|导出|专业版|做)|Seedance|可灵|Runway|Sora|Veo|数字人(?:视频|口播|直播|形象)))",
+        "text_regex": "",
+        "exclude_regex": "短剧辅助|刷短剧|短剧广告|AI 数字人支撑|Architecture\\s*Runway",
+        "note_type_regex": "",
+        "tags_any": [],
+        "tags_all": []
+      },
+      "note": "[AUTO自动池] 规则ID=v3-video；轴=video；理由：第2轮校准：裸「剪映」收紧为与剪辑/字幕/数字人等共现（避免 Coze 插件列表里的剪映插件名误迁 AI视频，S4a-T510 实证）。"
+    },
+    {
+      "id": "v3-image",
+      "name": "AI 生图 / 文生图 / 生图模型与提示词",
+      "enabled": true,
+      "target_deck": "管个人::一人公司::AI生图",
+      "match": {
+        "deck_regex": "",
+        "category_regex": "",
+        "question_regex": "\\A[^\\n]{0,120}?(?:(?:AI\\s*生图|文生图|图生图|Midjourney|Stable\\s*Diffusion|SDXL|Nano\\s*Banana|Seedream|GPT\\s*Image|DALL-?E|ComfyUI|生图提示词|出图提示词|海报提示词|海报配图|生图流水线))",
+        "text_regex": "",
+        "exclude_regex": "Midjourney\\s*(?:这|的)?(?:个)?公司|公司甚至只有|AI写作课|瀑布流",
+        "note_type_regex": "",
+        "tags_any": [],
+        "tags_all": []
+      },
+      "note": "[AUTO自动池] 规则ID=v3-image；轴=image；理由：第2轮校准：作品集到布局间隔由10字放宽到30字（原漏掉『作品集等尺寸不统一的图片时，应选哪种布局』S1a/S1b 双中 w）；排除 NotebookLM 三工具协同综述类（S1b-T176/T180 s）。"
+    },
+    {
+      "id": "v3-writing",
+      "name": "AI 辅助写作 / 去AI味 / 自媒体写作",
+      "enabled": true,
+      "target_deck": "管个人::一人公司::AI写作",
+      "match": {
+        "deck_regex": "",
+        "category_regex": "",
+        "question_regex": "\\A[^\\n]{0,120}?(?:(?:AI\\s*写作|AI\\s*写稿|AI\\s*(?:辅助|协同)写作|AI\\s*(?:写|改|润色|扩写|缩写)(?:文章|文案|稿|公文|讲话|小说|内容)|去\\s*AI\\s*味|humanizer(?:-zh)?|AI[\\s\\S]{0,8}(?:公众号|爆款|小红书|营销)\\s*文案|AI\\s*(?:公文|述职|讲话稿)|(?:公文|文案)[\\s\\S]{0,4}AI\\s*(?:写作|生成|辅助)|公众号(?:写作|文案|爆文)|网文(?:写作|创作)|小说(?:写作|创作)))",
+        "text_regex": "",
+        "exclude_regex": "AI写作课|小说写作课|文案生成器",
+        "note_type_regex": "",
+        "tags_any": [],
+        "tags_all": []
+      },
+      "note": "[AUTO自动池] 规则ID=v3-writing；轴=writing；理由：第2轮校准：删除无 AI 语境的裸「爆款/营销/小红书文案」「述职报告」「讲话稿」「文案生成」词（S1b v3-writing 仅55.6%c/22.2%w）；非AI限定公文/述职/营销文案统一移入默认停用的 v3-rev-gongwen 确认池供拍板。"
+    },
+    {
+      "id": "v3-dify",
+      "name": "Dify 平台配置 / 工作流 / 模型插件",
+      "enabled": true,
+      "target_deck": "AI智能体::04-智能体::三方平台::Dify",
+      "match": {
+        "deck_regex": "",
+        "category_regex": "",
+        "question_regex": "\\A[^\\n]{0,120}?(?:(?i)(?:^|[^a-z])dify(?:[^a-z]|$))",
+        "text_regex": "",
+        "exclude_regex": "(?i)以\\s*(?:部署\\s*)?dify\\s*为例",
+        "note_type_regex": "",
+        "tags_any": [],
+        "tags_all": []
+      },
+      "note": "[AUTO自动池] 规则ID=v3-dify；轴=platform_dify；理由：第2轮校准：裸 Dify 保留但排除『Docker 新建项目/改配置？以部署 dify 为例』类（主旨是 Docker 而非 Dify，S1a/S1b 共4条 s 均由此产生）。"
+    },
+    {
+      "id": "v3-langchain",
+      "name": "LangChain 框架与组件开发",
+      "enabled": true,
+      "target_deck": "AI智能体::开发基础::LangChain",
+      "match": {
+        "deck_regex": "",
+        "category_regex": "",
+        "question_regex": "\\A[^\\n]{0,120}?(?:(?:LangChain|RunnableConfig|trim_messages|AIMessageChunk))",
+        "text_regex": "",
+        "exclude_regex": "",
+        "note_type_regex": "",
+        "tags_any": [],
+        "tags_all": []
+      },
+      "note": "[AUTO自动池] 规则ID=v3-langchain；轴=framework_langchain；理由：现有 AI智能体::开发基础::LangChain（637 直挂）就是 LangChain Python API/组件主题，优先级高于宽泛 04-智能体；路径按最新快照。"
+    },
+    {
+      "id": "v3-kb-rag",
+      "name": "知识库检索 / RAG / 文本切片与召回",
+      "enabled": true,
+      "target_deck": "AI智能体::04-智能体::知识库",
+      "match": {
+        "deck_regex": "",
+        "category_regex": "",
+        "question_regex": "(?i)\\A[\\s\\S]{0,40}?(?:\\bRAG\\b|检索增强(?:生成)?|混合检索|知识库(?:检索|切片|分段|召回|评测|问答)|(?:文档|文本|知识库)切片|向量检索|向量数据库|rerank|重排(?:模型|算法)|LLMWiki|LLM\\s*Wiki)",
+        "text_regex": "",
+        "exclude_regex": "\\d+(?:\\.\\d+)?\\s*[wW万]\\s*/\\s*年|报价|新设专家方向|职责定位典型能力|面试通常包含|要求工程师掌握",
+        "note_type_regex": "",
+        "tags_any": [],
+        "tags_all": []
+      },
+      "note": "[AUTO自动池] 规则ID=v3-kb-rag；轴=kb_rag；理由：第2轮校准：核心词限定在题干主干前40字符内（过滤长句末尾括号顺带举例，如面试题型括号举例 RAG）；排除报价(2.5w/年)、岗位职责表、研发规范要求掌握类；吸收 S3 漏迁实证加入 LLMWiki、重排模型与向量数据库。"
+    },
+    {
+      "id": "v3-skill",
+      "name": "Skills / SKILL.md / 技能包设计",
+      "enabled": true,
+      "target_deck": "AI智能体::02-Skills",
+      "match": {
+        "deck_regex": "",
+        "category_regex": "",
+        "question_regex": "\\A[^\\n]{0,120}?(?:(?:SOUL\\.md|SKILL\\.md|(?:Claude|Agent|Codex|Cursor|TRAE|OpenCode)\\s*Skills?|技能包(?:[^含括]|$)|技能(?:装配|设计|开发|体系|复用|编排|编写|沉淀|目录)|渐进式披露|Superpowers))",
+        "text_regex": "",
+        "exclude_regex": "",
+        "note_type_regex": "",
+        "tags_any": [],
+        "tags_all": []
+      },
+      "note": "[AUTO自动池] 规则ID=v3-skill；轴=skill；理由：沿用 v2-skill（S1b 抽样10/10全c，S2 优先级冲突全部判c，优先级高于泛 agent-core 合理）。"
+    },
+    {
+      "id": "v3-harness",
+      "name": "Harness / 上下文工程与规则记忆加载",
+      "enabled": true,
+      "target_deck": "AI智能体::03-Harness",
+      "match": {
+        "deck_regex": "",
+        "category_regex": "",
+        "question_regex": "\\A[^\\n]{0,120}?(?:(?:(?i:harness)|上下文工程|Context\\s*Engineering|上下文压缩|上下文管理|上下文溢出|提示词缓存|Prompt\\s*Cach|context\\s*rot|记忆文件|(?:Agent|智能体|模型|会话)[\\s\\S]{0,10}上下文隔离|上下文隔离[\\s\\S]{0,10}(?:Agent|智能体|模型|会话)|(?:AGENTS|CLAUDE)\\.md[\\s\\S]{0,24}(?:上下文|规则|记忆|加载|注入|优先级|覆盖|层级|治理)|(?:上下文|记忆文件|规则注入|规则加载)[\\s\\S]{0,24}(?:AGENTS|CLAUDE)\\.md))",
+        "text_regex": "",
+        "exclude_regex": "工具还是工作台|该选谁|Agent\\s*选型",
+        "note_type_regex": "",
+        "tags_any": [],
+        "tags_all": []
+      },
+      "note": "[AUTO自动池] 规则ID=v3-harness；轴=harness；理由：第2轮校准：裸「上下文隔离」收紧为与 Agent/智能体/模型/会话近邻共现（避免插件运行时框架上下文隔离误迁，S1a-T001 w）；排除岗位能力层级表（S1b-T163 w）。"
+    },
+    {
+      "id": "v3-prompt",
+      "name": "提示词工程 / 系统提示词 / 结构化提示",
+      "enabled": true,
+      "target_deck": "AI智能体::01-提示词",
+      "match": {
+        "deck_regex": "",
+        "category_regex": "",
+        "question_regex": "\\A[^\\n]{0,120}?(?:(?:提示词工程(?:[^师]|$)|Prompt\\s*Engineering|系统提示词|System\\s*Prompt|提示词模板|提示词框架|结构化提示词|提示词(?:设计|写法|编写|优化|技巧|公式|注入|攻击|库)|Few-?shot|少样本提示|思维链(?:提示|模板|示例)|(?:角色设定|角色扮演)[\\s\\S]{0,12}(?:提示词|Prompt)|(?:提示词|Prompt)[\\s\\S]{0,12}(?:角色设定|角色扮演)))",
+        "text_regex": "",
+        "exclude_regex": "角色设定策略|授权访问",
+        "note_type_regex": "",
+        "tags_any": [],
+        "tags_all": []
+      },
+      "note": "[AUTO自动池] 规则ID=v3-prompt；轴=prompt；理由：第2轮校准：排除『提示词模板 G/D』这类特定工程模板的字母编号指代（脱离原模板上下文不自含，S1b-T227/T235 s）；吸收 S3 漏迁实证加入『提示词库』。"
+    },
+    {
+      "id": "v3-agent-core",
+      "name": "智能体核心机制 / 多Agent / MCP / 工具调用",
+      "enabled": true,
+      "target_deck": "AI智能体::04-智能体",
+      "match": {
+        "deck_regex": "",
+        "category_regex": "",
+        "question_regex": "\\A[^\\n]{0,120}?(?:(?:模型上下文协议|(?:^|[^A-Za-z])MCP(?:[^A-Za-z]|$)|工具调用|Tool\\s*(?:Calling|Use)|Function\\s*Calling|子代理|子智能体|Subagents?|多\\s*智能体|多\\s*Agent|Multi-?Agent|AutoGen|CrewAI|MetaGPT|OpenHands|ReAct|(?:^|[^A-Za-z0-9])A2A(?:[^A-Za-z0-9]|$)|(?:AI|Agent|LLM|大模型)\\s*数字员工|(?:Agent|Agents|智能体)[\\s\\S]{0,10}(?:循环|记忆|上下文|规划|工具|边界|约束|异常|评测|评估|设计|实现|组成|分工|协同|协作|调度|工作流|通信|协议|编排|策略|架构|机制|原理|执行|状态|沙箱|权限|指令)|(?:循环|记忆|上下文|规划|评测|评估|协同|协作|调度|协议|编排|架构|机制)[\\s\\S]{0,10}(?:Agent|智能体)|(?:什么是|何谓)\\s*(?:AI\\s*)?(?:Agent|智能体)|(?:Agent|智能体)(?:由哪|有哪|包括|分为)))",
+        "text_regex": "",
+        "exclude_regex": "(?i:User-?Agent)|JavaAgent|getAllAgent|上市传闻|智能体经济|标准工时",
+        "note_type_regex": "",
+        "tags_any": [],
+        "tags_all": []
+      },
+      "note": "[AUTO自动池] 规则ID=v3-agent-core；轴=agent_core；理由：第2轮关键收紧：基线 S1b 中 agent-core（占候选池68%）c=78%/s=22%/w=0%，s 主要来自工具专属、组织激励、商业压价、测试/运维泛语境；现改为『Agent/智能体与机制词12字近邻』或协议/多Agent/工具调用强特征才入 auto，不再用裸智能体全词撒网；题干排除审批流/变迁/预处理人与岗位激励词。泛 Agent 行业话题留原位不迁。"
+    },
+    {
+      "id": "v3-rev-coze-n8n",
+      "name": "【确认池·默认停用】扣子 / Coze / n8n 工作流 → 04-智能体",
+      "enabled": false,
+      "target_deck": "AI智能体::04-智能体",
+      "match": {
+        "deck_regex": "",
+        "category_regex": "",
+        "question_regex": "\\A[^\\n]{0,120}?(?:(?:扣子(?:平台|空间|智能体|工作流|Bot|bot|开发)|Coze|n8n))",
+        "text_regex": "",
+        "exclude_regex": "",
+        "note_type_regex": "",
+        "tags_any": [],
+        "tags_all": []
+      },
+      "note": "[REVIEW确认池-默认停用，需在UI手动勾选启用] 规则ID=v3-rev-coze-n8n；轴=platform_other；理由：当前库内无现存 Coze/扣子/n8n 子牌组（D1 不新建）；扣子必须带平台/工作流等语境词，杜绝『缝扣子』误伤。归属 04-智能体 还是保留原位请用户拍板，故默认停用。"
+    },
+    {
+      "id": "v3-rev-gongwen",
+      "name": "【确认池·默认停用】非AI限定公文/述职/营销文案 → AI写作",
+      "enabled": false,
+      "target_deck": "管个人::一人公司::AI写作",
+      "match": {
+        "deck_regex": "",
+        "category_regex": "",
+        "question_regex": "\\A[^\\n]{0,120}?(?:(?:公文(?:写作|起草|生成|格式|模板)|述职报告(?:怎么写|写作|结构|模板)?|讲话稿(?:怎么写|写作|结构|模板)?|(?:爆款|营销|小红书)\\s*文案|文案(?:写作|生成|改写)))",
+        "text_regex": "",
+        "exclude_regex": "文案生成器|营销效果",
+        "note_type_regex": "",
+        "tags_any": [],
+        "tags_all": []
+      },
+      "note": "[REVIEW确认池-默认停用，需在UI手动勾选启用] 规则ID=v3-rev-gongwen；轴=writing_gongwen；理由：第2轮扩充：汇总 v3-writing 剔除出来的无 AI 语境公文/述职/讲话稿/营销文案词，默认停用；是否允许非AI写作与营销文案进 AI写作 牌组请用户拍板。"
+    },
+    {
+      "id": "v3-rev-local-llm",
+      "name": "【确认池·默认停用】本地模型推理部署 → 本地模型",
+      "enabled": false,
+      "target_deck": "AI智能体::本地模型",
+      "match": {
+        "deck_regex": "",
+        "category_regex": "",
+        "question_regex": "\\A[^\\n]{0,120}?(?:(?i:Ollama|vLLM|llama\\.cpp|LM\\s*Studio|LMStudio|GGUF|本地大模型部署|量化推理))",
+        "text_regex": "",
+        "exclude_regex": "",
+        "note_type_regex": "",
+        "tags_any": [],
+        "tags_all": []
+      },
+      "note": "[REVIEW确认池-默认停用，需在UI手动勾选启用] 规则ID=v3-rev-local-llm；轴=local_llm；理由：现有 AI智能体::本地模型 牌组近期卡片混有杰文斯悖论/AI 算力成本趋势内容，语义未完全收敛，本地部署推理题默认进确认池，待拍板后开启。"
+    },
+    {
+      "id": "v3-rev-claudecode",
+      "name": "【确认池·默认停用】外部 Claude Code 题 → ClaudeCode",
+      "enabled": false,
+      "target_deck": "管团队::AI工具::ClaudeCode",
+      "match": {
+        "deck_regex": "",
+        "category_regex": "",
+        "question_regex": "\\A[^\\n]{0,120}?(?:(?i:Claude\\s*Code|ClaudeCode))",
+        "text_regex": "",
+        "exclude_regex": "",
+        "note_type_regex": "",
+        "tags_any": [],
+        "tags_all": []
+      },
+      "note": "[REVIEW确认池-默认停用，需在UI手动勾选启用] 规则ID=v3-rev-claudecode；轴=tool_claude；理由：目标管团队::AI工具::ClaudeCode 存在；schema v2 额外排除 AI充值 来源牌组（避免充值界面题误入工具牌组）。是否允许外部来源迁入工具牌组待拍板，默认停用。"
+    },
+    {
+      "id": "v3-rev-codex",
+      "name": "【确认池·默认停用】外部 Codex 题 → Codex",
+      "enabled": false,
+      "target_deck": "管团队::AI工具::Codex",
+      "match": {
+        "deck_regex": "",
+        "category_regex": "",
+        "question_regex": "\\A[^\\n]{0,120}?(?:(?:^|[^A-Za-z])Codex(?:[^A-Za-z]|$))",
+        "text_regex": "",
+        "exclude_regex": "",
+        "note_type_regex": "",
+        "tags_any": [],
+        "tags_all": []
+      },
+      "note": "[REVIEW确认池-默认停用，需在UI手动勾选启用] 规则ID=v3-rev-codex；轴=tool_codex；理由：与 Claude Code 同理：外部非保护来源里的 Codex 工具题建议归 Codex 牌组；schema v2 排除 AI充值 牌组，排除灰色破解语境由用户甄别，默认停用。"
+    },
+    {
+      "id": "v3-rev-langgraph",
+      "name": "【确认池·默认停用】LangGraph 图编排 → LangChain 牌组",
+      "enabled": false,
+      "target_deck": "AI智能体::开发基础::LangChain",
+      "match": {
+        "deck_regex": "",
+        "category_regex": "",
+        "question_regex": "\\A[^\\n]{0,120}?(?:LangGraph)",
+        "text_regex": "",
+        "exclude_regex": "",
+        "note_type_regex": "",
+        "tags_any": [],
+        "tags_all": []
+      },
+      "note": "[REVIEW确认池-默认停用，需在UI手动勾选启用] 规则ID=v3-rev-langgraph；轴=framework_langgraph；理由：LangChain 牌组现有题多为 LangChain Python API 细节，LangGraph 图编排归属该牌组还是 04-智能体 待拍板，默认停用。"
+    }
+  ],
+  "created_at": "2026-12-28 21:00:00",
+  "updated_at": "2026-12-28 21:00:00"
+}

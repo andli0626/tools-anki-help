@@ -24,7 +24,7 @@ const preview = ref(null)
 const previewKeyAt = ref('')
 const previewing = ref(false)
 const rowPage = ref({ total: 0, page: 1, page_size: 50, rows: [] })
-const rowFilter = ref({ target_deck: '', rule_id: '', keyword: '' })
+const rowFilter = ref({ target_deck: '', rule_id: '', pool: '', keyword: '' })
 const rowLoading = ref(false)
 const verifyResult = ref(null)
 const lastRecord = ref(null)
@@ -48,6 +48,21 @@ const ledgerBusy = ref(false)
 const showDetail = ref(false)
 const historyExpanded = ref(false)
 const previewRef = ref(null)
+const allRows = ref([])
+const selectedNids = ref(new Set())
+const targetOverrides = ref({})
+const allRowsLoading = ref(false)
+const ledgerDetail = ref({ total: 0, page: 1, page_size: 50, rows: [] })
+const ledgerFilter = ref({ kind: '', locked_only: true, keyword: '' })
+const ledgerDetailLoading = ref(false)
+const showLedgerDetail = ref(false)
+const showTester = ref(false)
+const tester = ref({ question: '', answer: '', category: '', tags: '', deck: '', note_type: '', options: '', batchText: '' })
+const testerBusy = ref(false)
+const testerRes = ref(null)
+const testerBatchRes = ref(null)
+const lastRollback = ref(null)
+const cleanupBusy = ref(false)
 
 const fmt = n => Number(n || 0).toLocaleString('en-US')
 const pct = (part, total) => {
@@ -79,9 +94,46 @@ const activeRuleCount = computed(() => (ruleSet.value?.rules || []).filter(r => 
 const protectedPrefixes = computed(() => ruleSet.value?.defaults?.protected_deck_prefixes || [])
 const ledgerSummary = computed(() => {
   const st = ledgerStats.value
-  if (!st || !st.total) return '台账为空（可点「记录当前分类为手动基线」，或执行一次迁移后自动记录）'
-  return `台账 ${fmt(st.total)} 条 · 手动基线 ${fmt(st.baseline)} · 规则迁移 ${fmt(st.rule_moved)} · 规则保留 ${fmt(st.rule_kept)}`
+  if (!st || !st.total) return '台账为空（可执行一次迁移自动入账，或锁定当前位置）'
+  return `台账 ${fmt(st.total)} 条 · 手动确认/外部移动保护 ${fmt((st.manual_confirmed ?? st.baseline) + (st.manual_external || 0))} 条（手动确认 ${fmt(st.manual_confirmed ?? st.baseline)} · 外部移动 ${fmt(st.manual_external || 0)}）· 规则迁移 ${fmt(st.rule_moved)} 条 · 规则保留 ${fmt(st.rule_kept)} 条 · 缓存未命中 ${fmt(st.cache_unmatched || 0)} 条`
 })
+const isLegacyExample = computed(() => currentId.value === 'builtin-example')
+const schemeLabel = r => (r.id === 'builtin-example' ? '旧版示例（历史高风险，不推荐执行）' : (r.name || r.id))
+const protectedCoverage = computed(() => {
+  const list = protectedPrefixes.value || []
+  return list.map(p => {
+    const hits = deckList.value.filter(d => d.full === p || d.full.startsWith(p + '::'))
+    return { prefix: p, decks: hits.length, cards: hits.reduce((s, d) => s + Number(d.total || 0), 0), exists: hits.length > 0 }
+  })
+})
+const protectedMissing = computed(() => protectedCoverage.value.filter(x => !x.exists))
+const protectedCoverageText = computed(() => {
+  const cov = protectedCoverage.value
+  if (!cov.length) return '尚未设置保护前缀'
+  return `覆盖 ${cov.reduce((s, x) => s + x.decks, 0)} 个牌组 · ${fmt(cov.reduce((s, x) => s + x.cards, 0))} 张卡片`
+})
+const rowTargetValue = row => targetOverrides.value[row.nid] ?? row.target_deck
+const effectiveTargetOf = row => rowTargetValue(row) === '__keep__' ? '__keep__' : rowTargetValue(row)
+const selectedRows = computed(() => allRows.value.filter(r => selectedNids.value.has(r.nid)))
+const approvedRows = computed(() => selectedRows.value
+  .filter(r => effectiveTargetOf(r) !== '__keep__')
+  .map(r => ({ ...r, effective_target: effectiveTargetOf(r) })))
+const approvedKeepCount = computed(() => selectedRows.value.filter(r => effectiveTargetOf(r) === '__keep__').length)
+const approvedCards = computed(() => approvedRows.value.reduce((s, r) => s + Number(r.cards || 0), 0))
+const approvedNoteCount = computed(() => approvedRows.value.length)
+const approvedReviewCount = computed(() => approvedRows.value.filter(r => r.pool === 'review').length)
+const approvedAutoCount = computed(() => approvedRows.value.filter(r => r.pool !== 'review').length)
+const approvedByTarget = computed(() => {
+  const m = new Map()
+  for (const r of approvedRows.value) {
+    const x = m.get(r.effective_target) || { target_deck: r.effective_target, notes: 0, cards: 0 }
+    x.notes += 1; x.cards += Number(r.cards || 0)
+    m.set(r.effective_target, x)
+  }
+  return [...m.values()].sort((a, b) => b.notes - a.notes)
+})
+const approvedReviewRows = computed(() => approvedRows.value.filter(r => r.pool === 'review'))
+
 const scopeSummary = computed(() => {
   if (scopeMode.value === 'all') return `全部牌组 · ${fmt(allDeckCount.value)} 个牌组 · ${fmt(allCardsTotal.value)} 张卡片`
   return `自选范围 · ${fmt(selectedCount.value)} 个源牌组${includeChildren.value ? '（含子牌组）' : '（仅直属）'}`
@@ -102,6 +154,7 @@ const isBusy = computed(() => previewing.value || executing.value || rollingBack
 const canPreview = computed(() => !!ruleSet.value && effectiveDecks.value.length > 0 && !isBusy.value)
 const canExecute = computed(() => !!preview.value && !previewStale.value && !isBusy.value
   && preview.value.to_move_notes > 0
+  && approvedNoteCount.value > 0
   && (!preview.value.missing_targets || preview.value.missing_targets.length === 0))
 
 const missingTargets = computed(() => preview.value?.missing_targets || [])
@@ -123,6 +176,8 @@ const progressPct = computed(() => {
   return Math.max(10, Math.min(96, Math.round(10 + (Number(p.done || 0) / total) * 85)))
 })
 const rowTotalPages = computed(() => Math.max(1, Math.ceil((rowPage.value.total || 0) / (rowPage.value.page_size || 50))))
+const ledgerTotalPages = computed(() => Math.max(1, Math.ceil((ledgerDetail.value.total || 0) / (ledgerDetail.value.page_size || 50))))
+const ledgerKindLabel = k => ({ manual_confirmed: '手动确认', manual_external: '外部移动保护', rule_moved: '规则迁移', rule_kept: '规则保留', baseline: '手动基线(旧)' }[k] || k || '—')
 
 const statusMeta = s => ({
   success: { label: '成功', cls: 'green' },
@@ -139,7 +194,8 @@ const heroState = computed(() => {
   if (preview.value && previewStale.value) return { label: '预览已过期', tone: 'warn', hint: '规则、范围或保护前缀已变化，请重新扫描' }
   if (preview.value && missingTargets.value.length) return { label: '存在缺失目标', tone: 'danger', hint: `请先创建目标牌组：${missingTargets.value.join('、')}` }
   if (preview.value && preview.value.to_move_notes === 0) return { label: '无需迁移', tone: 'muted', hint: '扫描完成，当前范围内没有需要迁移的笔记' }
-  if (preview.value) return { label: '扫描完成', tone: 'success', hint: `拟迁移 ${fmt(preview.value.to_move_notes)} 条笔记 / ${fmt(preview.value.to_move_cards)} 张卡片，可一键执行` }
+  if (isLegacyExample.value) return { label: '旧版示例高风险', tone: 'warn', hint: '当前是旧版示例方案：历史样本风险高，不推荐执行；如仍要执行会额外二次确认' }
+  if (preview.value) return { label: '扫描完成', tone: 'success', hint: `拟迁移 ${fmt(preview.value.to_move_notes)} 条笔记 / ${fmt(preview.value.to_move_cards)} 张卡片；已勾选批准 ${fmt(approvedNoteCount.value)} 条 / ${fmt(approvedCards.value)} 张，可执行批准子集` }
   if (!ruleSet.value || effectiveDecks.value.length === 0) return { label: '等待配置', tone: 'muted', hint: '请先选择规则方案与扫描范围' }
   return { label: '准备就绪', tone: 'muted', hint: scopeMode.value === 'all' ? '点击「一键扫描全部」只读预览，确认后再执行' : '点击扫描按钮只读预览所选范围' }
 })
@@ -150,8 +206,8 @@ const primaryLabel = computed(() => {
   if (executing.value) return '正在执行…'
   if (rollingBack.value) return '正在回滚…'
   if (preview.value && previewStale.value) return scopeMode.value === 'all' ? '重新扫描全部' : '重新扫描'
-  if (preview.value && canExecute.value) return '一键执行'
-  if (preview.value && !canExecute.value) return '一键执行'
+  if (preview.value && canExecute.value) return `执行已勾选 ${fmt(approvedNoteCount.value)} 条`
+  if (preview.value && !canExecute.value) return '执行已勾选'
   return scopeMode.value === 'all' ? '一键扫描全部' : '扫描选中范围'
 })
 const primaryDisabled = computed(() => {
@@ -194,8 +250,9 @@ async function loadRuleSets(selectId = '') {
   const list = await invoke('classify_rule_sets')
   ruleSets.value = list
   let target = selectId ? list.find(r => r.id === selectId) : null
+  if (!target) target = list.find(r => r.id === 'builtin-v3')
   if (!target) target = list.find(r => r.id === 'builtin-v2')
-  if (!target) target = list.find(r => r.name.includes('示例')) || list[0]
+  if (!target) target = list.find(r => r.id !== 'builtin-example') || list[0]
   if (target) {
     applyRuleSet(target)
   } else {
@@ -209,6 +266,9 @@ function applyRuleSet(rs) {
   preview.value = null
   previewKeyAt.value = ''
   rowPage.value = { total: 0, page: 1, page_size: 50, rows: [] }
+  allRows.value = []
+  selectedNids.value = new Set()
+  targetOverrides.value = {}
   verifyResult.value = null
   lastRecord.value = null
   showDetail.value = false
@@ -257,7 +317,7 @@ function onSchemeChange(id) {
 function newRuleSet() {
   currentId.value = ''
   ruleSet.value = {
-    schema_version: 1,
+    schema_version: 2,
     id: '',
     name: '新方案',
     description: '',
@@ -359,15 +419,33 @@ async function exportRuleSet() {
 function summarizeRule(r) {
   const m = r.match || {}
   const parts = []
-  if (m.deck_regex) parts.push(`牌组 /${m.deck_regex}/`)
+  if (m.stem_regex) parts.push(`题干主干 /${m.stem_regex}/`)
+  if (m.stem_terms_any?.length) parts.push(`主干关键词任一：${m.stem_terms_any.join(' / ')}`)
+  if (m.stem_context_all?.length) parts.push(`语境全含：${m.stem_context_all.join(' + ')}`)
   if (m.category_regex) parts.push(`分类 /${m.category_regex}/`)
   if (m.question_regex) parts.push(`题干 /${m.question_regex}/`)
-  if (m.text_regex) parts.push(`正文 /${m.text_regex}/`)
+  if (m.text_regex) parts.push(`全文 /${m.text_regex}/`)
+  if (m.deck_regex) parts.push(`当前牌组 /${m.deck_regex}/`)
   if (m.note_type_regex) parts.push(`类型 /${m.note_type_regex}/`)
   if (m.tags_any?.length) parts.push(`标签任一：${m.tags_any.join('、')}`)
   if (m.tags_all?.length) parts.push(`标签全部：${m.tags_all.join('、')}`)
-  if (m.exclude_regex) parts.push(`排除 /${m.exclude_regex}/`)
+  if (m.source_deck_prefixes?.length) parts.push(`来源前缀：${m.source_deck_prefixes.join('、')}`)
+  if (m.exclude_deck_prefixes?.length) parts.push(`排除来源前缀：${m.exclude_deck_prefixes.join('、')}`)
+  if (m.exclude_regex) parts.push(`排除(${m.exclude_regex_scope || 'full'}) /${m.exclude_regex}/`)
+  if (m.exclude_stem_regex) parts.push(`排除题干主干 /${m.exclude_stem_regex}/`)
+  if (m.exclude_category_regex) parts.push(`排除分类 /${m.exclude_category_regex}/`)
+  if (m.exclude_stem_terms?.length) parts.push(`排除主干词：${m.exclude_stem_terms.join('、')}`)
   return parts.length ? parts.join(' 且 ') : '未设置条件'
+}
+function defaultRuleMatch() {
+  return {
+    deck_regex: '', category_regex: '', question_regex: '', text_regex: '',
+    exclude_regex: '', exclude_regex_scope: 'full', note_type_regex: '',
+    stem_regex: '', stem_terms_any: [], stem_context_all: [],
+    exclude_stem_regex: '', exclude_category_regex: '', exclude_stem_terms: [],
+    exclude_deck_prefixes: [], source_deck_prefixes: [],
+    tags_any: [], tags_all: [],
+  }
 }
 function openRuleEditor(rule = null, index = -1) {
   const base = rule
@@ -377,22 +455,30 @@ function openRuleEditor(rule = null, index = -1) {
         name: '',
         enabled: true,
         target_deck: '__keep__',
-        match: {
-          deck_regex: '', category_regex: '', question_regex: '', text_regex: '',
-          exclude_regex: '', note_type_regex: '', tags_any: [], tags_all: [],
-        },
+        match: defaultRuleMatch(),
+        meta: { axis: '', pool: 'auto', priority_rank: index >= 0 ? index + 1 : undefined, rationale: '' },
         note: '',
       }
+  base.match = { ...defaultRuleMatch(), ...(base.match || {}) }
+  base.meta = { axis: '', pool: 'auto', rationale: '', ...(base.meta || {}) }
   ruleEditor.value = {
     index,
     data: base,
-    tagsAnyText: (base.match?.tags_any || []).join(', '),
-    tagsAllText: (base.match?.tags_all || []).join(', '),
+    tagsAnyText: (base.match.tags_any || []).join(', '),
+    tagsAllText: (base.match.tags_all || []).join(', '),
+    stemTermsText: (base.match.stem_terms_any || []).join(', '),
+    stemContextText: (base.match.stem_context_all || []).join(', '),
+    excludeStemTermsText: (base.match.exclude_stem_terms || []).join(', '),
+    excludeDeckPrefixesText: (base.match.exclude_deck_prefixes || []).join('\n'),
+    sourceDeckPrefixesText: (base.match.source_deck_prefixes || []).join('\n'),
     err: '',
   }
 }
 function splitTags(s) {
   return String(s || '').split(/[\s,，、]+/).map(x => x.trim()).filter(Boolean)
+}
+function splitLines(s) {
+  return String(s || '').split(/[\n,，]+/).map(x => x.trim()).filter(Boolean)
 }
 function saveRuleEditor() {
   const ed = ruleEditor.value
@@ -403,12 +489,28 @@ function saveRuleEditor() {
   r.match = r.match || {}
   r.match.tags_any = splitTags(ed.tagsAnyText)
   r.match.tags_all = splitTags(ed.tagsAllText)
-  for (const k of ['deck_regex', 'category_regex', 'question_regex', 'text_regex', 'exclude_regex', 'note_type_regex']) {
+  r.match.stem_terms_any = splitTags(ed.stemTermsText)
+  r.match.stem_context_all = splitTags(ed.stemContextText)
+  r.match.exclude_stem_terms = splitTags(ed.excludeStemTermsText)
+  r.match.exclude_deck_prefixes = splitLines(ed.excludeDeckPrefixesText)
+  r.match.source_deck_prefixes = splitLines(ed.sourceDeckPrefixesText)
+  for (const k of ['deck_regex', 'category_regex', 'question_regex', 'text_regex', 'exclude_regex', 'exclude_regex_scope', 'note_type_regex', 'stem_regex', 'exclude_stem_regex', 'exclude_category_regex']) {
     r.match[k] = String(r.match[k] || '').trim()
   }
-  const hasCond = ['deck_regex', 'category_regex', 'question_regex', 'text_regex', 'note_type_regex']
-    .some(k => r.match[k]) || r.match.tags_any.length || r.match.tags_all.length
-  if (!hasCond) { ed.err = '至少填写一个匹配条件（排除正则不算条件）'; return }
+  if (!r.match.exclude_regex_scope) r.match.exclude_regex_scope = 'full'
+  const positive = ['deck_regex', 'category_regex', 'question_regex', 'text_regex', 'stem_regex', 'note_type_regex']
+    .filter(k => r.match[k])
+  const hasCond = positive.length || r.match.tags_any.length || r.match.tags_all.length
+    || r.match.stem_terms_any.length || r.match.stem_context_all.length
+    || r.match.source_deck_prefixes.length
+  if (!hasCond) { ed.err = '至少填写一个正向匹配条件（排除条件不算条件）'; return }
+  if (positive.length === 1 && positive[0] === 'note_type_regex' && !r.match.tags_any.length && !r.match.tags_all.length) {
+    ed.err = '不可仅用「笔记类型」作为正向条件（会误伤全部同类型笔记），请增加题干/分类/标签等条件'; return
+  }
+  r.meta = r.meta || {}
+  if (r.meta.axis) r.meta.axis = String(r.meta.axis).trim()
+  if (r.meta.rationale) r.meta.rationale = String(r.meta.rationale).trim()
+  if (r.meta.pool !== 'review') r.meta.pool = 'auto'
   if (ed.index >= 0) ruleSet.value.rules.splice(ed.index, 1, r)
   else ruleSet.value.rules.push(r)
   ruleSet.value.rules = [...ruleSet.value.rules]
@@ -442,11 +544,133 @@ function toggleRule(index) {
   ruleSet.value.rules[index].enabled = !ruleSet.value.rules[index].enabled
   markDirty()
 }
+function ruleStatFor(ruleId) {
+  return (preview.value?.by_rule || []).find(r => r.rule_id === ruleId) || null
+}
+function ruleOverlap(ruleId) {
+  const st = ruleStatFor(ruleId)
+  if (!st) return 0
+  return Math.max(0, Number(st.matched_notes || 0) - Number(st.notes || 0))
+}
+function addProtectedPrefix(full) {
+  if (!full) return
+  ruleSet.value.defaults = ruleSet.value.defaults || { protected_deck_prefixes: [], keep_unmatched: true }
+  const arr = ruleSet.value.defaults.protected_deck_prefixes || []
+  if (!arr.includes(full)) {
+    ruleSet.value.defaults.protected_deck_prefixes = [...arr, full]
+    markDirty()
+  }
+}
+function removeProtectedPrefix(p) {
+  ruleSet.value.defaults = ruleSet.value.defaults || { protected_deck_prefixes: [], keep_unmatched: true }
+  ruleSet.value.defaults.protected_deck_prefixes = (ruleSet.value.defaults.protected_deck_prefixes || []).filter(x => x !== p)
+  markDirty()
+}
 function onProtectedInput(e) {
   const raw = e.target.value
   ruleSet.value.defaults = ruleSet.value.defaults || { protected_deck_prefixes: [], keep_unmatched: true }
   ruleSet.value.defaults.protected_deck_prefixes = raw.split(/[\n,，]+/).map(s => s.trim()).filter(Boolean)
   markDirty()
+}
+async function restoreBuiltinV3() {
+  const ok = await askConfirm({
+    title: '恢复内置 v3 官方校准版',
+    message: '将把内置方案「精准归类 v3」重置为官方校准版（17 条规则：11 条自动池 + 6 条复核池默认停用；保护前缀沿用官方 11 个）。\n\n不会删除任何自建方案；当前未保存修改会被放弃。',
+    confirmText: '恢复官方校准版',
+    danger: false,
+  })
+  if (!ok) return
+  try {
+    const saved = await invoke('classify_rule_set_restore_builtin', { id: 'builtin-v3' })
+    const idx = ruleSets.value.findIndex(r => r.id === saved.id)
+    if (idx >= 0) ruleSets.value.splice(idx, 1, saved)
+    else ruleSets.value.push(saved)
+    ruleSets.value = [...ruleSets.value]
+    applyRuleSet(saved)
+    message.success('已恢复内置 v3 官方校准版，自建方案保持不变')
+  } catch (e) {
+    message.error(String(e))
+  }
+}
+
+// ---------------- 规则试炼台 ----------------
+function openTester() {
+  showTester.value = !showTester.value
+  if (showTester.value) {
+    testerRes.value = null
+    testerBatchRes.value = null
+  }
+}
+function parseBatchSamples(text) {
+  const samples = []
+  const errors = []
+  String(text || '').split(/\r?\n/).forEach((line, i) => {
+    const t = line.trim()
+    if (!t || t.startsWith('#')) return
+    const parts = t.includes('\t') ? t.split('\t') : t.split('|')
+    const [question, answer, category, tags, deck, note_type, options] = parts.map(x => String(x || '').trim())
+    if (!question) { errors.push(`第 ${i + 1} 行缺少题干`); return }
+    samples.push({ question, answer: answer || '', category: category || '', tags: tags || '', deck: deck || '', note_type: note_type || '', options: options || '' })
+  })
+  return { samples, errors }
+}
+async function runRuleTest(single = true) {
+  if (!ruleSet.value) return
+  testerBusy.value = true
+  try {
+    const deck_names = deckList.value.map(d => d.full)
+    if (single) {
+      const t = tester.value
+      if (!String(t.question || '').trim()) { message.warning('请先填写题干（或主干）'); return }
+      const res = await invoke('classify_rule_test', {
+        req: {
+          rule_set: ruleSet.value,
+          samples: [{
+            question: t.question, answer: t.answer, category: t.category, tags: t.tags,
+            deck: t.deck, note_type: t.note_type, options: t.options,
+          }],
+          deck_names,
+        },
+      })
+      testerRes.value = res?.results?.[0] ? { ...res.results[0], warnings: res.warnings || [] } : { decision: '未命中', traces: [], warnings: res?.warnings || [] }
+    } else {
+      const { samples, errors } = parseBatchSamples(tester.value.batchText)
+      if (!samples.length) { message.warning('请粘贴批量样本（每行：题干|答案|分类|标签|当前牌组）'); return }
+      const res = await invoke('classify_rule_test', { req: { rule_set: ruleSet.value, samples, deck_names } })
+      const results = res?.results || []
+      const hit = results.filter(r => r.winner_rule_id).length
+      let move = 0
+      let keep = 0
+      let invalid = 0
+      let miss = 0
+      for (const r of results) {
+        const d = String(r.decision || '')
+        if (d.startsWith('move')) move += 1
+        else if (d.startsWith('keep')) keep += 1
+        else if (d.startsWith('invalid')) invalid += 1
+        else miss += 1
+      }
+      testerBatchRes.value = {
+        total: samples.length, matched: hit, move, keep, invalid, miss, parseErrors: errors,
+        results: results.map((r, i) => ({ ...r, input: samples[i] })),
+        warnings: res?.warnings || [],
+      }
+    }
+  } catch (e) {
+    message.error(String(e))
+  } finally {
+    testerBusy.value = false
+  }
+}
+function testerDecisionLabel(d) {
+  return d || '—'
+}
+function testerDecisionTone(d) {
+  const x = String(d || '')
+  if (x.startsWith('move')) return 'blue'
+  if (x.startsWith('keep')) return 'green'
+  if (x.startsWith('invalid')) return 'red'
+  return 'warn'
 }
 
 // ---------------- 历史笔记 / 分类台账 ----------------
@@ -456,17 +680,17 @@ async function onReclassifyHistoryChange(checked) {
     const saved = await invoke('classify_config_set', { config: { reclassify_history: reclassifyHistory.value } })
     reclassifyHistory.value = !!saved?.reclassify_history
     message.info(reclassifyHistory.value
-      ? '已开启：重新分类历史笔记（忽略分类台账，范围内全部笔记重新参与匹配）'
-      : '已关闭：已明确分类的笔记将按分类台账默认跳过')
+      ? '已开启：重新分类历史笔记（忽略规则台账重评；保护牌组与手动锁定仍会跳过）'
+      : '已关闭：已明确分类的笔记按分类台账默认跳过')
   } catch (e) {
     message.error(String(e))
   }
 }
 async function snapshotBaseline() {
   const ok = await askConfirm({
-    title: '记录当前分类为手动基线',
-    message: '将读取当前 Anki 集合（临时快照，不改任何笔记），把所有有卡笔记此刻所在的牌组写入分类台账（覆盖旧台账）。\n\n之后扫描时，这些笔记只要牌组未变就会默认跳过；需要重新评估时可开启「重新分类历史笔记」。',
-    confirmText: '记录基线',
+    title: '将当前位置全部锁定为人工确认',
+    message: '将读取当前 Anki 集合（临时快照，不改任何笔记），把所有有卡笔记此刻所在的牌组写成「手动确认」并锁定（会覆盖旧台账）。\n\n之后扫描时这些笔记始终跳过（即使开启「重新分类历史笔记」也不重评）；用于冻结存量错迁。如只需保护被手动移动的笔记，请改用「仅锁定当前手动移动笔记」。',
+    confirmText: '全部锁定为人工确认',
     danger: false,
   })
   if (!ok) return
@@ -474,7 +698,88 @@ async function snapshotBaseline() {
   try {
     const st = await invoke('classify_ledger_snapshot_baseline')
     ledgerStats.value = st
-    message.success(`已记录 ${fmt(st.total)} 条笔记为手动基线`)
+    if (showLedgerDetail.value) await loadLedgerList(1)
+    message.success(`已锁定 ${fmt(st.total)} 条笔记为人工确认`)
+  } catch (e) {
+    message.error(String(e))
+  } finally {
+    ledgerBusy.value = false
+  }
+}
+async function lockExternal() {
+  ledgerBusy.value = true
+  try {
+    const res = await invoke('classify_ledger_lock_external')
+    if (res?.stats) ledgerStats.value = res.stats
+    message.success(res.affected ? `已锁定 ${fmt(res.affected)} 条当前被手动/外部移动的笔记` : '没有检测到需要锁定的外部移动笔记')
+    if (showLedgerDetail.value) await loadLedgerList(1)
+  } catch (e) {
+    message.error(String(e))
+  } finally {
+    ledgerBusy.value = false
+  }
+}
+async function exportLockedCsv() {
+  ledgerBusy.value = true
+  try {
+    const path = await invoke('classify_ledger_export_locked')
+    message.success(`锁定清单已导出：${path}`)
+  } catch (e) {
+    message.error(String(e))
+  } finally {
+    ledgerBusy.value = false
+  }
+}
+async function loadLedgerList(page = 1) {
+  ledgerDetailLoading.value = true
+  try {
+    const res = await invoke('classify_ledger_list', {
+      filter: {
+        page,
+        page_size: 50,
+        kind: ledgerFilter.value.kind || null,
+        locked: ledgerFilter.value.locked_only ? true : null,
+        keyword: ledgerFilter.value.keyword || null,
+      },
+    })
+    ledgerDetail.value = res
+  } catch (e) {
+    message.error(String(e))
+  } finally {
+    ledgerDetailLoading.value = false
+  }
+}
+function toggleLedgerDetail() {
+  showLedgerDetail.value = !showLedgerDetail.value
+  if (showLedgerDetail.value) loadLedgerList(1)
+}
+async function unlockOne(row) {
+  ledgerBusy.value = true
+  try {
+    const res = await invoke('classify_ledger_unlock', { req: { nids: [row.nid], unlock_all: false } })
+    if (res?.stats) ledgerStats.value = res.stats
+    message.success(`已解锁 nid ${row.nid}（下次扫描会重新参与规则匹配）`)
+    await loadLedgerList(ledgerDetail.value.page || 1)
+  } catch (e) {
+    message.error(String(e))
+  } finally {
+    ledgerBusy.value = false
+  }
+}
+async function unlockAllLedger() {
+  const ok = await askConfirm({
+    title: '解锁全部台账行',
+    message: '将删除全部锁定（手动确认/外部移动）记录，下次扫描所有笔记重新参与规则匹配。\n\n不会修改任何笔记或牌组。',
+    confirmText: '全部解锁',
+    danger: true,
+  })
+  if (!ok) return
+  ledgerBusy.value = true
+  try {
+    const res = await invoke('classify_ledger_unlock', { req: { nids: [], unlock_all: true } })
+    if (res?.stats) ledgerStats.value = res.stats
+    message.success(`已解锁 ${fmt(res.affected)} 条台账记录`)
+    await loadLedgerList(1)
   } catch (e) {
     message.error(String(e))
   } finally {
@@ -483,8 +788,8 @@ async function snapshotBaseline() {
 }
 async function clearLedger() {
   const ok = await askConfirm({
-    title: '清空分类台账',
-    message: '清空后不会修改任何笔记；只是让所有笔记在下次扫描时重新参与规则匹配。',
+    title: '清空分类台账与扫描缓存',
+    message: '清空后不会修改任何笔记；只是让所有笔记在下次扫描时重新参与规则匹配（缓存也会清空）。',
     confirmText: '清空台账',
     danger: true,
   })
@@ -493,6 +798,7 @@ async function clearLedger() {
   try {
     await invoke('classify_ledger_clear')
     await loadLedgerStats()
+    if (showLedgerDetail.value) await loadLedgerList(1)
     message.success('分类台账已清空')
   } catch (e) {
     message.error(String(e))
@@ -525,6 +831,91 @@ function setScopeMode(mode) {
 }
 
 // ---------------- 预览 ----------------
+function initSelectionFromPreview(res) {
+  selectedNids.value = new Set((res?.auto_nids || []).map(Number))
+  targetOverrides.value = {}
+}
+async function loadAllRows(jobId) {
+  if (!jobId) { allRows.value = []; return }
+  allRowsLoading.value = true
+  try {
+    allRows.value = await invoke('classify_job_entries', { jobId })
+  } catch (e) {
+    allRows.value = []
+    message.error(`读取确认清单失败：${e}`)
+  } finally {
+    allRowsLoading.value = false
+  }
+}
+function filteredAllRows() {
+  const target = (rowFilter.value.target_deck || '').trim()
+  const ruleId = (rowFilter.value.rule_id || '').trim()
+  const pool = (rowFilter.value.pool || '').trim()
+  const kw = (rowFilter.value.keyword || '').trim().toLowerCase()
+  return allRows.value.filter(r => {
+    if (target && r.target_deck !== target) return false
+    if (ruleId && r.rule_id !== ruleId) return false
+    if (pool && r.pool !== pool) return false
+    if (!kw) return true
+    return [r.question, r.stem, r.category, r.current_deck, r.target_deck, r.answer_preview, r.tags, r.source_text, r.reason]
+      .some(x => String(x || '').toLowerCase().includes(kw))
+  })
+}
+function toggleRow(nid) {
+  const st = new Set(selectedNids.value)
+  if (st.has(nid)) st.delete(nid); else st.add(nid)
+  selectedNids.value = st
+}
+function selectCurrentFilter() {
+  const st = new Set(selectedNids.value)
+  for (const r of filteredAllRows()) st.add(r.nid)
+  selectedNids.value = st
+}
+function clearCurrentFilter() {
+  const st = new Set(selectedNids.value)
+  for (const r of filteredAllRows()) st.delete(r.nid)
+  selectedNids.value = st
+}
+function selectPage() {
+  const st = new Set(selectedNids.value)
+  for (const r of rowPage.value.rows || []) st.add(r.nid)
+  selectedNids.value = st
+}
+function selectAutoPool() {
+  selectedNids.value = new Set((preview.value?.auto_nids || []).map(Number))
+}
+function clearSelection() {
+  selectedNids.value = new Set()
+}
+function setRowTarget(row, value) {
+  const ov = { ...targetOverrides.value }
+  if (!value || value === row.target_deck) delete ov[row.nid]
+  else ov[row.nid] = value
+  targetOverrides.value = ov
+}
+function rowCheckState(row) {
+  return selectedNids.value.has(row.nid)
+}
+function keepRuleForRow(row) {
+  const orig = (ruleSet.value?.rules || []).find(r => r.id === row.rule_id)
+  if (!orig) {
+    message.warning('未找到该条明细对应的规则（可能来自旧预览），请重新扫描或手动在规则方案中新增保留规则')
+    return
+  }
+  const draft = JSON.parse(JSON.stringify(orig))
+  draft.id = `keep-${row.rule_id}-${Date.now().toString(36)}`
+  draft.name = `保留：${orig.name || row.rule_name}（草稿）`
+  draft.enabled = true
+  draft.target_deck = '__keep__'
+  draft.meta = { ...(orig.meta || {}), pool: 'auto', rationale: `由确认范围一键生成：命中「${orig.name || row.rule_name}」的此类笔记保留原位（待审阅）` }
+  draft.note = `由确认范围一键生成（nid ${row.nid}）：此类保留原位，待审阅`
+  const rules = [...(ruleSet.value.rules || [])]
+  const idx = rules.findIndex(r => r.id === orig.id)
+  rules.splice(idx >= 0 ? idx : 0, 0, draft)
+  ruleSet.value.rules = rules
+  markDirty()
+  message.info('已生成「保留原位」草稿规则并置于原规则之前；请展开规则方案审阅并保存，随后重新扫描生效')
+}
 async function runPreview() {
   if (!ruleSet.value) {
     message.warning('请先选择或新建规则方案')
@@ -550,9 +941,10 @@ async function runPreview() {
     })
     preview.value = res
     previewKeyAt.value = previewKey.value
-    rowFilter.value = { target_deck: '', rule_id: '', keyword: '' }
-    await loadRows(1)
-    message.success(`扫描完成：扫描 ${fmt(res.scanned_notes)} 条笔记${res.ledger_skipped_notes ? `（台账跳过 ${fmt(res.ledger_skipped_notes)} 条）` : ''}，拟迁移 ${fmt(res.to_move_notes)} 条`)
+    rowFilter.value = { target_deck: '', rule_id: '', pool: '', keyword: '' }
+    initSelectionFromPreview(res)
+    await Promise.all([loadRows(1), loadAllRows(res.job_id)])
+    message.success(`扫描完成：扫描 ${fmt(res.scanned_notes)} 条笔记，拟迁移 ${fmt(res.to_move_notes)} 条（自动池 ${fmt(res.auto_pool_notes)} 已默认勾选，复核池 ${fmt(res.review_pool_notes)} 默认不勾选）`)
     await nextTick()
     previewRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   } catch (e) {
@@ -581,6 +973,7 @@ async function loadRows(page = 1) {
         page_size: 50,
         target_deck: rowFilter.value.target_deck || null,
         rule_id: rowFilter.value.rule_id || null,
+        pool: rowFilter.value.pool || null,
         keyword: rowFilter.value.keyword || null,
       },
     })
@@ -592,7 +985,7 @@ async function loadRows(page = 1) {
   }
 }
 function resetRowFilter() {
-  rowFilter.value = { target_deck: '', rule_id: '', keyword: '' }
+  rowFilter.value = { target_deck: '', rule_id: '', pool: '', keyword: '' }
   loadRows(1)
 }
 function openDetailForTarget(deck) {
@@ -605,9 +998,13 @@ function openDetailForTarget(deck) {
 }
 async function exportPlanCsv() {
   if (!preview.value?.job_id) return
+  if (!selectedNids.value.size) { message.warning('请先在明细里勾选要导出的笔记'); return }
   try {
-    const path = await invoke('classify_export_plan', { jobId: preview.value.job_id })
-    message.success(`计划已导出：${path}`)
+    const path = await invoke('classify_export_plan_approved', {
+      jobId: preview.value.job_id,
+      includedNids: [...selectedNids.value],
+    })
+    message.success(`批准子集计划已导出（${fmt(selectedNids.value.size)} 条）：${path}`)
   } catch (e) {
     message.error(String(e))
   }
@@ -630,13 +1027,30 @@ function closeConfirm(ok) {
     confirmResolve = null
   }
 }
-function askExecute() {
+function fmtBytes(n) {
+  const x = Number(n || 0)
+  if (x >= 1024 ** 3) return `${(x / 1024 ** 3).toFixed(2)} GB`
+  if (x >= 1024 ** 2) return `${(x / 1024 ** 2).toFixed(1)} MB`
+  if (x >= 1024) return `${(x / 1024).toFixed(1)} KB`
+  return `${x} B`
+}
+async function askExecute() {
   if (!canExecute.value) return
+  if (isLegacyExample.value) {
+    const risk = await askConfirm({
+      title: '旧版示例方案 · 高风险警告',
+      message: '当前选择的是「旧版示例（历史高风险，不推荐执行）」：该方案使用旧口径（题干含选项、全文排除词等），历史上曾产生大量误迁，仅用于兼容演示。\n\n建议改用内置「精准归类 v3（官方校准版）」。如仍要执行，请继续下一步确认。',
+      confirmText: '我已了解风险，继续',
+      danger: true,
+    })
+    if (!risk) return
+  }
+  const byTarget = approvedByTarget.value.map(t => `${t.target_deck}（${fmt(t.notes)} 条 / ${fmt(t.cards)} 卡）`).join('\n')
   askConfirm({
-    title: '执行分类调整',
-    message: `将把 ${fmt(preview.value.to_move_notes)} 条笔记（${fmt(preview.value.to_move_cards)} 张卡片）迁移到 ${preview.value.by_target.length} 个既有目标牌组。\n\n执行前会自动整库备份并保存卡片级快照；不动笔记正文/调度字段，不删除或改名牌组。执行后自动校验，支持按快照一键回滚。`,
-    confirmText: '备份并执行',
-    danger: false,
+    title: isLegacyExample.value ? '执行旧版示例（二次确认）' : '执行已勾选的批准子集',
+    message: `本次只迁移你已勾选的 ${fmt(approvedNoteCount.value)} 条笔记（${fmt(approvedCards.value)} 张卡片），目标牌组 ${approvedByTarget.value.length} 个：\n${byTarget}\n\n${approvedKeepCount.value ? `另有 ${fmt(approvedKeepCount.value)} 条已勾选但改为「保留原位」，不执行迁移。\n` : ''}${approvedReviewCount.value ? `其中复核池 ${fmt(approvedReviewCount.value)} 条（默认不勾选，你已手动选中，请确认）。\n` : ''}未勾选的 ${fmt(Math.max(0, (preview.value?.to_move_notes || 0) - approvedNoteCount.value))} 条不会被执行。\n\n执行前自动整库备份（SQLite Backup API 一致性快照）并保存卡片级快照；不动笔记正文/调度字段，不删除或改名牌组。执行后自动校验，支持按快照回滚。`,
+    confirmText: isLegacyExample.value ? '仍要执行旧版示例' : '备份并执行已勾选',
+    danger: isLegacyExample.value,
     kind: 'execute',
   })
 }
@@ -649,26 +1063,47 @@ async function onConfirmClick() {
     await doRollback(target)
     return
   }
+  if (kind === 'cleanup') {
+    const keep = confirmState.value.keep || 5
+    closeConfirm(true)
+    await doCleanup(keep)
+    return
+  }
   closeConfirm(true)
   if (kind === 'execute') await doExecute()
 }
 async function doExecute() {
   if (!preview.value?.job_id) return
+  const included = [...selectedNids.value]
+  const overrides = {}
+  for (const [k, v] of Object.entries(targetOverrides.value)) {
+    if (selectedNids.value.has(Number(k)) && v) overrides[k] = v
+  }
   executing.value = true
   busyKind.value = 'execute'
-  progress.value = { phase: 'preflight', done: 0, total: preview.value.to_move_cards, failed: 0, message: '准备执行…' }
+  progress.value = { phase: 'preflight', done: 0, total: approvedCards.value, failed: 0, message: '准备执行已批准子集…' }
   verifyResult.value = null
+  lastRollback.value = null
   try {
     const rec = await invoke('classify_execute', {
-      req: { job_id: preview.value.job_id, sync_after: syncAfter.value },
+      req: {
+        job_id: preview.value.job_id,
+        sync_after: syncAfter.value,
+        included_nids: included,
+        excluded_nids: [],
+        target_overrides: overrides,
+      },
     })
     lastRecord.value = rec
-    if (rec.status === 'success') message.success(`执行完成：${fmt(rec.done_cards)} 张卡片已迁移`)
+    if (rec.status === 'success') message.success(`执行完成：${fmt(rec.done_cards)} 张卡片已迁移（批准 ${fmt(rec.approved_notes ?? approvedNoteCount.value)} 条）`)
     else if (rec.status === 'cancelled') message.warning('执行已取消，已完成部分可在运行历史中回滚')
     else message.error(rec.error || '执行未完全成功，请在运行历史中查看并处理')
     preview.value = null
     previewKeyAt.value = ''
     rowPage.value = { total: 0, page: 1, page_size: 50, rows: [] }
+    allRows.value = []
+    selectedNids.value = new Set()
+    targetOverrides.value = {}
     showDetail.value = false
     await Promise.all([loadHistory(), loadDecks(), loadLedgerStats()])
     emit('changed')
@@ -701,9 +1136,13 @@ async function verifyRun(runId) {
   }
 }
 function askRollback(run) {
+  if (run.snapshot_available === false) {
+    message.error('该次运行快照缺失，不可回滚；可点「重关联」选择仍保留的备份目录')
+    return
+  }
   askConfirm({
     title: '回滚分类调整',
-    message: `将按快照把本次运行涉及的 ${fmt(run.planned_cards || run.done_cards)} 张卡片移回原牌组（已完成 ${fmt(run.done_cards)} 张）。\n\n回滚只改卡片牌组映射，不改笔记正文与调度字段；可在此之前先点「校验」。`,
+    message: `将按快照把本次运行涉及的 ${fmt(run.snapshot_cards || run.planned_cards || run.done_cards)} 张卡片移回原牌组（已完成 ${fmt(run.done_cards)} 张）。\n\n回滚前逐卡预检：只回滚当前仍在该次目标牌组的卡片；后来被手动/外部移动或已不存在的卡片会跳过并列出清单。回滚只改卡片牌组映射，不改笔记正文与调度字段，并恢复本轮写入前的台账记录。`,
     confirmText: '回滚到原牌组',
     danger: true,
     kind: 'rollback',
@@ -713,9 +1152,10 @@ function askRollback(run) {
 async function doRollback(run) {
   rollingBack.value = true
   busyKind.value = 'rollback'
-  progress.value = { phase: 'rollback', done: 0, total: run.planned_cards || run.done_cards, failed: 0, message: '准备回滚…' }
+  progress.value = { phase: 'rollback', done: 0, total: run.snapshot_cards || run.planned_cards || run.done_cards, failed: 0, message: '回滚预检中…' }
   try {
     const res = await invoke('classify_rollback', { runId: run.run_id, syncAfter: false })
+    lastRollback.value = { run_id: run.run_id, at: new Date().toLocaleString(), ...res }
     if (res.failed_cards === 0 && !res.error) message.success(res.summary)
     else message.error(res.error || res.summary)
     verifyResult.value = null
@@ -726,6 +1166,56 @@ async function doRollback(run) {
   } finally {
     rollingBack.value = false
     busyKind.value = ''
+  }
+}
+async function relinkRun(run) {
+  try {
+    const dir = await openDialog({ directory: true, multiple: false, title: '选择该次运行的备份目录（含 snapshot.jsonl）' })
+    if (!dir) return
+    const rec = await invoke('classify_history_relink', { runId: run.run_id, dir: String(dir) })
+    await loadHistory()
+    if (rec?.snapshot_available) message.success(`已重新关联并校验快照：${fmt(rec.snapshot_cards || 0)} 张卡片`)
+    else message.warning('已保存目录，但该目录下没有有效 snapshot.jsonl（需非空且含卡片快照）')
+  } catch (e) {
+    message.error(String(e))
+  }
+}
+async function askCleanup() {
+  if (cleanupBusy.value) return
+  cleanupBusy.value = true
+  try {
+    const pv = await invoke('classify_cleanup_preview', { keepRolledBack: 5 })
+    if (!pv?.candidates?.length) {
+      message.info(`没有可清理的已回滚旧备份（保留最近 ${pv?.keep_rolled_back ?? 5} 个；仅清理已回滚且位于 classify/ 备份根下的目录）`)
+      return
+    }
+    const lines = pv.candidates.slice(0, 8).map(c => `• ${c.run_id}（${c.created_at || '时间未知'}，${fmtBytes(c.size_bytes)}）`).join('\n')
+    const more = pv.candidates.length > 8 ? `\n… 另有 ${pv.candidates.length - 8} 个` : ''
+    askConfirm({
+      title: `清理已回滚旧备份（保留最近 ${pv.keep_rolled_back} 个）`,
+      message: `将永久删除以下 ${pv.candidates.length} 个已回滚备份目录，释放约 ${fmtBytes(pv.reclaimable_bytes)}：\n${lines}${more}\n\n清理后这些历史将无法再回滚；仅在 ${pv.classify_root} 下且已标记「已回滚」的目录会被清理。`,
+      confirmText: `删除并释放 ${fmtBytes(pv.reclaimable_bytes)}`,
+      danger: true,
+      kind: 'cleanup',
+      keep: pv.keep_rolled_back || 5,
+    })
+  } catch (e) {
+    message.error(String(e))
+  } finally {
+    cleanupBusy.value = false
+  }
+}
+async function doCleanup(keep) {
+  cleanupBusy.value = true
+  try {
+    const res = await invoke('classify_cleanup_run', { keepRolledBack: keep })
+    if (res.errors?.length) message.warning(`已删除 ${res.removed_dirs} 个备份目录，释放 ${fmtBytes(res.freed_bytes)}；${res.errors.length} 个失败：${res.errors[0]}`)
+    else message.success(`已删除 ${res.removed_dirs} 个已回滚旧备份，释放 ${fmtBytes(res.freed_bytes)}`)
+    await loadHistory()
+  } catch (e) {
+    message.error(String(e))
+  } finally {
+    cleanupBusy.value = false
   }
 }
 async function openRunDir(path) {
@@ -785,7 +1275,7 @@ onUnmounted(() => {
               <span>当前方案</span>
               <select class="select scheme-select" :value="currentId" :disabled="isBusy" @change="onSchemeChange($event.target.value)">
                 <option v-if="!currentId" value="">（新方案 · 未保存）</option>
-                <option v-for="r in ruleSets" :key="r.id" :value="r.id">{{ r.name }}</option>
+                <option v-for="r in ruleSets" :key="r.id" :value="r.id">{{ schemeLabel(r) }}</option>
               </select>
             </label>
             <span v-if="dirty" class="tag warn">未保存修改</span>
@@ -803,11 +1293,11 @@ onUnmounted(() => {
 
           <div class="scope-row">
             <span class="row-label">历史笔记</span>
-            <label class="chk-inline" :title="reclassifyHistory ? '忽略分类台账，范围内全部笔记重新参与匹配（较慢）' : '已明确分类且牌组未变的笔记按分类台账默认跳过（更快）'">
+            <label class="chk-inline" :title="reclassifyHistory ? '忽略规则台账重评（保护牌组与手动锁定仍跳过）' : '已明确分类且牌组未变的笔记按规则台账默认跳过（更快）'">
               <input type="checkbox" :checked="reclassifyHistory" :disabled="isBusy || ledgerBusy" @change="onReclassifyHistoryChange($event.target.checked)" />
-              重新分类历史笔记（忽略台账）
+              重新分类历史笔记（忽略规则台账）
             </label>
-            <span class="scope-desc">{{ reclassifyHistory ? '本次范围内全部笔记重新匹配' : `已明确分类默认跳过 · 台账 ${fmt(ledgerStats?.total || 0)} 条` }}</span>
+            <span class="scope-desc">{{ reclassifyHistory ? '忽略规则台账；仍跳过保护牌组与手动锁定' : `规则台账命中默认跳过 · 台账 ${fmt(ledgerStats?.total || 0)} 条（手动/外部锁定 ${fmt((ledgerStats?.manual_confirmed ?? ledgerStats?.baseline ?? 0) + (ledgerStats?.manual_external || 0))}）` }}</span>
           </div>
 
           <div class="steps">
@@ -844,6 +1334,8 @@ onUnmounted(() => {
         </div>
       </div>
     </section>
+
+    <div v-if="isLegacyExample" class="note warn"><span>⚠</span><span><b>当前为「旧版示例（历史高风险，不推荐执行）」：</b>使用旧匹配口径，历史样本误迁风险高；仅用于兼容演示。建议切换到内置「精准归类 v3（官方校准版）」，如仍要执行会额外二次确认。</span></div>
 
     <div v-if="err" class="note danger"><span>✕</span><span>{{ err }}</span></div>
 
@@ -903,22 +1395,22 @@ onUnmounted(() => {
         <div class="kpi">
           <div class="kpi-lb">扫描笔记</div>
           <div class="kpi-no">{{ fmt(preview.scanned_notes) }}</div>
-          <div class="kpi-sub">{{ fmt(preview.scanned_cards) }} 张卡片 · 台账跳过 {{ fmt(preview.ledger_skipped_notes) }} 条</div>
+          <div class="kpi-sub">{{ fmt(preview.scanned_cards) }} 张卡片 · 保护跳过 {{ fmt(preview.protected_notes) }} · 手动锁定 {{ fmt(preview.manual_locked_notes) }} · 外部移动 {{ fmt(preview.external_moved_notes) }} · 未变缓存 {{ fmt(preview.cache_skipped_notes) }} · 规则台账 {{ fmt(preview.ledger_skipped_notes) }}</div>
         </div>
         <div class="kpi move">
-          <div class="kpi-lb">拟迁移</div>
-          <div class="kpi-no">{{ fmt(preview.to_move_notes) }}</div>
-          <div class="kpi-sub">{{ fmt(preview.to_move_cards) }} 张卡片 · {{ preview.by_target.length }} 个目标牌组</div>
+          <div class="kpi-lb">拟迁移 / 已勾选批准</div>
+          <div class="kpi-no">{{ fmt(approvedNoteCount) }}<span class="kpi-of"> / {{ fmt(preview.to_move_notes) }}</span></div>
+          <div class="kpi-sub">自动池 {{ fmt(preview.auto_pool_notes) }}（默认勾选）· 复核池 {{ fmt(preview.review_pool_notes) }}（默认不勾选）· 批准 {{ fmt(approvedCards) }} 张卡</div>
         </div>
         <div class="kpi">
           <div class="kpi-lb">原位保留</div>
           <div class="kpi-no">{{ fmt(preview.kept_notes) }}</div>
-          <div class="kpi-sub">规则保留 {{ fmt(preview.kept_by_rule_notes) }} · 同牌组 {{ fmt(preview.kept_same_deck_notes) }} · 子树不降级 {{ fmt(preview.kept_subtree_notes) }} · 台账跳过 {{ fmt(preview.ledger_skipped_notes) }}</div>
+          <div class="kpi-sub">规则明确保留 {{ fmt(preview.kept_by_rule_notes) }} · 同牌组 {{ fmt(preview.kept_same_deck_notes) }} · 子树不降级 {{ fmt(preview.kept_subtree_notes) }} · 未命中 {{ fmt(preview.unmatched_notes) }}</div>
         </div>
-        <div class="kpi">
-          <div class="kpi-lb">未命中 / 异常</div>
-          <div class="kpi-no">{{ fmt(preview.unmatched_notes + preview.invalid_target_notes) }}</div>
-          <div class="kpi-sub">未命中 {{ fmt(preview.unmatched_notes) }} · 缺失目标 {{ fmt(preview.invalid_target_notes) }} · 保护 {{ fmt(preview.protected_notes) }}</div>
+        <div class="kpi" :class="{ warnk: preview.cross_deck_notes || preview.invalid_target_notes || preview.unknown_did_notes }">
+          <div class="kpi-lb">异常 / 复核口径</div>
+          <div class="kpi-no">{{ fmt(preview.invalid_target_notes + preview.cross_deck_notes) }}</div>
+          <div class="kpi-sub">缺失目标 {{ fmt(preview.invalid_target_notes) }} · 跨牌组多卡 {{ fmt(preview.cross_deck_notes) }}（不进自动迁移）· 无卡孤立 {{ fmt(preview.orphan_notes) }} · 未知 did 笔记 {{ fmt(preview.unknown_did_notes) }} / 卡片 {{ fmt(preview.unknown_did_cards) }}</div>
         </div>
       </div>
 
@@ -952,16 +1444,32 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <!-- 迁移明细（折叠） -->
+      <!-- 确认范围：逐条勾选 / 改目标 / 保留原位 -->
       <div id="classify-detail-anchor" class="detail-block">
         <div class="detail-head">
           <button class="disclosure" :aria-expanded="showDetail" @click="showDetail = !showDetail">
             <span class="chev" :class="{ open: showDetail }">›</span>
-            迁移明细 <span class="count-pill">{{ fmt(rowPage.total) }} 条</span>
+            确认迁移范围 <span class="count-pill">{{ fmt(selectedNids.size) }} / {{ fmt(allRows.length) }} 已勾选</span>
           </button>
-          <span class="muted small">可筛选、分页查看每一条笔记的迁移目标</span>
+          <span class="muted small">默认勾选自动池（{{ fmt(preview.auto_pool_notes) }} 条），复核池 {{ fmt(preview.review_pool_notes) }} 条默认不勾选；可逐条勾选、排除、改目标，执行时只迁移已勾选的批准子集</span>
         </div>
         <div v-if="showDetail" class="detail-body">
+          <div class="select-bar">
+            <span class="tag blue">已勾选 {{ fmt(selectedNids.size) }} 条</span>
+            <span class="tag" :class="approvedNoteCount ? 'green' : ''">批准迁移 {{ fmt(approvedNoteCount) }} 条 / {{ fmt(approvedCards) }} 卡</span>
+            <span v-if="approvedKeepCount" class="tag">改为保留原位 {{ fmt(approvedKeepCount) }} 条</span>
+            <span v-if="approvedReviewCount" class="tag warn">含复核池 {{ fmt(approvedReviewCount) }} 条</span>
+            <span class="muted small">自动 {{ fmt(approvedAutoCount) }} · 复核 {{ fmt(approvedReviewCount) }} · 目标 {{ approvedByTarget.length }} 个</span>
+            <span v-if="allRowsLoading" class="muted small">正在加载确认清单…</span>
+          </div>
+          <div class="select-actions">
+            <button class="btn small" @click="selectCurrentFilter">勾选当前筛选结果</button>
+            <button class="btn small" @click="clearCurrentFilter">取消当前筛选结果</button>
+            <button class="btn small" @click="selectPage">全选本页</button>
+            <button class="btn small" @click="selectAutoPool">重置为自动池</button>
+            <button class="btn small" @click="clearSelection">清空选择</button>
+            <button class="btn small" :disabled="!selectedNids.size" @click="exportPlanCsv">导出批准子集 CSV</button>
+          </div>
           <div class="row-filter">
             <select class="select" v-model="rowFilter.target_deck" @change="loadRows(1)">
               <option value="">全部目标牌组</option>
@@ -971,23 +1479,59 @@ onUnmounted(() => {
               <option value="">全部规则</option>
               <option v-for="r in preview.by_rule" :key="r.rule_id" :value="r.rule_id">{{ r.rule_name }} ({{ r.notes }})</option>
             </select>
-            <input class="input" v-model="rowFilter.keyword" placeholder="搜索题干 / 分类 / 牌组" @keyup.enter="loadRows(1)" />
+            <select class="select pool-select" v-model="rowFilter.pool" @change="loadRows(1)">
+              <option value="">全部池</option>
+              <option value="auto">自动池 auto</option>
+              <option value="review">复核池 review</option>
+            </select>
+            <input class="input" v-model="rowFilter.keyword" placeholder="搜索题干 / 答案 / 分类 / 标签 / 来源 / 理由" @keyup.enter="loadRows(1)" />
             <button class="btn small" @click="loadRows(1)">筛选</button>
             <button class="btn small" @click="resetRowFilter">重置</button>
           </div>
           <div class="table-wrap">
-            <table class="table detail-table">
-              <thead><tr><th style="width:120px">当前牌组</th><th style="width:140px">目标牌组</th><th style="width:140px">规则</th><th style="width:110px">分类</th><th>题干</th><th style="width:54px">卡数</th></tr></thead>
+            <table class="table detail-table rich-detail-table">
+              <thead><tr>
+                <th style="width:30px"><span class="chk-ico">✓</span></th>
+                <th style="width:190px">当前牌组 → 目标（可改）</th>
+                <th style="width:150px">规则 / 分池</th>
+                <th style="width:150px">分类 · 标签 · 来源</th>
+                <th>题干 / 答案摘要 / 命中理由与次候选</th>
+                <th style="width:42px">卡</th>
+                <th style="width:108px">操作</th>
+              </tr></thead>
               <tbody>
-                <tr v-for="row in rowPage.rows" :key="row.nid">
-                  <td :title="row.current_deck">{{ row.current_deck }}</td>
-                  <td :title="row.target_deck">{{ row.target_deck }}</td>
-                  <td>{{ row.rule_name }}</td>
-                  <td>{{ row.category || '—' }}</td>
-                  <td :title="row.answer_preview">{{ row.question }}</td>
+                <tr v-for="row in rowPage.rows" :key="row.nid" :class="{ picked: rowCheckState(row) }">
+                  <td><input type="checkbox" :checked="rowCheckState(row)" :title="row.pool === 'review' ? '复核池：默认不勾选，勾选后需人工确认' : '自动池：默认已勾选'" @change="toggleRow(row.nid)" /></td>
+                  <td class="wrap-cell">
+                    <div class="muted small" :title="row.current_deck">{{ row.current_deck }}</div>
+                    <div class="muted small">nid {{ row.nid }}</div>
+                    <select class="select target-select" :value="rowTargetValue(row)" @change="setRowTarget(row, $event.target.value)">
+                      <option value="__keep__">保留原位（不迁移）</option>
+                      <option v-for="d in deckList" :key="'opt-' + row.nid + '-' + d.full" :value="d.full">{{ d.full }}</option>
+                    </select>
+                    <div v-if="rowTargetValue(row) !== row.target_deck" class="tag warn" style="margin-top:3px">已改目标（{{ shortTarget(row.target_deck) }} → {{ shortTarget(rowTargetValue(row)) }}）</div>
+                  </td>
+                  <td class="wrap-cell">
+                    <b>{{ row.rule_name }}</b>
+                    <div class="muted small">{{ row.rule_id }} · 得分 {{ row.score }}</div>
+                    <div><span class="tag" :class="row.pool === 'review' ? 'warn' : 'blue'">{{ row.pool === 'review' ? '复核池 review' : '自动池 auto' }}</span></div>
+                  </td>
+                  <td class="wrap-cell">
+                    <div>{{ row.category || '—' }}</div>
+                    <div class="muted small">{{ row.tags || '无标签' }}</div>
+                    <div class="muted small" :title="row.source_text">{{ row.source_text || row.book || '—' }}</div>
+                    <div v-if="row.chapter" class="muted small">{{ row.chapter }}</div>
+                  </td>
+                  <td class="wrap-cell rich-cell">
+                    <div class="stem-txt" :title="row.question">{{ row.stem || row.question }}</div>
+                    <div v-if="row.answer_preview" class="muted small" :title="row.answer_preview">答案摘要：{{ row.answer_preview }}</div>
+                    <div class="reason-txt" :title="row.reason">理由：{{ row.reason || '—' }}</div>
+                    <div v-if="row.other_rules?.length" class="muted small">次候选：{{ row.other_rules.map(o => `${o.rule_name}(${o.score})`).join(' · ') }}</div>
+                  </td>
                   <td>{{ row.cards }}</td>
+                  <td><button class="btn small" title="复制该规则为保留原位草稿并置于原规则之前，供审阅后保存" @click="keepRuleForRow(row)">以后此类保留原位</button></td>
                 </tr>
-                <tr v-if="!rowPage.rows.length"><td colspan="6" class="empty">{{ rowLoading ? '加载中…' : '没有匹配的明细' }}</td></tr>
+                <tr v-if="!rowPage.rows.length"><td colspan="7" class="empty">{{ rowLoading ? '加载中…' : '没有匹配的明细' }}</td></tr>
               </tbody>
             </table>
           </div>
@@ -995,8 +1539,30 @@ onUnmounted(() => {
             <button class="btn small" :disabled="rowPage.page <= 1 || rowLoading" @click="loadRows(rowPage.page - 1)">上一页</button>
             <span class="muted small">{{ rowPage.page }} / {{ rowTotalPages }}</span>
             <button class="btn small" :disabled="rowPage.page >= rowTotalPages || rowLoading" @click="loadRows(rowPage.page + 1)">下一页</button>
-            <span class="muted small">每页 50 条</span>
+            <span class="muted small">每页 50 条 · 共 {{ fmt(rowPage.total) }} 条</span>
           </div>
+          <div v-if="approvedReviewRows.length" class="note warn" style="margin-top:8px"><span>⚠</span><span>已勾选中有 {{ fmt(approvedReviewRows.length) }} 条来自复核池（review），默认不勾选，需人工逐条确认后才会执行。</span></div>
+        </div>
+      </div>
+
+      <!-- 跨牌组多卡复核 -->
+      <div v-if="preview.cross_deck_review?.length" class="detail-block cross-deck-block">
+        <div class="detail-head">
+          <b class="cross-title">跨牌组多卡复核 <span class="count-pill warn-pill">{{ fmt(preview.cross_deck_review.length) }} 条</span></b>
+          <span class="muted small">同一笔记的多张卡片分布在超过 1 个牌组（可能含保护牌组）：默认不进入自动迁移，不勾选、不执行，请人工逐卡确认后再处理</span>
+        </div>
+        <div class="table-wrap" style="margin-top:8px">
+          <table class="table detail-table">
+            <thead><tr><th style="width:100px">nid</th><th>卡片分布</th><th style="width:200px">建议目标</th><th>原因</th></tr></thead>
+            <tbody>
+              <tr v-for="c in preview.cross_deck_review" :key="c.nid">
+                <td>{{ c.nid }}</td>
+                <td class="wrap-cell"><div v-for="card in c.cards" :key="card.cid" class="small">卡 {{ card.cid }} → {{ card.deck || '未知牌组' }} <span v-if="card.protected" class="tag warn">保护</span><span v-else-if="!card.in_scope" class="tag">范围外</span></div></td>
+                <td class="wrap-cell">{{ shortTarget(c.target_deck) }}</td>
+                <td class="wrap-cell">{{ c.reason }}</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       </div>
     </section>
@@ -1038,6 +1604,17 @@ onUnmounted(() => {
           <div class="field"><span>保护牌组前缀（每行一个，这些牌组内的笔记不迁移）</span>
             <textarea class="textarea" rows="5" :value="protectedPrefixes.join('\n')" @input="onProtectedInput" placeholder="例如：&#10;管个人::一人公司"></textarea>
           </div>
+          <div class="mini-picker">
+            <select class="select" @change="addProtectedPrefix($event.target.value); $event.target.value = ''">
+              <option value="">从牌组树选择添加保护前缀…</option>
+              <option v-for="d in deckList" :key="'pick-c-' + d.full" :value="d.full">{{ d.full }}（{{ fmt(d.total) }} 卡）</option>
+            </select>
+          </div>
+          <div class="coverage-line"><span class="tag blue">覆盖预览</span><span>{{ protectedCoverageText }}</span></div>
+          <div v-if="protectedCoverage.length" class="picked-chips">
+            <span v-for="c in protectedCoverage" :key="'cov-' + c.prefix" class="chip" :class="{ miss: !c.exists }" @click="removeProtectedPrefix(c.prefix)">{{ c.prefix }} · {{ c.exists ? `${c.decks} 牌组 / ${fmt(c.cards)} 卡` : '不存在' }} ✕</span>
+          </div>
+          <div v-if="protectedMissing.length" class="note warn"><span>⚠</span><span>以下前缀在当前牌组树中不存在：{{ protectedMissing.map(x => x.prefix).join('、') }}（不会覆盖任何牌组，可能是拼写错误或历史前缀）</span></div>
           <div class="note tip" style="margin-top:8px"><span>ℹ</span><span>保护规则优先于所有匹配规则；保护某前缀后，该牌组及其子牌组中的笔记都不会被迁移。</span></div>
         </div>
       </div>
@@ -1059,11 +1636,22 @@ onUnmounted(() => {
         <label class="field"><span>每行一个保护前缀；这些牌组及其子牌组内的笔记不迁移</span>
           <textarea class="textarea" rows="4" :value="protectedPrefixes.join('\n')" @input="onProtectedInput" placeholder="例如：&#10;管个人::一人公司"></textarea>
         </label>
+        <div class="mini-picker">
+          <select class="select" @change="addProtectedPrefix($event.target.value); $event.target.value = ''">
+            <option value="">从牌组树选择添加保护前缀…</option>
+            <option v-for="d in deckList" :key="'pick-a-' + d.full" :value="d.full">{{ d.full }}（{{ fmt(d.total) }} 卡）</option>
+          </select>
+        </div>
+        <div class="coverage-line"><span class="tag blue">覆盖预览</span><span>{{ protectedCoverageText }}</span></div>
+        <div v-if="protectedCoverage.length" class="picked-chips">
+          <span v-for="c in protectedCoverage" :key="'cova-' + c.prefix" class="chip" :class="{ miss: !c.exists }" @click="removeProtectedPrefix(c.prefix)">{{ c.prefix }} · {{ c.exists ? `${c.decks} 牌组 / ${fmt(c.cards)} 卡` : '不存在' }} ✕</span>
+        </div>
+        <div v-if="protectedMissing.length" class="note warn"><span>⚠</span><span>以下前缀在当前牌组树中不存在：{{ protectedMissing.map(x => x.prefix).join('、') }}（不会覆盖任何牌组）</span></div>
         <div class="note info" style="margin-top:8px"><span>ℹ</span><span>保护规则优先于所有匹配规则；修改后扫描结果会标记为已过期，需要重新扫描。</span></div>
       </div>
     </section>
 
-    <!-- 分类台账 -->
+    <!-- 分类台账 v2 -->
     <section class="glass compact-card ledger-card">
       <div class="compact-row">
         <div class="compact-left">
@@ -1074,13 +1662,56 @@ onUnmounted(() => {
           </div>
         </div>
         <div class="ledger-actions">
-          <button class="btn small ghost" :disabled="isBusy || ledgerBusy" @click="snapshotBaseline">{{ ledgerBusy ? '处理中…' : '记录当前分类为手动基线' }}</button>
+          <button class="btn small ghost" :disabled="isBusy || ledgerBusy" @click="snapshotBaseline">{{ ledgerBusy ? '处理中…' : '将当前位置全部锁定为人工确认（覆盖旧台账）' }}</button>
+          <button class="btn small ghost" :disabled="isBusy || ledgerBusy" title="比对实时牌组与台账记录，把台账记录之后被手动/外部移动的笔记自动标为外部移动保护并锁定" @click="lockExternal">仅锁定当前手动移动笔记</button>
+          <button class="btn small ghost" :disabled="ledgerBusy" @click="exportLockedCsv">导出锁定清单</button>
+          <button class="btn small ghost" @click="toggleLedgerDetail">{{ showLedgerDetail ? '收起台账' : '查看台账 / 解锁' }}</button>
           <button class="btn small ghost" :disabled="isBusy || ledgerBusy || !ledgerStats?.total" @click="clearLedger">清空台账</button>
           <button class="btn small ghost" @click="showLedger = !showLedger">{{ showLedger ? '收起' : '说明' }}</button>
         </div>
       </div>
       <div v-if="showLedger" class="protect-edit">
-        <div class="note info" style="margin-top:0"><span>ℹ</span><span>「已明确分类的笔记默认跳过」依据分类台账：执行成功且校验通过后，本轮迁移的笔记（记为目标牌组）与规则明确保留的笔记（保留规则 / 已在目标牌组 / 位于目标子树不降级）自动入账；也可以点「记录当前分类为手动基线」把当前全部笔记所在牌组入账。台账里记录且牌组未变的笔记，扫描时直接跳过不解析不匹配；牌组被外部改动或删除的笔记会自动重新参与匹配。需要重新评估历史笔记时，勾选上方「重新分类历史笔记（忽略台账）」。回滚某次运行会自动清掉该次写入的台账记录（手动基线不受影响）。</span></div>
+        <div class="note info" style="margin-top:0"><span>ℹ</span><span>「规则台账命中默认跳过」依据分类台账 v2：执行成功且校验通过后，本轮迁移的笔记（规则迁移）与规则明确保留的笔记（规则保留）自动入账；「将当前位置全部锁定为人工确认」会把当前全部有卡笔记写成手动确认并锁定（覆盖旧台账，用于冻结存量错迁）；「仅锁定当前手动移动笔记」只锁定检测到被外部移动的记录；「导出锁定清单」输出当前锁定笔记清单 CSV。台账里锁定（手动确认/外部移动保护）的笔记无论是否开启「重新分类历史笔记」都跳过；未锁定规则台账在开启「重新分类历史笔记」时忽略重评。回滚某次运行会恢复该轮写入前的台账行。</span></div>
+      </div>
+      <div v-if="showLedgerDetail" class="ledger-detail">
+        <div class="row-filter" style="margin-top:10px">
+          <select class="select" v-model="ledgerFilter.kind" @change="loadLedgerList(1)">
+            <option value="">全部类型</option>
+            <option value="manual_confirmed">手动确认</option>
+            <option value="manual_external">外部移动保护</option>
+            <option value="rule_moved">规则迁移</option>
+            <option value="rule_kept">规则保留</option>
+          </select>
+          <label class="chk-inline"><input type="checkbox" v-model="ledgerFilter.locked_only" @change="loadLedgerList(1)" /> 仅锁定</label>
+          <input class="input" v-model="ledgerFilter.keyword" placeholder="搜索 nid / 牌组 / 规则 ID" @keyup.enter="loadLedgerList(1)" />
+          <button class="btn small" @click="loadLedgerList(1)">查询</button>
+          <button class="btn small danger-soft" :disabled="ledgerBusy || !ledgerStats?.total" @click="unlockAllLedger">全部解锁</button>
+          <span class="muted small">共 {{ fmt(ledgerDetail.total) }} 条</span>
+        </div>
+        <div class="table-wrap">
+          <table class="table detail-table">
+            <thead><tr><th style="width:100px">nid</th><th style="width:220px">牌组</th><th style="width:110px">类型</th><th style="width:72px">锁定</th><th style="width:150px">规则 / 方案版本</th><th style="width:130px">运行</th><th style="width:140px">更新时间</th><th style="width:76px">操作</th></tr></thead>
+            <tbody>
+              <tr v-for="l in ledgerDetail.rows" :key="l.nid">
+                <td>{{ l.nid }}</td>
+                <td class="wrap-cell" :title="l.deck">{{ l.deck }}</td>
+                <td><span class="tag" :class="l.kind === 'manual_confirmed' || l.kind === 'manual_external' ? 'blue' : (l.kind === 'rule_moved' ? 'green' : '')">{{ ledgerKindLabel(l.kind) }}</span></td>
+                <td><span class="tag" :class="l.locked ? 'warn' : ''">{{ l.locked ? '🔒 锁定' : '未锁' }}</span></td>
+                <td class="wrap-cell">{{ l.rule_id || '—' }}<div class="muted small">{{ l.rule_set_version || '' }}</div></td>
+                <td class="wrap-cell">{{ l.run_id || '—' }}</td>
+                <td>{{ l.updated_at }}</td>
+                <td><button class="btn small danger-soft" :disabled="ledgerBusy || !l.locked" @click="unlockOne(l)">解锁</button></td>
+              </tr>
+              <tr v-if="!ledgerDetail.rows.length"><td colspan="8" class="empty">{{ ledgerDetailLoading ? '加载中…' : '没有匹配的台账记录' }}</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="pager">
+          <button class="btn small" :disabled="ledgerDetail.page <= 1 || ledgerDetailLoading" @click="loadLedgerList(ledgerDetail.page - 1)">上一页</button>
+          <span class="muted small">{{ ledgerDetail.page }} / {{ ledgerTotalPages }}</span>
+          <button class="btn small" :disabled="ledgerDetail.page >= ledgerTotalPages || ledgerDetailLoading" @click="loadLedgerList(ledgerDetail.page + 1)">下一页</button>
+          <span class="muted small">解锁后该笔记下次扫描会重新参与规则匹配</span>
+        </div>
       </div>
     </section>
 
@@ -1116,34 +1747,48 @@ onUnmounted(() => {
           <button class="btn small" @click="importRuleSet">导入</button>
           <button class="btn small" :disabled="!ruleSet" @click="exportRuleSet">导出</button>
           <button class="btn small danger-soft" :disabled="!ruleSet" @click="deleteRuleSet">删除</button>
+          <button class="btn small" :disabled="isBusy" title="把内置「精准归类 v3」重置为官方校准版（17 条规则），不删自建方案" @click="restoreBuiltinV3">恢复内置 v3 官方校准版（不删自建方案）</button>
+          <button class="btn small" :class="{ primary: showTester }" @click="openTester">{{ showTester ? '收起规则试炼台' : '打开规则试炼台' }}</button>
           <span class="muted small">按顺序匹配，首条命中生效；未命中默认原位保留；不把笔记上提到目标子树的上级牌组；不会自动新建牌组</span>
         </div>
+        <div v-if="isLegacyExample" class="note warn"><span>⚠</span><span><b>旧版示例（历史高风险，不推荐执行）：</b>旧口径规则包仅作兼容演示；执行时需额外二次确认。建议点击「恢复内置 v3 官方校准版」或切换到 v3 方案。</span></div>
         <div class="rules-wrap">
           <table class="table rules-table">
             <thead>
               <tr>
-                <th style="width:46px">启用</th>
-                <th style="width:64px">顺序</th>
-                <th style="width:170px">规则名称</th>
+                <th style="width:44px">启用</th>
+                <th style="width:58px">顺序</th>
+                <th style="width:120px">唯一 ID</th>
+                <th style="width:160px">规则名称</th>
                 <th>匹配条件</th>
-                <th style="width:220px">目标牌组</th>
-                <th style="width:128px">操作</th>
+                <th style="width:170px">目标牌组</th>
+                <th style="width:150px">分池 / 预计量 / 重叠</th>
+                <th style="width:116px">操作</th>
               </tr>
             </thead>
             <tbody>
               <tr v-for="(r, i) in ruleSet.rules" :key="r.id || i" :class="{ off: !r.enabled }">
                 <td><input type="checkbox" :checked="r.enabled" @change="toggleRule(i)" /></td>
-                <td><div class="ord"><button class="btn small" :disabled="i === 0" @click="moveRule(i, -1)">↑</button><button class="btn small" :disabled="i === ruleSet.rules.length - 1" @click="moveRule(i, 1)">↓</button></div></td>
-                <td><b>{{ r.name || '(未命名)' }}</b><div v-if="r.note" class="muted small">{{ r.note }}</div></td>
+                <td><div class="ord"><button class="btn small" :disabled="i === 0" @click="moveRule(i, -1)">↑</button><button class="btn small" :disabled="i === ruleSet.rules.length - 1" @click="moveRule(i, 1)">↓</button></div><div class="muted small">#{{ i + 1 }}</div></td>
+                <td><code class="cond">{{ r.id || '—' }}</code></td>
+                <td><b>{{ r.name || '(未命名)' }}</b><div v-if="r.meta?.axis" class="muted small">轴：{{ r.meta.axis }}</div><div v-if="r.note" class="muted small">{{ r.note }}</div></td>
                 <td><code class="cond">{{ summarizeRule(r) }}</code></td>
                 <td><span class="tag" :class="r.target_deck === '__keep__' ? '' : 'blue'">{{ shortTarget(r.target_deck) }}</span></td>
+                <td>
+                  <span class="tag" :class="r.meta?.pool === 'review' ? 'warn' : 'blue'">{{ r.meta?.pool === 'review' ? 'review 复核池' : 'auto 自动池' }}</span>
+                  <template v-if="ruleStatFor(r.id)">
+                    <div class="muted small" style="margin-top:3px">预计拟迁 {{ fmt(ruleStatFor(r.id).notes) }} 条 · 匹配 {{ fmt(ruleStatFor(r.id).matched_notes) }} 条</div>
+                    <div v-if="ruleOverlap(r.id) > 0" class="tag warn" style="margin-top:3px" :title="`该规则匹配 ${fmt(ruleStatFor(r.id).matched_notes)} 条，但首条命中胜出 ${fmt(ruleStatFor(r.id).notes)} 条，有 ${fmt(ruleOverlap(r.id))} 条被更靠前规则先命中（重叠提醒）`">重叠 +{{ fmt(ruleOverlap(r.id)) }} 被前序规则优先命中</div>
+                  </template>
+                  <div v-else class="muted small" style="margin-top:3px">预计量：扫描后显示</div>
+                </td>
                 <td>
                   <button class="btn small" @click="openRuleEditor(r, i)">编辑</button>
                   <button class="btn small danger-soft" @click="deleteRule(i)">删除</button>
                 </td>
               </tr>
               <tr v-if="!ruleSet.rules.length">
-                <td colspan="6" class="empty">还没有规则，点击「＋ 添加规则」开始配置。</td>
+                <td colspan="8" class="empty">还没有规则，点击「＋ 添加规则」开始配置。</td>
               </tr>
             </tbody>
           </table>
@@ -1151,6 +1796,96 @@ onUnmounted(() => {
         <div class="rules-foot">
           <button class="btn small primary" @click="openRuleEditor()">＋ 添加规则</button>
           <span class="muted small">规则按从上到下顺序匹配；「保留原位」规则会立即终止后续匹配；正则使用 Rust regex（不支持环视/反向引用）</span>
+        </div>
+
+        <!-- 规则试炼台 -->
+        <div v-if="showTester" class="tester-box">
+          <div class="form-section-title">规则试炼台（即时测试器） <span>与生产同一套解析/匹配/决策；使用当前编辑中的方案（含未保存修改），不会修改任何笔记</span></div>
+          <div class="tester-grid">
+            <label class="field span2"><span>题干 / 问题文本（可粘贴完整字段文本，支持含选项与元信息）</span>
+              <textarea class="textarea" rows="3" v-model="tester.question" placeholder="例如：Guide 知识库切片与 AI 对话消息为什么要物理分开？"></textarea>
+            </label>
+            <label class="field"><span>答案（可含「答案：」前缀）</span>
+              <textarea class="textarea" rows="2" v-model="tester.answer" placeholder="可选"></textarea>
+            </label>
+            <label class="field"><span>分类字段（优先于正文里的「分类：」）</span>
+              <input class="input" v-model="tester.category" placeholder="例如：RAG / 智能体" />
+            </label>
+            <label class="field"><span>标签（空格或逗号分隔）</span>
+              <input class="input" v-model="tester.tags" placeholder="例如：AI::RAG 复习" />
+            </label>
+            <label class="field"><span>当前牌组完整路径</span>
+              <input class="input" v-model="tester.deck" list="classify-deck-options" placeholder="例如：未分类" />
+            </label>
+            <label class="field"><span>笔记类型</span>
+              <input class="input" v-model="tester.note_type" placeholder="例如：问答题 / Anki 问答" />
+            </label>
+            <label class="field"><span>选项（可选，多行或 A/B/C/D）</span>
+              <input class="input" v-model="tester.options" placeholder="例如：A. xxx B. xxx" />
+            </label>
+          </div>
+          <datalist id="classify-deck-options"><option v-for="d in deckList" :key="'dl-' + d.full" :value="d.full">{{ d.full }}</option></datalist>
+          <div class="rules-foot">
+            <button class="btn small primary" :disabled="testerBusy" @click="runRuleTest(true)">{{ testerBusy ? '测试中…' : '测试这条笔记' }}</button>
+            <span class="muted small">输出：命中哪条规则 / 未命中原因 / 每条启用规则的命中或排除理由与排除词命中片段</span>
+          </div>
+          <div v-if="testerRes" class="tester-result">
+            <div class="note" :class="String(testerRes.decision || '').startsWith('invalid') ? 'danger' : (testerRes.winner_rule_id ? (String(testerRes.decision || '').startsWith('keep') ? 'info' : 'ok') : 'warn')">
+              <span>{{ testerRes.winner_rule_id ? '✓' : 'ℹ' }}</span>
+              <span>
+                <b>结论：{{ testerDecisionLabel(testerRes.decision) }}</b>
+                <template v-if="testerRes.winner_rule_id"> · 命中规则 <code class="mono">{{ testerRes.winner_rule_id }}</code>（{{ testerRes.traces?.find(t => t.matched)?.rule_name || '' }}）</template>
+                <template v-else> · 没有任何启用规则命中</template>
+              </span>
+            </div>
+            <div v-for="w in (testerRes.warnings || [])" :key="w" class="note warn"><span>⚠</span><span>{{ w }}</span></div>
+            <div class="table-wrap">
+              <table class="table detail-table">
+                <thead><tr><th style="width:130px">规则</th><th style="width:82px">分池</th><th style="width:78px">匹配</th><th style="width:78px">排除</th><th>原因 / 排除命中位置</th></tr></thead>
+                <tbody>
+                  <tr v-for="tr in testerRes.traces || []" :key="tr.rule_id">
+                    <td><code class="mono">{{ tr.rule_id }}</code><div class="muted small">{{ tr.rule_name }}</div></td>
+                    <td><span class="tag" :class="tr.pool === 'review' ? 'warn' : 'blue'">{{ tr.pool }}</span></td>
+                    <td><span class="tag" :class="tr.matched ? 'green' : ''">{{ tr.matched ? '命中' : '未命中' }}</span></td>
+                    <td><span class="tag" :class="tr.excluded ? 'red' : ''">{{ tr.excluded ? '被排除' : '—' }}</span></td>
+                    <td class="wrap-cell">{{ tr.reason || '—' }}<div v-if="tr.exclude_hit" class="muted small">排除命中片段：<code class="mono">{{ tr.exclude_hit }}</code></div></td>
+                  </tr>
+                  <tr v-if="!(testerRes.traces || []).length"><td colspan="5" class="empty">没有启用规则可追踪</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div class="tester-batch">
+            <div class="form-section-title">批量正例 / 反例跑分 <span>每行一条：题干|答案|分类|标签|当前牌组|笔记类型|选项（缺少的列可留空；支持 Tab 分隔；# 开头为注释）</span></div>
+            <textarea class="textarea mono" rows="4" v-model="tester.batchText" placeholder="例如：&#10;RAG 切片为什么要物理分开||RAG||AI::RAG|未分类&#10;点击事件如何上报埋点|答|埋点||未分类"></textarea>
+            <div class="rules-foot">
+              <button class="btn small" :disabled="testerBusy" @click="runRuleTest(false)">{{ testerBusy ? '跑分中…' : '批量跑分' }}</button>
+              <span class="muted small">逐条显示胜出规则与决策，用于快速验证正例命中、反例不误伤</span>
+            </div>
+            <div v-if="testerBatchRes" class="tester-result">
+              <div class="note info"><span>Σ</span><span>共 {{ fmt(testerBatchRes.total) }} 条 · 命中规则 {{ fmt(testerBatchRes.matched) }} 条 · 迁移 {{ fmt(testerBatchRes.move) }} 条 · 原位保留 {{ fmt(testerBatchRes.keep) }} 条 · 缺失目标 {{ fmt(testerBatchRes.invalid || 0) }} 条 · 未命中 {{ fmt(testerBatchRes.miss) }} 条</span></div>
+              <div v-for="e in testerBatchRes.parseErrors || []" :key="e" class="note warn"><span>⚠</span><span>解析提示：{{ e }}</span></div>
+              <div v-for="w in testerBatchRes.warnings || []" :key="w" class="note warn"><span>⚠</span><span>{{ w }}</span></div>
+              <div class="table-wrap">
+                <table class="table detail-table">
+                  <thead><tr><th style="width:32px">#</th><th style="width:260px">输入题干</th><th style="width:130px">胜出规则</th><th style="width:160px">决策</th><th>说明 / 排除命中</th></tr></thead>
+                  <tbody>
+                    <tr v-for="(r, i) in testerBatchRes.results" :key="i">
+                      <td>{{ i + 1 }}</td>
+                      <td class="wrap-cell" :title="r.input?.question">{{ r.input?.question }}</td>
+                      <td><code class="mono">{{ r.winner_rule_id || '—' }}</code></td>
+                      <td><span class="tag" :class="testerDecisionTone(r.decision)">{{ testerDecisionLabel(r.decision) }}</span></td>
+                      <td class="wrap-cell">
+                        <template v-if="r.winner_rule_id">命中：{{ r.traces?.find(t => t.matched)?.rule_name || '' }}（{{ r.traces?.find(t => t.matched)?.reason || '' }}）</template>
+                        <template v-else>未命中任何启用规则 → 原位保留<div v-for="tr in (r.traces || []).filter(t => t.excluded)" :key="tr.rule_id" class="muted small">被 {{ tr.rule_id }} 排除：{{ tr.exclude_hit || tr.reason }}</div></template>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
         </div>
       </template>
     </section>
@@ -1164,9 +1899,9 @@ onUnmounted(() => {
         </div>
         <span class="tag" :class="statusMeta(lastRecord.status).cls">{{ statusMeta(lastRecord.status).label }}</span>
         <div class="right">
-          <button class="btn small" :disabled="lastRecord.rolled_back" @click="verifyRun(lastRecord.run_id)">重新校验</button>
-          <button class="btn small danger-soft" :disabled="lastRecord.rolled_back || lastRecord.done_cards === 0" @click="askRollback(lastRecord)">回滚</button>
-          <button class="btn small" @click="openRunDir(lastRecord.backup_dir)">打开备份目录</button>
+          <button class="btn small" :disabled="lastRecord.rolled_back || lastRecord.snapshot_available === false" @click="verifyRun(lastRecord.run_id)">重新校验</button>
+          <button class="btn small danger-soft" :disabled="lastRecord.rolled_back || lastRecord.done_cards === 0 || lastRecord.snapshot_available === false" @click="askRollback(lastRecord)">回滚</button>
+          <button class="btn small" @click="openRunDir(lastRecord.resolved_backup_dir || lastRecord.backup_dir)">打开备份目录</button>
         </div>
       </div>
       <div class="result-grid">
@@ -1175,40 +1910,70 @@ onUnmounted(() => {
         <div><span class="muted">自动校验</span><b :class="lastRecord.verified ? 'ok-txt' : 'bad-txt'">{{ lastRecord.verified ? '通过' : '未通过/未完成' }}</b></div>
         <div><span class="muted">执行后同步</span><b>{{ lastRecord.sync_after ? (lastRecord.sync_ok ? '成功' : '失败/未执行') : '未启用' }}</b></div>
         <div><span class="muted">回滚状态</span><b>{{ lastRecord.rolled_back ? `已回滚 ${lastRecord.rolled_back_at || ''}` : '未回滚' }}</b></div>
-        <div><span class="muted">备份</span><b class="ellipsis" :title="lastRecord.backup_dir">{{ lastRecord.backup_dir }}</b></div>
+        <div><span class="muted">备份</span><b class="ellipsis" :title="lastRecord.resolved_backup_dir || lastRecord.backup_dir">{{ lastRecord.resolved_backup_dir || lastRecord.backup_dir }}</b></div>
+        <div><span class="muted">快照健康</span><b :class="lastRecord.snapshot_available ? 'ok-txt' : 'bad-txt'">{{ lastRecord.snapshot_available ? `可用 · ${fmt(lastRecord.snapshot_cards || 0)} 卡` : '快照缺失，不可回滚' }}</b></div>
+        <div><span class="muted">批准范围</span><b>{{ lastRecord.approved_notes != null ? `${fmt(lastRecord.approved_notes)} 条 / ${fmt(lastRecord.approved_cards || lastRecord.planned_cards)} 卡` : `全量 ${fmt(lastRecord.planned_notes)} 条` }}</b></div>
       </div>
       <div v-if="lastRecord.verify_summary" class="note" :class="lastRecord.verified ? 'ok' : 'danger'" style="margin-top:10px"><span>{{ lastRecord.verified ? '✓' : '✕' }}</span><span>{{ lastRecord.verify_summary }}</span></div>
       <div v-if="lastRecord.error" class="note danger" style="margin-top:8px"><span>✕</span><span>{{ lastRecord.error }}</span></div>
       <div v-if="lastRecord.sync_error" class="note warn" style="margin-top:8px"><span>⚠</span><span>同步失败：{{ lastRecord.sync_error }}</span></div>
     </section>
 
-    <!-- 运行历史 -->
+    <!-- 运行历史（快照健康 / 重关联 / 清理） -->
     <section class="panel glass history-panel">
       <div class="panel-head">
         <div class="panel-title">
           <span class="panel-ico">↺</span>
-          <div><h3>运行历史</h3><div class="muted small">每次执行保留整库备份、snapshot.jsonl、plan.csv、review.csv、verify.json、result.json</div></div>
+          <div><h3>运行历史</h3><div class="muted small">每次执行保留整库备份（SQLite Backup API 一致性快照）、snapshot.jsonl、plan.csv、review.csv、verify.json、result.json；缺失快照的历史会标灰并禁用校验/回滚</div></div>
         </div>
-        <div class="right"><button class="btn small" @click="loadHistory">刷新</button></div>
+        <div class="right">
+          <button class="btn small" :disabled="cleanupBusy" title="仅清理已回滚、位于 classify/ 备份根下且超出保留数量（最近 5 个）的旧备份目录" @click="askCleanup">{{ cleanupBusy ? '检查中…' : '清理已回滚旧备份' }}</button>
+          <button class="btn small" @click="loadHistory">刷新</button>
+        </div>
       </div>
       <div v-if="verifyResult" class="note" :class="verifyResult.ok ? 'ok' : 'danger'" style="margin-bottom:8px">
         <span>{{ verifyResult.ok ? '✓' : '✕' }}</span><span>{{ verifyResult.summary }}</span>
       </div>
+      <div v-if="lastRollback" class="rollback-result">
+        <div class="note" :class="lastRollback.failed_cards || lastRollback.error ? 'danger' : 'ok'">
+          <span>{{ lastRollback.failed_cards || lastRollback.error ? '⚠' : '✓' }}</span>
+          <span><b>回滚结果（{{ lastRollback.run_id }} · {{ lastRollback.at }}）：</b>{{ lastRollback.summary }}<template v-if="lastRollback.skipped_manual_cards || lastRollback.skipped_missing_cards"> · 跳过 {{ fmt((lastRollback.skipped_manual_cards || 0) + (lastRollback.skipped_missing_cards || 0)) }} 张（手动/外部移动 {{ fmt(lastRollback.skipped_manual_cards || 0) }} · 已不存在 {{ fmt(lastRollback.skipped_missing_cards || 0) }}）</template><template v-if="lastRollback.restored_ledger_rows"> · 恢复台账行 {{ fmt(lastRollback.restored_ledger_rows) }}</template></span>
+        </div>
+        <div v-if="lastRollback.skipped_items?.length" class="table-wrap">
+          <table class="table detail-table">
+            <thead><tr><th style="width:90px">卡片 cid</th><th style="width:100px">笔记 nid</th><th style="width:60px">原因</th><th>期望牌组</th><th>当前牌组</th></tr></thead>
+            <tbody>
+              <tr v-for="it in lastRollback.skipped_items" :key="it.cid">
+                <td>{{ it.cid }}</td><td>{{ it.nid }}</td>
+                <td><span class="tag warn">{{ it.reason === 'manual_moved' || it.reason === 'moved' ? '手动移动' : it.reason }}</span></td>
+                <td class="wrap-cell">{{ it.expected_deck || '—' }}</td><td class="wrap-cell">{{ it.current_deck || '—' }}</td>
+              </tr>
+            </tbody>
+          </table>
+          <div v-if="(lastRollback.skipped_manual_cards + lastRollback.skipped_missing_cards) > lastRollback.skipped_items.length" class="muted small" style="padding:6px 8px">仅展示前 {{ lastRollback.skipped_items.length }} 条跳过记录（完整清单写入该次目录的 rollback_result.json）</div>
+        </div>
+      </div>
       <div v-if="historyList.length" class="table-wrap">
         <table class="table history-table">
-          <thead><tr><th style="width:145px">时间</th><th>方案 / 范围</th><th style="width:120px">迁移</th><th style="width:80px">状态</th><th style="width:72px">校验</th><th style="width:72px">回滚</th><th style="width:170px">操作</th></tr></thead>
+          <thead><tr><th style="width:145px">时间</th><th>方案 / 范围</th><th style="width:135px">迁移（批准）</th><th style="width:150px">快照健康</th><th style="width:78px">状态</th><th style="width:66px">校验</th><th style="width:70px">回滚</th><th style="width:250px">操作</th></tr></thead>
           <tbody>
             <tr v-for="h in visibleHistory" :key="h.run_id">
               <td><div>{{ h.created_at }}</div><div class="muted small">{{ h.run_id }}</div></td>
               <td><b>{{ h.rule_set_name }}</b><div class="muted small">{{ sourceSummary(h) }}{{ h.include_children ? '（含子牌组）' : '（仅直属）' }}</div></td>
-              <td>{{ fmt(h.done_cards) }} / {{ fmt(h.planned_cards) }} 卡<div class="muted small">{{ fmt(h.planned_notes) }} 条笔记</div></td>
+              <td>{{ fmt(h.done_cards) }} / {{ fmt(h.planned_cards) }} 卡<div class="muted small">{{ fmt(h.planned_notes) }} 条笔记<template v-if="h.approved_notes != null">（批准 {{ fmt(h.approved_notes) }} 条 / {{ fmt(h.approved_cards || h.planned_cards) }} 卡）</template></div></td>
+              <td>
+                <span v-if="h.snapshot_available" class="tag green" :title="h.resolved_backup_dir || h.backup_dir">快照可用 · {{ fmt(h.snapshot_cards || 0) }} 卡</span>
+                <span v-else class="tag badge-missing" title="未找到非空 snapshot.jsonl；可点「重关联」选择仍保留的备份目录">快照缺失，不可回滚</span>
+                <div class="muted small ellipsis" :title="h.resolved_backup_dir || h.backup_dir">{{ h.resolved_backup_dir || h.backup_dir }}</div>
+              </td>
               <td><span class="tag" :class="statusMeta(h.status).cls">{{ statusMeta(h.status).label }}</span></td>
               <td><span class="tag" :class="h.verified === true ? 'green' : h.verified === false ? 'red' : ''">{{ h.verified === true ? '通过' : h.verified === false ? '未通过' : '—' }}</span></td>
               <td><span class="tag" :class="h.rolled_back ? 'warn' : ''">{{ h.rolled_back ? '已回滚' : '—' }}</span></td>
               <td>
-                <button class="btn small" :disabled="h.rolled_back" :title="h.rolled_back ? '已回滚，不能再按迁移目标校验' : ''" @click="verifyRun(h.run_id)">校验</button>
-                <button class="btn small danger-soft" :disabled="h.rolled_back || h.done_cards === 0" @click="askRollback(h)">回滚</button>
-                <button class="btn small" @click="openRunDir(h.backup_dir)">目录</button>
+                <button class="btn small" :disabled="h.rolled_back || !h.snapshot_available" :title="!h.snapshot_available ? '快照缺失，不可校验' : (h.rolled_back ? '已回滚，不能再按迁移目标校验' : '')" @click="verifyRun(h.run_id)">校验</button>
+                <button class="btn small danger-soft" :disabled="h.rolled_back || h.done_cards === 0 || !h.snapshot_available" :title="!h.snapshot_available ? '快照缺失，不可回滚' : (h.rolled_back ? '已回滚' : '')" @click="askRollback(h)">回滚</button>
+                <button class="btn small" :title="'打开备份目录：' + (h.resolved_backup_dir || h.backup_dir)" @click="openRunDir(h.resolved_backup_dir || h.backup_dir)">目录</button>
+                <button class="btn small" :title="'选择仍保留的备份目录（含 snapshot.jsonl）重新关联本次运行'" @click="relinkRun(h)">重关联</button>
               </td>
             </tr>
           </tbody>
@@ -1217,7 +1982,7 @@ onUnmounted(() => {
           <button class="link-btn" @click="historyExpanded = !historyExpanded">{{ historyExpanded ? '收起历史' : `展开全部 ${historyList.length} 条历史` }}</button>
         </div>
       </div>
-      <div v-else class="empty-state"><b>还没有运行记录</b><span>完成一次「一键扫描全部 → 一键执行」后，这里会保留备份与校验结果，可一键回滚。</span></div>
+      <div v-else class="empty-state"><b>还没有运行记录</b><span>完成一次「扫描全部 → 勾选确认 → 执行已勾选」后，这里会保留备份与校验结果，可一键回滚。</span></div>
     </section>
 
     <!-- 吸底执行栏 -->
@@ -1225,14 +1990,14 @@ onUnmounted(() => {
       <div class="dock-info">
         <span class="dock-dot" :class="{ warn: previewStale || missingTargets.length }"></span>
         <div>
-          <b v-if="!previewStale">拟迁移 {{ fmt(preview.to_move_notes) }} 条笔记 / {{ fmt(preview.to_move_cards) }} 张卡片</b>
+          <b v-if="!previewStale">已勾选批准 {{ fmt(approvedNoteCount) }} 条 / {{ fmt(approvedCards) }} 张卡片<template v-if="approvedKeepCount">（另 {{ fmt(approvedKeepCount) }} 条改为保留原位）</template></b>
           <b v-else>规则或范围已变更</b>
-          <span class="muted small">{{ previewStale ? '请重新扫描后再执行' : (missingTargets.length ? '存在缺失目标，暂不能执行' : '执行前自动整库备份 + 卡片快照；按目标牌组每批 ≤200 卡迁移；执行后自动校验') }}</span>
+          <span class="muted small">{{ previewStale ? '请重新扫描后再执行' : (missingTargets.length ? '存在缺失目标，暂不能执行' : (!approvedNoteCount ? '请在「确认迁移范围」中勾选要迁移的笔记' : `拟迁共 ${fmt(preview.to_move_notes)} 条，只执行已勾选批准子集；执行前 SQLite Backup API 快照 + 整库备份，按目标每批 ≤200 卡迁移并自动校验`)) }}</span>
         </div>
       </div>
       <label class="chk-inline"><input type="checkbox" v-model="syncAfter" /> 成功后同步当前服务</label>
       <button class="btn" :disabled="!canPreview" @click="runPreview">重新扫描</button>
-      <button class="btn primary" :disabled="!canExecute" :title="!canExecute ? heroState.hint : ''" @click="askExecute">一键执行</button>
+      <button class="btn primary" :disabled="!canExecute" :title="!canExecute ? heroState.hint : ''" @click="askExecute">执行已勾选（{{ fmt(approvedNoteCount) }}）</button>
     </div>
 
     <!-- 确认弹层 -->
@@ -1247,9 +2012,12 @@ onUnmounted(() => {
         </div>
         <div class="modal-body">
           <div v-if="confirmState.kind === 'execute' && preview" class="confirm-summary">
-            <div><span>拟迁移</span><b>{{ fmt(preview.to_move_notes) }} 条笔记</b></div>
-            <div><span>卡片</span><b>{{ fmt(preview.to_move_cards) }} 张</b></div>
-            <div><span>目标牌组</span><b>{{ preview.by_target.length }} 个</b></div>
+            <div><span>批准迁移（已勾选）</span><b>{{ fmt(approvedNoteCount) }} 条笔记</b></div>
+            <div><span>批准卡片</span><b>{{ fmt(approvedCards) }} 张</b></div>
+            <div><span>目标牌组</span><b>{{ approvedByTarget.length }} 个</b></div>
+            <div><span>未勾选不执行</span><b>{{ fmt(Math.max(0, preview.to_move_notes - approvedNoteCount)) }} 条</b></div>
+            <div v-if="approvedKeepCount"><span>勾选但改为保留原位</span><b>{{ fmt(approvedKeepCount) }} 条</b></div>
+            <div v-if="approvedReviewCount"><span>其中复核池（已手动勾选）</span><b>{{ fmt(approvedReviewCount) }} 条</b></div>
             <div><span>扫描范围</span><b>{{ scopeSummary }}</b></div>
           </div>
           <div class="confirm-msg" style="white-space:pre-line">{{ confirmState.message }}</div>
@@ -1291,25 +2059,31 @@ onUnmounted(() => {
           </div>
 
           <div class="form-section">
-            <div class="form-section-title">匹配条件 <span>至少填写一项；排除正则不计为条件</span></div>
+            <div class="form-section-title">匹配条件（schema v2 生产口径） <span>至少填写一项正向条件；排除条件不计为条件；不可仅用笔记类型作为正向条件</span></div>
             <div class="form-grid">
-              <label class="field"><span>分类前缀正则（正文里的「分类：xxx」）</span>
+              <label class="field"><span>题干主干正则（去题型前缀/选项区/尾部元信息后的主干）</span>
+                <input class="input mono" v-model="ruleEditor.data.match.stem_regex" placeholder="例如 (AI视频|视频生成|分镜|剪映)" />
+              </label>
+              <label class="field"><span>题干主干关键词任一（空格/逗号分隔，OR）</span>
+                <input class="input mono" v-model="ruleEditor.stemTermsText" placeholder="例如 切片 向量库 召回" />
+              </label>
+              <label class="field"><span>语境词组全含（空格/逗号分隔，AND）</span>
+                <input class="input mono" v-model="ruleEditor.stemContextText" placeholder="例如 知识库 切片" />
+              </label>
+              <label class="field"><span>分类正则（匹配「分类：xxx」的 clean_category）</span>
                 <input class="input mono" v-model="ruleEditor.data.match.category_regex" placeholder="例如 ^(写作|公文|文案|小说)" />
               </label>
-              <label class="field"><span>题干 + 分类正则（主匹配）</span>
-                <input class="input mono" v-model="ruleEditor.data.match.question_regex" placeholder="例如 (AI视频|视频生成|分镜|剪映)" />
+              <label class="field"><span>题干 + 分类正则（兼容旧口径）</span>
+                <input class="input mono" v-model="ruleEditor.data.match.question_regex" placeholder="可选" />
               </label>
-              <label class="field"><span>全文正则（题干 + 分类 + 正文）</span>
+              <label class="field"><span>全文正则（题干主干 + 分类 + 答案）</span>
                 <input class="input mono" v-model="ruleEditor.data.match.text_regex" placeholder="可选；会匹配到答案里的举例，谨慎使用" />
               </label>
               <label class="field"><span>当前所在牌组正则</span>
                 <input class="input mono" v-model="ruleEditor.data.match.deck_regex" placeholder="可选；匹配当前牌组完整路径" />
               </label>
-              <label class="field"><span>笔记类型正则</span>
+              <label class="field"><span>笔记类型正则（不能单独作为正向条件）</span>
                 <input class="input mono" v-model="ruleEditor.data.match.note_type_regex" placeholder="可选；如 问答|MarginNote" />
-              </label>
-              <label class="field"><span>排除正则（命中则跳过本规则）</span>
-                <input class="input mono" v-model="ruleEditor.data.match.exclude_regex" placeholder="可选" />
               </label>
               <label class="field"><span>标签任一（逗号/空格分隔）</span>
                 <input class="input mono" v-model="ruleEditor.tagsAnyText" placeholder="例如 管个人::一人公司, AI" />
@@ -1317,17 +2091,64 @@ onUnmounted(() => {
               <label class="field"><span>标签全部（逗号/空格分隔）</span>
                 <input class="input mono" v-model="ruleEditor.tagsAllText" placeholder="需同时具备全部标签" />
               </label>
+              <label class="field"><span>来源牌组前缀（每行一个，仅匹配来自这些来源前缀的笔记）</span>
+                <textarea class="textarea mono" rows="2" v-model="ruleEditor.sourceDeckPrefixesText" placeholder="可选；例如 未分类&#10;待整理"></textarea>
+              </label>
+              <label class="field"><span>规则排除牌组前缀（每行一个，命中来源前缀则跳过本规则）</span>
+                <textarea class="textarea mono" rows="2" v-model="ruleEditor.excludeDeckPrefixesText" placeholder="可选"></textarea>
+              </label>
             </div>
           </div>
 
           <div class="form-section">
-            <div class="form-section-title">备注</div>
-            <label class="field"><span>规则用途或优先级说明（可选）</span>
-              <input class="input" v-model="ruleEditor.data.note" placeholder="规则用途或优先级说明" />
-            </label>
+            <div class="form-section-title">排除条件 <span>任一排除条件命中则跳过本规则；排除条件不能替代正向匹配</span></div>
+            <div class="form-grid">
+              <label class="field"><span>排除正则</span>
+                <input class="input mono" v-model="ruleEditor.data.match.exclude_regex" placeholder="可选" />
+              </label>
+              <label class="field"><span>排除正则作用域</span>
+                <select class="select" v-model="ruleEditor.data.match.exclude_regex_scope">
+                  <option value="full">全文（题干主干 + 分类 + 答案）</option>
+                  <option value="stem">仅题干主干</option>
+                  <option value="category">仅分类</option>
+                  <option value="answer">仅答案</option>
+                  <option value="options">仅选项</option>
+                </select>
+              </label>
+              <label class="field"><span>排除题干主干正则</span>
+                <input class="input mono" v-model="ruleEditor.data.match.exclude_stem_regex" placeholder="可选" />
+              </label>
+              <label class="field"><span>排除分类正则</span>
+                <input class="input mono" v-model="ruleEditor.data.match.exclude_category_regex" placeholder="可选" />
+              </label>
+              <label class="field"><span>排除题干主干词（任一，空格/逗号分隔）</span>
+                <input class="input mono" v-model="ruleEditor.excludeStemTermsText" placeholder="可选" />
+              </label>
+            </div>
           </div>
 
-          <div class="note tip"><span>ℹ</span><span>分类前缀来自笔记正文里的「分类：…」（或字段名为「分类」的字段）；同一规则内多个条件为「且」关系，需要「或」请写进同一个正则的 <code class="mono">(a|b)</code>；正则使用 Rust regex：<code class="mono">\A</code> 锚定题干行开头、<code class="mono">(?i:…)</code> 局部忽略大小写，不支持环视/反向引用。</span></div>
+          <div class="form-section">
+            <div class="form-section-title">分池与备注</div>
+            <div class="form-grid">
+              <label class="field"><span>规则池（review 默认停用/不勾选，仅作人工复核候选）</span>
+                <select class="select" v-model="ruleEditor.data.meta.pool">
+                  <option value="auto">auto 自动池（高置信，命中后默认勾选）</option>
+                  <option value="review">review 复核池（默认停用/不勾选，待确认）</option>
+                </select>
+              </label>
+              <label class="field"><span>优先级轴（可选，如 来源轴 / 主题轴 / 保留轴）</span>
+                <input class="input" v-model="ruleEditor.data.meta.axis" placeholder="例如 来源轴" />
+              </label>
+              <label class="field"><span>理由 / 校准说明（可选）</span>
+                <input class="input" v-model="ruleEditor.data.meta.rationale" placeholder="为什么这样分层、命中什么主干信号" />
+              </label>
+              <label class="field"><span>规则备注（可选）</span>
+                <input class="input" v-model="ruleEditor.data.note" placeholder="规则用途或优先级说明" />
+              </label>
+            </div>
+          </div>
+
+          <div class="note tip"><span>ℹ</span><span>分类前缀来自笔记正文里的「分类：…」或字段名为「分类」的字段（schema v2 使用去尾部元信息后的 clean_category）；同一规则内多个条件为「且」关系，需要「或」请写进同一个正则的 <code class="mono">(a|b)</code> 或使用关键词任一；正则使用 Rust regex：<code class="mono">\A</code> 锚定题干行开头、<code class="mono">(?i:…)</code> 局部忽略大小写，不支持环视/反向引用。保存后建议先用「规则试炼台」验证正例/反例。</span></div>
           <div v-if="ruleEditor.err" class="note danger" style="margin-top:8px"><span>✕</span><span>{{ ruleEditor.err }}</span></div>
         </div>
         <div class="modal-ft">
@@ -1592,6 +2413,43 @@ onUnmounted(() => {
 .form-grid{display:grid;grid-template-columns:1fr 1fr;gap:9px 12px}
 .mono{font-family:ui-monospace,Menlo,monospace;font-size:calc(11.5px * var(--fs-scale, 1))}
 
+/* 阶段3：确认式选择 / 试炼台 / 台账v2 / 回滚健康 */
+.kpi-of{font-size:calc(15px * var(--fs-scale, 1));font-weight:600;color:var(--text-3);letter-spacing:0}
+.kpi.warnk{background:linear-gradient(145deg,rgba(255,159,10,.10),rgba(255,214,102,.05));border-color:rgba(255,159,10,.22)}
+.kpi.warnk .kpi-no{color:#a86500}
+.tag.green{background:rgba(48,209,88,.14);color:#1c8a3e}
+.tag.red{background:rgba(255,69,58,.12);color:#c0271e}
+.badge-missing{background:#ececf0;color:#8e8e93;border:1px dashed #c7c7cc}
+.select-bar{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-bottom:7px}
+.select-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+.pool-select{max-width:130px!important}
+.chk-ico{display:inline-flex;width:16px;height:16px;border-radius:5px;background:rgba(10,132,255,.12);color:#0057c2;align-items:center;justify-content:center;font-size:10px;font-weight:700}
+.rich-detail-table td{white-space:normal;max-width:none;overflow:visible;vertical-align:top}
+.rich-detail-table td.wrap-cell{white-space:normal;word-break:break-word}
+.rich-detail-table tr.picked{background:rgba(10,132,255,.055)}
+.rich-detail-table tr.picked:hover{background:rgba(10,132,255,.085)}
+.target-select{width:100%;max-width:none;margin-top:3px;height:27px;padding:2px 6px;font-size:calc(11px * var(--fs-scale, 1))}
+.rich-cell .stem-txt{font-weight:600;color:var(--text);line-height:1.5;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.rich-cell .reason-txt{color:#0b4f9e;margin-top:2px;line-height:1.45;word-break:break-word}
+.rich-cell .muted{line-height:1.45;word-break:break-word}
+.cross-deck-block{border-top:1px dashed rgba(255,159,10,.4);margin-top:12px;padding-top:10px}
+.cross-title{font-size:calc(12.5px * var(--fs-scale, 1));color:#7a4a00}
+.warn-pill{background:rgba(255,159,10,.16);color:#a86500}
+.ledger-detail{border-top:1px solid var(--border);margin-top:10px;padding-top:2px}
+.coverage-line{display:flex;align-items:center;gap:7px;flex-wrap:wrap;font-size:calc(11.5px * var(--fs-scale, 1));color:var(--text-2);margin-top:8px}
+.mini-picker{margin-top:8px}
+.mini-picker .select{width:100%;max-width:none;height:31px}
+.chip.miss{background:rgba(255,159,10,.16);color:#a86500}
+.tester-box{margin-top:12px;padding:12px 13px;border:1px solid rgba(10,132,255,.2);border-radius:13px;background:rgba(10,132,255,.035)}
+.tester-grid{display:grid;grid-template-columns:1fr 1fr;gap:9px 12px}
+.tester-grid .span2{grid-column:1 / -1}
+.tester-result{margin-top:8px}
+.tester-batch{margin-top:11px;padding-top:10px;border-top:1px dashed var(--border)}
+.rollback-result{margin-bottom:10px}
+.history-table td{white-space:normal;vertical-align:top}
+.history-table td .ellipsis{max-width:160px}
+.history-table .btn.small{margin:0 3px 3px 0}
+@media (max-width:900px){.tester-grid{grid-template-columns:1fr}}
 @keyframes spin{to{transform:rotate(360deg)}}
 @keyframes shimmer{0%{background-position:100% 0}100%{background-position:0 0}}
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.55}}

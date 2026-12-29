@@ -1,244 +1,145 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""分类调整规则离线评测脚本（只读，不改动 Anki 集合与配置）
+"""分类调整规则离线评测脚本（Rust 单源薄封装，绝不修改 Anki 集合与配置）
 
-镜像 anki-deck-manager 当前分类引擎（src-tauri/src/classify/engine.rs + rules.rs 的字段解析/匹配语义），
-用于在集合快照上评估任意「规则方案」JSON：
-  * 逐条规则命中量、目标牌组分布、来源牌组分布
-  * 可选：对某条规则抽取 N 条「将迁移的笔记」明细，供人工判读准确率
-  * 附带规则体检：目标牌组是否存在、Rust 正则不支持环视/反向引用、同规则多字段为 AND 等提示
+自 2026-12-28 起废弃 Python 规则镜像（旧 `clean_legacy`/`pick_q_a` 镜像曾因换行折叠、字段下标与
+exclude 作用域偏差导致模拟数 1,063 与真实引擎 1,085 不一致），改为直接调用生产同源 Rust example：
+  `src-tauri/examples/classify_offline_eval.rs`（内部调用生产 `build_preview_on_conn`、`compile_rules`、
+  `NoteCtx::matches` 与 `schema_v2` 编译匹配，且对生产预览结果做逐 nid 对账断言）。
 
-用法：
-  # 先用 SQLite backup API 或复制的方式做一份快照（Anki 正在运行时不要直接读活动库）
-  python3 classify_rule_eval.py \
-      --db /tmp/classify_eval/pre_snapshot.anki2 \
-      --rules "docs/04-开发/分类方案-精准归类v2-2026-12-27.json" \
-      --sample 120 --seed 20261228 --out /tmp/classify_eval/sample.json
+安全约束：
+  * 源快照仅以 `SQLITE_OPEN_READ_ONLY` + `PRAGMA query_only=ON` 打开；
+  * 不读真实 `rule_sets.json`（调用方需显式传文件，传入 App 配置时请先用只读副本）、不写台账、不连 AnkiConnect；
+  * 评测产物仅写入 `--workdir`（默认 `/private/tmp/classify_rule_eval_rust`）。
 
-  # 与真实运行对账：示例方案 builtin-example 在 15:08 快照上应得到 6,709 笔记 / 6,714 卡片
-  python3 classify_rule_eval.py --db <pre_snapshot> --rules <rule_sets.json> --rule-set-id builtin-example
+用法示例：
+  python3 docs/05-测试/classify_rule_eval.py \
+      --db /path/to/current_snapshot.anki2 \
+      --rules docs/04-开发/分类方案-精准归类v2-2026-12-27.json \
+      --rule-set-label builtin-v2 --sample 120 --seed 20261228 --out /tmp/sample.json
 
-注意：
-  * --rules 可以是单套方案对象（导入文件格式），也可以是 App 的 rule_sets.json（数组，需配 --rule-set-id）
-  * 匹配语义：同一规则内填写的多个条件字段是 AND；exclude_regex 作用于「题干+换行+分类+换行+答案」
-  * 规则顺序即优先级，首个命中的启用的规则生效；__keep__ 表示保持不动
+  # 同时评测 schema v2 信封草案
+  python3 docs/05-测试/classify_rule_eval.py \
+      --db /path/to/current_snapshot.anki2 \
+      --rules-v2 v3-v2=docs/05-测试/附件-分类规则v3-2026-12-28/分类规则v3-schemaV2草案-信封包装勿导入v1.14.1.json
 """
 import argparse
-import collections
 import json
 import os
+import pathlib
 import random
-import re
 import sqlite3
+import subprocess
 import sys
 
-# ---------------------------------------------------------------- 文本解析（镜像 Rust 旧版实现）
-def clean_legacy(s: str) -> str:
-    """镜像 engine.rs strip_tags_entities：字符状态机去标签，再反转义 + 折叠空白为单空格。"""
-    out = []
-    in_tag = False
-    for ch in s:
-        if ch == '<':
-            in_tag = True
-            out.append(' ')
-        elif ch == '>':
-            in_tag = False
-            out.append(' ')
-        elif not in_tag:
-            out.append(ch)
-    t = ''.join(out)
-    for a, b in [("&nbsp;", " "), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", '"'),
-                 ("&#39;", "'"), ("&apos;", "'"), ("&amp;", "&")]:
-        t = t.replace(a, b)
-    return " ".join(t.split())
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+SRC_TAURI = ROOT / "src-tauri"
+DEFAULT_BIN = SRC_TAURI / "target" / "release" / "examples" / "classify_offline_eval"
 
 
-class Collection:
-    def __init__(self, db):
-        self.conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=30)
-        self.conn.create_collation("unicase", lambda a, b: (a.lower() > b.lower()) - (a.lower() < b.lower()))
-        cur = self.conn.cursor()
-        self.decks = {did: n.replace("\x1f", "::") for did, n in cur.execute("SELECT id, name FROM decks")}
-        self.nt = {i: n for i, n in cur.execute("SELECT id, name FROM notetypes")}
-        self.cards = collections.defaultdict(list)
-        for nid, cid, did in cur.execute("SELECT nid, id, did FROM cards ORDER BY nid, id"):
-            self.cards[nid].append((cid, did))
-        self.notes = {}
-        for nid, mid, tags, flds, mod in cur.execute("SELECT id, mid, tags, flds, mod FROM notes"):
-            self.notes[nid] = (mid, tags or "", flds, mod)
-
-    def extract_legacy(self, nid):
-        mid, tags, flds, _ = self.notes[nid]
-        parts_raw = flds.split("\x1f")
-        cat_raw = "\n".join(parts_raw)
-        m = re.search(r"分类\s*[:：]\s*([^<\n\r}]+)", cat_raw)
-        category = clean_legacy(m.group(1)).strip("：: ").strip() if m else ""
-        parts = [clean_legacy(p) for p in parts_raw]
-        parts = [p for p in parts if p.strip()]
-        if not parts:
-            q = ""; a = ""
-        else:
-            q = parts[0]
-            a = parts[1] if len(parts) > 1 else q
-        cards = self.cards.get(nid) or []
-        deck = self.decks.get(cards[0][1], "(未知牌组)") if cards else "(未知牌组)"
-        return {
-            "nid": nid, "deck": deck, "nt": self.nt.get(mid, ""), "tags": tags.split(),
-            "cat": category, "q": q, "a": a, "qt": f"{q}\n{category}", "full": f"{q}\n{category}\n{a}",
-            "ncards": len(cards),
-        }
-
-
-# ---------------------------------------------------------------- 规则校验 + 编译
-BAD_SYNTAX = re.compile(r"\(\?[=!<]|\\[1-9]|\(\?P=")
-FIELDS = ("deck_regex", "category_regex", "question_regex", "text_regex", "exclude_regex", "note_type_regex")
-
-
-def load_rule_set(path, rule_set_id=None):
-    data = json.load(open(path, encoding="utf-8"))
-    if isinstance(data, list):
-        if not rule_set_id:
-            raise SystemExit("rule_sets.json 是数组，请用 --rule-set-id 指定方案 id（如 builtin-example）")
-        for rs in data:
-            if rs.get("id") == rule_set_id:
-                return rs
-        raise SystemExit(f"未找到方案 id={rule_set_id}")
-    return data
-
-
-def compile_rules(rs, existing_decks):
-    out = []
-    for r in rs.get("rules", []):
-        if not r.get("enabled", True):
-            continue
-        m = r.get("match", {}) or {}
-        comp = {}
-        for k in FIELDS:
-            v = (m.get(k) or "")
-            if v.strip():
-                if BAD_SYNTAX.search(v):
-                    raise SystemExit(f"规则 {r.get('id')} 的 {k} 使用了 Rust 正则不支持的语法（环视/反向引用）：{v}")
-                try:
-                    comp[k] = re.compile(v)
-                except re.error as e:
-                    raise SystemExit(f"规则 {r.get('id')} 的 {k} 正则无效：{e}")
-        target = (r.get("target_deck") or "").strip()
-        positive = [k for k in ("deck_regex", "category_regex", "question_regex", "text_regex", "note_type_regex")
-                    if (m.get(k) or "").strip()] or m.get("tags_any") or m.get("tags_all")
-        if not positive:
-            raise SystemExit(f"规则 {r.get('id')} 至少需要一个正向匹配条件（exclude 不算）")
-        if target and target != "__keep__" and target not in existing_decks:
-            print(f"  [!] 规则 {r.get('id')} 的目标牌组不存在于该快照：{target}", file=sys.stderr)
-        out.append({
-            "id": r.get("id", ""), "name": r.get("name", ""), "target": target,
-            "deck_re": comp.get("deck_regex"), "cat_re": comp.get("category_regex"),
-            "q_re": comp.get("question_regex"), "text_re": comp.get("text_regex"),
-            "excl_re": comp.get("exclude_regex"), "nt_re": comp.get("note_type_regex"),
-            "tags_any": [t.lower() for t in (m.get("tags_any") or [])],
-            "tags_all": [t.lower() for t in (m.get("tags_all") or [])],
-        })
-    return out
-
-
-# ---------------------------------------------------------------- 评估
-def evaluate(rs, notes, existing):
-    compiled = compile_rules(rs, existing)
-    defaults = rs.get("defaults") or {}
-    protected = [p.strip().rstrip(":") for p in (defaults.get("protected_deck_prefixes") or []) if p.strip()]
-    stats = collections.Counter()
-    by_rule = collections.Counter()
-    by_target = collections.Counter()
-    by_origin = collections.Counter()
-    moves = []
-    for n in notes:
-        deck = n["deck"]
-        if deck == "(未知牌组)":
-            stats["unknown_deck"] += 1
-            continue
-        stats["scanned_notes"] += 1
-        if any(deck == p or deck.startswith(p + "::") for p in protected):
-            stats["protected"] += 1
-            continue
-        tags = set(t.lower() for t in n["tags"])
-        hit = None
-        for c in compiled:
-            if c["deck_re"] and not c["deck_re"].search(deck): continue
-            if c["cat_re"] and not c["cat_re"].search(n["cat"]): continue
-            if c["q_re"] and not c["q_re"].search(n["qt"]): continue
-            if c["text_re"] and not c["text_re"].search(n["full"]): continue
-            if c["nt_re"] and not c["nt_re"].search(n["nt"]): continue
-            if c["tags_any"] and not any(t in tags for t in c["tags_any"]): continue
-            if c["tags_all"] and not all(t in tags for t in c["tags_all"]): continue
-            if c["excl_re"] and c["excl_re"].search(n["full"]): continue
-            hit = c
-            break
-        if hit is None:
-            stats["unmatched"] += 1
-            continue
-        by_rule[hit["id"]] += 1
-        tgt = hit["target"]
-        if tgt == "__keep__":
-            stats["keep_by_rule"] += 1
-            continue
-        if tgt not in existing:
-            stats["invalid_target"] += 1
-            continue
-        if tgt == deck:
-            stats["same_deck"] += 1
-            continue
-        stats["to_move_notes"] += 1
-        stats["to_move_cards"] += n["ncards"]
-        by_target[tgt] += 1
-        by_origin[deck] += 1
-        moves.append({"nid": n["nid"], "rule": hit["id"], "rule_name": hit["name"], "origin": deck,
-                      "target": tgt, "cat": n["cat"][:80], "q": n["q"][:140], "a": n["a"][:80],
-                      "nt": n["nt"], "ncards": n["ncards"]})
-    return stats, by_rule, by_target, by_origin, moves
-
-
-def main():
-    ap = argparse.ArgumentParser()
-    ap.add_argument("--db", required=True, help="Anki 集合或快照路径（只读打开）")
-    ap.add_argument("--rules", required=True, help="规则方案 JSON（单个方案对象或 rule_sets.json 数组）")
-    ap.add_argument("--rule-set-id", default="", help="rules 为数组时指定方案 id")
-    ap.add_argument("--sample", type=int, default=0, help="额外抽取 N 条命中明细（按规则按比例）")
-    ap.add_argument("--sample-rule", default="", help="只抽取某条规则的命中明细")
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Rust 单源分类规则离线评测（薄封装）")
+    ap.add_argument("--db", required=True, help="只读 Anki SQLite 快照路径（禁止传活库写入）")
+    ap.add_argument("--rules", help="v1 RuleSet JSON 或 rule_sets.json 数组路径（兼容旧参数）")
+    ap.add_argument("--rule-set-id", default="", help="当 --rules 为数组时按 id 选取方案")
+    ap.add_argument("--rule-set-label", default="ruleset", help="--rules 对应的任务标签（默认 ruleset）")
+    ap.add_argument("--rules-v1", action="append", default=[], help="额外 v1 任务 label=path（可重复；label 加 @stem 做去选项消融）")
+    ap.add_argument("--rules-v2", action="append", default=[], help="schema v2 任务 label=path（裸 RuleSetV2 或含 rule_set 信封）")
+    ap.add_argument("--pre-db", default="", help="可选：更早基线快照，用于记录卡片 pre->cur 去向")
+    ap.add_argument("--ledger-db", default="", help="可选：台账 state.db 只读副本")
+    ap.add_argument("--source-decks", default="", help="可选：来源根牌组，用 || 分隔（默认 UI 9 根）")
+    ap.add_argument("--workdir", default="/private/tmp/classify_rule_eval_rust", help="评测输出目录（SQLite 缓存+JSON 汇总）")
+    ap.add_argument("--sample", type=int, default=0, help="可选：对首个/指定任务 Move 计划抽取 N 条输出明细")
     ap.add_argument("--seed", type=int, default=20261228)
-    ap.add_argument("--out", default="", help="抽样明细输出路径（JSON）")
-    ap.add_argument("--top-origins", type=int, default=20)
+    ap.add_argument("--out", default="", help="--sample 明细输出 JSON 路径")
+    ap.add_argument("--bin", default=str(DEFAULT_BIN), help="Rust 离线评测二进制路径")
+    ap.add_argument("--no-build", action="store_true", help="不自动 cargo build（默认二进制不存在时自动构建）")
     args = ap.parse_args()
 
-    rs = load_rule_set(args.rules, args.rule_set_id or None)
-    col = Collection(args.db)
-    existing = set(col.decks.values())
-    print(f"方案：{rs.get('name')}（id={rs.get('id')}，规则 {len(rs.get('rules', []))} 条，schema={rs.get('schema_version')}）")
-    print(f"保护前缀：{(rs.get('defaults') or {}).get('protected_deck_prefixes')}")
-    notes = [col.extract_legacy(nid) for nid in col.notes.keys()]
-    stats, by_rule, by_target, by_origin, moves = evaluate(rs, notes, existing)
+    bin_path = pathlib.Path(args.bin)
+    if not bin_path.exists() and not args.no_build:
+        env = dict(os.environ)
+        env.update({
+            "ANKIHUB_SETTINGS_DIR": "/private/tmp/ankihub_test_settings",
+            "ANKIHUB_BACKUP_DIR": "/private/tmp/ankihub_test_backups",
+            "ANKIHUB_COLLECTION_PATH": "/private/tmp/ankihub_test_nonexistent.anki2",
+        })
+        subprocess.run(["cargo", "build", "--release", "--example", "classify_offline_eval"], cwd=str(SRC_TAURI), env=env, check=True)
 
-    print("\n== 统计 ==")
-    for k in ("scanned_notes", "protected", "unmatched", "to_move_notes", "to_move_cards",
-              "same_deck", "keep_by_rule", "invalid_target", "unknown_deck"):
-        print(f"  {k:16s} {stats.get(k, 0)}")
-    print("\n== 命中（规则 -> 目标）==")
-    rt = collections.Counter((m["rule"], m["target"]) for m in moves)
-    for (rid, tgt), c in sorted(rt.items(), key=lambda x: -x[1]):
-        print(f"  {c:6d}  {rid:16s} -> {tgt}")
-    print("\n== 目标牌组 ==")
-    for tgt, c in by_target.most_common():
-        print(f"  {c:6d}  {tgt}")
-    print(f"\n== 来源牌组（前 {args.top_origins}）==")
-    oc = collections.Counter(m["origin"] for m in moves)
-    for deck, c in oc.most_common(args.top_origins):
-        print(f"  {c:6d}  {deck}")
+    v1_specs = list(args.rules_v1)
+    if args.rules:
+        label = args.rule_set_label
+        path = args.rules
+        if args.rule_set_id:
+            # 写出只含所选方案的临时 JSON，交给 Rust 解析与校验
+            raw = json.loads(pathlib.Path(path).read_text(encoding="utf-8"))
+            if isinstance(raw, list):
+                chosen = [r for r in raw if r.get("id") == args.rule_set_id]
+                if not chosen:
+                    raise SystemExit(f"在 {path} 中未找到 rule-set-id={args.rule_set_id}")
+                tmp_dir = pathlib.Path(args.workdir)
+                tmp_dir.mkdir(parents=True, exist_ok=True)
+                sub = tmp_dir / f"_selected_{args.rule_set_id}.json"
+                sub.write_text(json.dumps(chosen[0], ensure_ascii=False, indent=2), encoding="utf-8")
+                path = str(sub)
+                label = args.rule_set_id
+        v1_specs.insert(0, f"{label}={path}")
 
-    if args.sample:
+    cmd = [str(bin_path), "--db", args.db, "--out-dir", args.workdir]
+    if args.pre_db:
+        cmd += ["--pre-db", args.pre_db]
+    if args.ledger_db:
+        cmd += ["--ledger-db", args.ledger_db]
+    if args.source_decks:
+        cmd += ["--source-decks", args.source_decks]
+    for s in v1_specs:
+        cmd += ["--rules-v1", s]
+    for s in args.rules_v2:
+        cmd += ["--rules-v2", s]
+    if not v1_specs and not args.rules_v2:
+        raise SystemExit("至少需要提供 --rules、--rules-v1 或 --rules-v2 之一")
+
+    env = dict(os.environ)
+    env["ANKIHUB_SETTINGS_DIR"] = str(pathlib.Path(args.workdir) / "_isolated_settings")
+    env["ANKIHUB_BACKUP_DIR"] = str(pathlib.Path(args.workdir) / "_isolated_backups")
+    env["ANKIHUB_COLLECTION_PATH"] = "/private/tmp/ankihub_test_nonexistent.anki2"
+    subprocess.run(cmd, check=True, env=env)
+
+    summary = json.loads((pathlib.Path(args.workdir) / "eval_summary.json").read_text(encoding="utf-8"))
+    # 对账断言：生产 build_preview_on_conn 与统一扫描循环必须 100% 一致
+    recon = summary.get("single_source_reconciliation", [])
+    if v1_specs and not recon:
+        raise SystemExit("未获得 v1 生产单源对账结果，终止")
+    for r in recon:
+        if not r.get("single_source_match"):
+            raise SystemExit(f"单源对账失败：{r}")
+
+    print("单源对账全部通过：", [(r["label"], r["to_move_notes"]) for r in recon])
+    for j in summary["jobs"]:
+        print(f"[{j['kind']}] {j['label']}: 范围扫描={j['scope_scanned_notes']} 保护={j['protected_notes']} "
+              f"未命中(非保护)={j['unmatched_notes_nonprotected']} 拟迁笔记={j['to_move_notes']} 拟迁卡={j['to_move_cards']} "
+              f"keep_rule={j['kept_by_rule_notes']} same={j['kept_same_deck_notes']} sub={j['kept_subtree_notes']} "
+              f"missing_targets={j['missing_targets']} zero_hit={j['zero_matched_rule_ids']}")
+
+    if args.sample > 0:
+        target_label = (args.rule_set_label if args.rules else (args.rules_v1[0].split("=")[0] if args.rules_v1 else args.rules_v2[0].split("=")[0]))
+        db = sqlite3.connect(f"file:{pathlib.Path(args.workdir) / 'eval_cache.sqlite'}?mode=ro", uri=True)
+        rows = db.execute(
+            """SELECT n.nid, n.deck_ui, h.winner_rule, h.winner_target, n.clean_category, n.stem, n.options_preview, n.tags
+               FROM hits h JOIN notes n ON n.nid = h.nid
+               WHERE h.job_name = ? AND h.in_scope = 1 AND h.protected = 0 AND h.decision = 'move'""",
+            (target_label,),
+        ).fetchall()
         rng = random.Random(args.seed)
-        pool = [m for m in moves if (not args.sample_rule or m["rule"] == args.sample_rule)]
-        sample = rng.sample(pool, min(args.sample, len(pool)))
-        out = args.out or "/tmp/classify_rule_eval_sample.json"
-        json.dump(sample, open(out, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
-        print(f"\n抽样 {len(sample)}/{len(pool)} 条 -> {out}")
+        rng.shuffle(rows)
+        picked = rows[: args.sample]
+        items = [
+            {"nid": str(nid), "origin": deck, "rule": rule, "target": tgt, "cat": cat, "q": stem, "options": opt, "tags": tags}
+            for nid, deck, rule, tgt, cat, stem, opt, tags in picked
+        ]
+        out_path = args.out or str(pathlib.Path(args.workdir) / "sample_move.json")
+        pathlib.Path(out_path).write_text(json.dumps(items, ensure_ascii=False, indent=2), encoding="utf-8")
+        print(f"抽样明细：总体 Move={len(rows)} 抽样={len(items)} 输出={out_path}")
 
 
 if __name__ == "__main__":

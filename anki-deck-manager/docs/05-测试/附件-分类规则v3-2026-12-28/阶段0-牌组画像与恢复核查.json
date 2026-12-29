@@ -1,0 +1,1951 @@
+{
+  "generated_at": "2026-12-28T20:06:48.329657+08:00",
+  "safety": "只读快照分析；未修改活库、配置、台账、规则或调度字段",
+  "pre_profile": {
+    "label": "pre_v1_2026-12-27_15:08",
+    "notes_total": 248927,
+    "cards_total": 249604,
+    "deck_rows": 274,
+    "root_names_all": [
+      "AI全栈交付",
+      "AI全栈开发",
+      "AI智能体",
+      "业务专家",
+      "关注项目",
+      "开发基础",
+      "管个人",
+      "管团队",
+      "系统默认",
+      "解决方案"
+    ],
+    "other_roots_beyond_ui9": [
+      "系统默认"
+    ],
+    "orphan_notes_no_card": 1,
+    "orphan_note_ids_sample": [
+      1798348134603
+    ],
+    "multi_card_notes": 316,
+    "cross_deck_multi_card_notes": 0,
+    "cross_root_multi_card_notes": 0,
+    "mixed_protected_scope_notes": 0,
+    "max_depth": 6,
+    "depth_distribution": {
+      "1": 10,
+      "2": 73,
+      "3": 102,
+      "4": 43,
+      "5": 41,
+      "6": 5
+    },
+    "deepest_decks": [
+      "AI全栈开发::03-开发::APP::跨端::Weex::05 事件与手势",
+      "AI全栈开发::03-开发::APP::跨端::Weex::04 样式",
+      "AI全栈开发::03-开发::APP::跨端::Weex::03 内置模块",
+      "AI全栈开发::03-开发::APP::跨端::Weex::02 内置组件",
+      "AI全栈开发::03-开发::APP::跨端::Weex::01 API",
+      "开发基础::02-前端::01-页面布局::UI::VantUI",
+      "开发基础::02-前端::01-页面布局::UI::ElementUI",
+      "开发基础::02-前端::01-页面布局::UI::AntDesign",
+      "AI全栈开发::03-开发::数据库::MySQL::第22章 undo日志",
+      "AI全栈开发::03-开发::数据库::MySQL::第21章 redo日志（下）",
+      "AI全栈开发::03-开发::数据库::MySQL::第20章 redo日志（上）",
+      "AI全栈开发::03-开发::数据库::MySQL::第19章 事务简介",
+      "AI全栈开发::03-开发::数据库::MySQL::第18章 Buffer Pool",
+      "AI全栈开发::03-开发::数据库::MySQL::第17章 optimizer trace",
+      "AI全栈开发::03-开发::数据库::MySQL::第16章 Explain详解（下）"
+    ],
+    "empty_decks_count": 19,
+    "empty_decks_sample": [
+      "AI全栈交付::客户沟通::人情世故",
+      "AI全栈开发::06-运维::运维规范",
+      "AI全栈开发::低代码::微搭",
+      "AI智能体::04-智能体::三方平台::Jeecg",
+      "AI智能体::04-智能体::开发基础::流式接口",
+      "AI智能体::04-智能体::知识库::LLMWiKi",
+      "AI智能体::04-智能体::知识库::RAG",
+      "开发基础::03-APP::苹果Swift",
+      "开发基础::04-数据库::库表设计",
+      "系统默认",
+      "解决方案::00-三方接入::对接平台",
+      "解决方案::00-三方接入::对接用户",
+      "解决方案::01-加密传输::加密算法",
+      "解决方案::03-音视频::融云",
+      "解决方案::05-消息推送::鸿蒙",
+      "解决方案::06-地图服务",
+      "解决方案::06-地图服务::GIS地图",
+      "解决方案::06-地图服务::LBS地图",
+      "解决方案::上架指南::鸿蒙APP"
+    ],
+    "nonleaf_direct_cards": 113414,
+    "leaf_direct_cards": 135884,
+    "roots_summary": [
+      {
+        "root": "AI全栈开发",
+        "deck_nodes": 99,
+        "root_direct_cards": 1558,
+        "subtree_cards": 70953,
+        "subtree_notes": 70641,
+        "protected_by_v2": false
+      },
+      {
+        "root": "开发基础",
+        "deck_nodes": 50,
+        "root_direct_cards": 1945,
+        "subtree_cards": 38610,
+        "subtree_notes": 38567,
+        "protected_by_v2": false
+      },
+      {
+        "root": "管团队",
+        "deck_nodes": 19,
+        "root_direct_cards": 11993,
+        "subtree_cards": 36330,
+        "subtree_notes": 36285,
+        "protected_by_v2": false
+      },
+      {
+        "root": "管个人",
+        "deck_nodes": 11,
+        "root_direct_cards": 9456,
+        "subtree_cards": 30211,
+        "subtree_notes": 30210,
+        "protected_by_v2": false
+      },
+      {
+        "root": "AI全栈交付",
+        "deck_nodes": 14,
+        "root_direct_cards": 5323,
+        "subtree_cards": 28021,
+        "subtree_notes": 27844,
+        "protected_by_v2": false
+      },
+      {
+        "root": "AI智能体",
+        "deck_nodes": 20,
+        "root_direct_cards": 3141,
+        "subtree_cards": 18790,
+        "subtree_notes": 18713,
+        "protected_by_v2": true
+      },
+      {
+        "root": "关注项目",
+        "deck_nodes": 11,
+        "root_direct_cards": 2761,
+        "subtree_cards": 11667,
+        "subtree_notes": 11650,
+        "protected_by_v2": true
+      },
+      {
+        "root": "业务专家",
+        "deck_nodes": 13,
+        "root_direct_cards": 2688,
+        "subtree_cards": 8522,
+        "subtree_notes": 8516,
+        "protected_by_v2": true
+      },
+      {
+        "root": "解决方案",
+        "deck_nodes": 36,
+        "root_direct_cards": 387,
+        "subtree_cards": 6194,
+        "subtree_notes": 6194,
+        "protected_by_v2": true
+      }
+    ],
+    "top_direct_decks": [
+      {
+        "deck": "管个人::软技能",
+        "direct_cards": 12483,
+        "subtree_cards": 12483
+      },
+      {
+        "deck": "管团队",
+        "direct_cards": 11993,
+        "subtree_cards": 36330
+      },
+      {
+        "deck": "管个人",
+        "direct_cards": 9456,
+        "subtree_cards": 30211
+      },
+      {
+        "deck": "AI全栈开发::03-开发::前端::M8",
+        "direct_cards": 7885,
+        "subtree_cards": 11685
+      },
+      {
+        "deck": "AI全栈交付::产品经理",
+        "direct_cards": 6390,
+        "subtree_cards": 6390
+      },
+      {
+        "deck": "管团队::AI Native",
+        "direct_cards": 5816,
+        "subtree_cards": 8697
+      },
+      {
+        "deck": "AI全栈交付",
+        "direct_cards": 5323,
+        "subtree_cards": 28021
+      },
+      {
+        "deck": "AI全栈交付::01-项目经理",
+        "direct_cards": 5151,
+        "subtree_cards": 6917
+      },
+      {
+        "deck": "管个人::一人公司",
+        "direct_cards": 4826,
+        "subtree_cards": 7932
+      },
+      {
+        "deck": "AI全栈开发::02-设计::架构设计",
+        "direct_cards": 4426,
+        "subtree_cards": 4426
+      },
+      {
+        "deck": "开发基础::01-后端::Java",
+        "direct_cards": 4078,
+        "subtree_cards": 4078
+      },
+      {
+        "deck": "AI全栈开发::03-开发::后端::F10",
+        "direct_cards": 4050,
+        "subtree_cards": 4050
+      },
+      {
+        "deck": "AI全栈开发::03-开发::后端",
+        "direct_cards": 3845,
+        "subtree_cards": 12514
+      },
+      {
+        "deck": "开发基础::02-前端",
+        "direct_cards": 3584,
+        "subtree_cards": 18454
+      },
+      {
+        "deck": "管团队::AI工具",
+        "direct_cards": 3523,
+        "subtree_cards": 11413
+      },
+      {
+        "deck": "AI智能体::04-智能体",
+        "direct_cards": 3417,
+        "subtree_cards": 9437
+      },
+      {
+        "deck": "AI全栈开发::02-设计",
+        "direct_cards": 3354,
+        "subtree_cards": 11302
+      },
+      {
+        "deck": "开发基础::02-前端::01-页面布局::UI::ElementUI",
+        "direct_cards": 3235,
+        "subtree_cards": 3235
+      },
+      {
+        "deck": "AI智能体",
+        "direct_cards": 3141,
+        "subtree_cards": 18790
+      },
+      {
+        "deck": "AI全栈开发::03-开发::前端::小程序",
+        "direct_cards": 3072,
+        "subtree_cards": 3072
+      },
+      {
+        "deck": "开发基础::03-APP::安卓Kotlin",
+        "direct_cards": 3041,
+        "subtree_cards": 3041
+      },
+      {
+        "deck": "开发基础::01-后端::Spring",
+        "direct_cards": 2782,
+        "subtree_cards": 2852
+      },
+      {
+        "deck": "关注项目",
+        "direct_cards": 2761,
+        "subtree_cards": 11667
+      },
+      {
+        "deck": "业务专家",
+        "direct_cards": 2688,
+        "subtree_cards": 8522
+      },
+      {
+        "deck": "AI全栈开发::04-测试",
+        "direct_cards": 2686,
+        "subtree_cards": 3520
+      },
+      {
+        "deck": "管团队::AI工具::Codex",
+        "direct_cards": 2653,
+        "subtree_cards": 2653
+      },
+      {
+        "deck": "AI全栈开发::02-设计::安全设计",
+        "direct_cards": 2566,
+        "subtree_cards": 2566
+      },
+      {
+        "deck": "管团队::合伙经营",
+        "direct_cards": 2489,
+        "subtree_cards": 2489
+      },
+      {
+        "deck": "AI全栈交付::02-交付负责人",
+        "direct_cards": 2446,
+        "subtree_cards": 2585
+      },
+      {
+        "deck": "AI全栈交付::售后运营",
+        "direct_cards": 2242,
+        "subtree_cards": 2242
+      },
+      {
+        "deck": "AI全栈开发::03-开发::前端::M8::接入三方",
+        "direct_cards": 2137,
+        "subtree_cards": 2137
+      },
+      {
+        "deck": "关注项目::宁企通",
+        "direct_cards": 2122,
+        "subtree_cards": 2122
+      },
+      {
+        "deck": "AI全栈开发::03-开发::APP::安卓",
+        "direct_cards": 2096,
+        "subtree_cards": 2096
+      },
+      {
+        "deck": "AI全栈开发::05-部署::中间件::Redis",
+        "direct_cards": 2046,
+        "subtree_cards": 2046
+      },
+      {
+        "deck": "AI全栈开发::05-部署::持续集成",
+        "direct_cards": 2037,
+        "subtree_cards": 2037
+      },
+      {
+        "deck": "开发基础::02-前端::Vue3",
+        "direct_cards": 2028,
+        "subtree_cards": 3208
+      },
+      {
+        "deck": "管团队::AI工具::ClaudeCode",
+        "direct_cards": 1984,
+        "subtree_cards": 1984
+      },
+      {
+        "deck": "关注项目::成都GA",
+        "direct_cards": 1970,
+        "subtree_cards": 1970
+      },
+      {
+        "deck": "开发基础",
+        "direct_cards": 1945,
+        "subtree_cards": 38610
+      },
+      {
+        "deck": "AI全栈开发::03-开发::后端::F9",
+        "direct_cards": 1910,
+        "subtree_cards": 2878
+      }
+    ],
+    "field_and_text_coverage": {
+      "category_nonempty_notes": 189548,
+      "source_or_chapter_nonempty_notes": 4425,
+      "tags_nonempty_notes": 64166,
+      "question_has_br_or_block_html_notes": 223821,
+      "question_has_abcd_options_notes": 7466,
+      "top_category_prefixes": [
+        [
+          "TRAE 学习专题 生成：2026-12-12 17:31 ",
+          1529
+        ],
+        [
+          "Kubernetes 生成：2026-12-07 17:08",
+          1320
+        ],
+        [
+          "Figma 学习专题 生成：2026-12-13 13:04",
+          1035
+        ],
+        [
+          "从0开始做增长",
+          780
+        ],
+        [
+          "ClaudeCode实战Harness工程之道",
+          750
+        ],
+        [
+          "ClaudeCode实战",
+          735
+        ],
+        [
+          "HTML5 学习专题 生成：2026-12-12 19:52",
+          693
+        ],
+        [
+          "移动产品 生成：2026-12-26 13:30 来源：移动",
+          680
+        ],
+        [
+          "大象Thinking-in-UML 生成：2026-12-0",
+          668
+        ],
+        [
+          "AI知识库极简入门",
+          648
+        ],
+        [
+          "CSS 学习专题 生成：2026-12-12 19:05 来",
+          645
+        ],
+        [
+          "第02章 UI组件的详解 生成：2026-12-24 19:",
+          643
+        ],
+        [
+          "AI一人公司",
+          593
+        ],
+        [
+          "w3cschoolSQL",
+          589
+        ],
+        [
+          "决胜B端",
+          530
+        ],
+        [
+          "Serverless 生成：2026-12-07 15:03",
+          526
+        ],
+        [
+          "MySQL教程",
+          520
+        ],
+        [
+          "第07章 网络编程 生成：2026-12-24 19:26 ",
+          472
+        ],
+        [
+          "第08章 绘图与动画基础 生成：2026-12-24 19:",
+          472
+        ],
+        [
+          "Spring 生成：2026-12-07 13:02 来源：",
+          461
+        ],
+        [
+          "GA智撰助手",
+          452
+        ],
+        [
+          "GA成都业务知识 生成：2026-12-15 12:01 来",
+          449
+        ],
+        [
+          "软件测试 生成：2026-12-07 14:13 来源：S0",
+          383
+        ],
+        [
+          "未分类 生成：2026-12-15 19:32 来源：src",
+          383
+        ],
+        [
+          "SQL教程",
+          380
+        ],
+        [
+          "Vue3 学习 生成：2026-12-12 19:16 来源",
+          372
+        ],
+        [
+          "第04章 四大组件 生成：2026-12-24 19:26 ",
+          311
+        ],
+        [
+          "工程化与自动化 生成：2026-12-12 17:13 来源",
+          302
+        ],
+        [
+          "交互操作 生成：2026-12-12 17:13 来源：cl",
+          284
+        ],
+        [
+          "重新发明工作",
+          273
+        ],
+        [
+          "实施阶段 生成：2026-12-24 13:33 来源：实施",
+          255
+        ],
+        [
+          "未分类 生成：2026-12-13 00:12 来源：ar0",
+          253
+        ],
+        [
+          "手册总览 生成：2026-12-25 19:01 来源：/V",
+          253
+        ],
+        [
+          "准格尔嘎查村干部薪酬",
+          251
+        ],
+        [
+          "达梦数据库开发实战",
+          250
+        ]
+      ],
+      "top_tags": [
+        [
+          "判断题",
+          11257
+        ],
+        [
+          "选择题",
+          7207
+        ],
+        [
+          "L1",
+          2422
+        ],
+        [
+          "L2",
+          2348
+        ],
+        [
+          "代码精讲",
+          2012
+        ],
+        [
+          "测试",
+          1310
+        ],
+        [
+          "layer-source",
+          1167
+        ],
+        [
+          "前端",
+          1082
+        ],
+        [
+          ",",
+          888
+        ],
+        [
+          "F10",
+          820
+        ],
+        [
+          "交付指南",
+          686
+        ],
+        [
+          "宝山",
+          675
+        ],
+        [
+          "网络",
+          663
+        ],
+        [
+          "layer-read",
+          651
+        ],
+        [
+          "政务服务",
+          637
+        ],
+        [
+          "CSS",
+          597
+        ],
+        [
+          "项目经理规范",
+          571
+        ],
+        [
+          "a",
+          535
+        ],
+        [
+          "t",
+          534
+        ],
+        [
+          "HTML5",
+          522
+        ],
+        [
+          "i",
+          518
+        ],
+        [
+          "L3",
+          515
+        ],
+        [
+          "交付负责人规范",
+          507
+        ],
+        [
+          "Figma",
+          498
+        ],
+        [
+          "IT售前",
+          470
+        ],
+        [
+          "zgeq",
+          468
+        ],
+        [
+          "微信",
+          465
+        ],
+        [
+          "GA智撰助手",
+          452
+        ],
+        [
+          "S",
+          438
+        ],
+        [
+          "p",
+          435
+        ],
+        [
+          "GA成都",
+          433
+        ],
+        [
+          "e",
+          427
+        ],
+        [
+          "宁企通iOS",
+          409
+        ],
+        [
+          "Redis",
+          406
+        ],
+        [
+          "Epoint",
+          376
+        ]
+      ]
+    },
+    "scan_scope_reconciliation": {
+      "ui_9_roots": [
+        "AI全栈交付",
+        "AI全栈开发",
+        "AI智能体",
+        "业务专家",
+        "关注项目",
+        "开发基础",
+        "管个人",
+        "管团队",
+        "解决方案"
+      ],
+      "scanned_notes_sql_9_roots": 248620,
+      "notes_total_minus_scanned_9": 307,
+      "scanned_notes_all_known_decks": 248620,
+      "notes_total_minus_scanned_all_known": 307,
+      "notes_touching_missing_did_cards": 306,
+      "notes_whose_all_cards_missing_did": 306,
+      "orphan_notes_no_card": 1
+    }
+  },
+  "current_profile": {
+    "label": "current_live_consistent_snapshot",
+    "notes_total": 252393,
+    "cards_total": 253070,
+    "deck_rows": 279,
+    "root_names_all": [
+      "AI全栈交付",
+      "AI全栈开发",
+      "AI智能体",
+      "业务专家",
+      "关注项目",
+      "宁企通·工程架构图",
+      "开发基础",
+      "管个人",
+      "管团队",
+      "系统默认",
+      "解决方案"
+    ],
+    "other_roots_beyond_ui9": [
+      "宁企通·工程架构图",
+      "系统默认"
+    ],
+    "orphan_notes_no_card": 1,
+    "orphan_note_ids_sample": [
+      1798348134603
+    ],
+    "multi_card_notes": 316,
+    "cross_deck_multi_card_notes": 0,
+    "cross_root_multi_card_notes": 0,
+    "mixed_protected_scope_notes": 0,
+    "max_depth": 6,
+    "depth_distribution": {
+      "1": 11,
+      "2": 79,
+      "3": 105,
+      "4": 38,
+      "5": 41,
+      "6": 5
+    },
+    "deepest_decks": [
+      "AI全栈开发::03-开发::APP::跨端::Weex::05 事件与手势",
+      "AI全栈开发::03-开发::APP::跨端::Weex::04 样式",
+      "AI全栈开发::03-开发::APP::跨端::Weex::03 内置模块",
+      "AI全栈开发::03-开发::APP::跨端::Weex::02 内置组件",
+      "AI全栈开发::03-开发::APP::跨端::Weex::01 API",
+      "开发基础::02-前端::01-页面布局::UI::VantUI",
+      "开发基础::02-前端::01-页面布局::UI::ElementUI",
+      "开发基础::02-前端::01-页面布局::UI::AntDesign",
+      "AI全栈开发::03-开发::数据库::MySQL::第22章 undo日志",
+      "AI全栈开发::03-开发::数据库::MySQL::第21章 redo日志（下）",
+      "AI全栈开发::03-开发::数据库::MySQL::第20章 redo日志（上）",
+      "AI全栈开发::03-开发::数据库::MySQL::第19章 事务简介",
+      "AI全栈开发::03-开发::数据库::MySQL::第18章 Buffer Pool",
+      "AI全栈开发::03-开发::数据库::MySQL::第17章 optimizer trace",
+      "AI全栈开发::03-开发::数据库::MySQL::第16章 Explain详解（下）"
+    ],
+    "empty_decks_count": 20,
+    "empty_decks_sample": [
+      "AI全栈交付::客户沟通::人情世故",
+      "AI全栈开发::04-测试::美观度",
+      "AI全栈开发::06-运维::运维规范",
+      "AI全栈开发::低代码::微搭",
+      "AI智能体::04-智能体::三方平台::Jeecg",
+      "AI智能体::04-智能体::知识库::LLMWiKi",
+      "AI智能体::04-智能体::知识库::RAG",
+      "AI智能体::开发基础::流式接口",
+      "开发基础::03-APP::苹果Swift",
+      "开发基础::04-数据库::库表设计",
+      "系统默认",
+      "解决方案::00-三方接入::对接平台",
+      "解决方案::00-三方接入::对接用户",
+      "解决方案::01-加密传输::加密算法",
+      "解决方案::03-音视频::融云",
+      "解决方案::05-消息推送::鸿蒙",
+      "解决方案::06-地图服务",
+      "解决方案::06-地图服务::GIS地图",
+      "解决方案::06-地图服务::LBS地图",
+      "解决方案::上架指南::鸿蒙APP"
+    ],
+    "nonleaf_direct_cards": 111853,
+    "leaf_direct_cards": 140765,
+    "roots_summary": [
+      {
+        "root": "AI全栈开发",
+        "deck_nodes": 101,
+        "root_direct_cards": 1450,
+        "subtree_cards": 70676,
+        "subtree_notes": 70364,
+        "protected_by_v2": false
+      },
+      {
+        "root": "开发基础",
+        "deck_nodes": 50,
+        "root_direct_cards": 1914,
+        "subtree_cards": 39521,
+        "subtree_notes": 39478,
+        "protected_by_v2": false
+      },
+      {
+        "root": "管团队",
+        "deck_nodes": 20,
+        "root_direct_cards": 11848,
+        "subtree_cards": 33548,
+        "subtree_notes": 33503,
+        "protected_by_v2": false
+      },
+      {
+        "root": "管个人",
+        "deck_nodes": 11,
+        "root_direct_cards": 9423,
+        "subtree_cards": 30298,
+        "subtree_notes": 30297,
+        "protected_by_v2": false
+      },
+      {
+        "root": "AI全栈交付",
+        "deck_nodes": 14,
+        "root_direct_cards": 5306,
+        "subtree_cards": 27677,
+        "subtree_notes": 27500,
+        "protected_by_v2": false
+      },
+      {
+        "root": "AI智能体",
+        "deck_nodes": 19,
+        "root_direct_cards": 2437,
+        "subtree_cards": 23980,
+        "subtree_notes": 23903,
+        "protected_by_v2": true
+      },
+      {
+        "root": "关注项目",
+        "deck_nodes": 10,
+        "root_direct_cards": 2757,
+        "subtree_cards": 12101,
+        "subtree_notes": 12084,
+        "protected_by_v2": true
+      },
+      {
+        "root": "业务专家",
+        "deck_nodes": 11,
+        "root_direct_cards": 2757,
+        "subtree_cards": 8560,
+        "subtree_notes": 8554,
+        "protected_by_v2": true
+      },
+      {
+        "root": "解决方案",
+        "deck_nodes": 36,
+        "root_direct_cards": 385,
+        "subtree_cards": 6194,
+        "subtree_notes": 6194,
+        "protected_by_v2": true
+      },
+      {
+        "root": "宁企通·工程架构图",
+        "deck_nodes": 6,
+        "root_direct_cards": 0,
+        "subtree_cards": 63,
+        "subtree_notes": 63,
+        "protected_by_v2": false
+      }
+    ],
+    "top_direct_decks": [
+      {
+        "deck": "管个人::软技能",
+        "direct_cards": 12491,
+        "subtree_cards": 12491
+      },
+      {
+        "deck": "管团队",
+        "direct_cards": 11848,
+        "subtree_cards": 33548
+      },
+      {
+        "deck": "管个人",
+        "direct_cards": 9423,
+        "subtree_cards": 30298
+      },
+      {
+        "deck": "AI智能体::04-智能体",
+        "direct_cards": 9013,
+        "subtree_cards": 11618
+      },
+      {
+        "deck": "AI全栈开发::03-开发::前端::M8",
+        "direct_cards": 7894,
+        "subtree_cards": 11654
+      },
+      {
+        "deck": "AI全栈交付::产品经理",
+        "direct_cards": 6288,
+        "subtree_cards": 6288
+      },
+      {
+        "deck": "AI全栈交付",
+        "direct_cards": 5306,
+        "subtree_cards": 27677
+      },
+      {
+        "deck": "AI全栈交付::01-项目经理",
+        "direct_cards": 5078,
+        "subtree_cards": 6719
+      },
+      {
+        "deck": "管团队::AI Native",
+        "direct_cards": 4801,
+        "subtree_cards": 7388
+      },
+      {
+        "deck": "管个人::一人公司",
+        "direct_cards": 4757,
+        "subtree_cards": 8056
+      },
+      {
+        "deck": "AI全栈开发::02-设计::架构设计",
+        "direct_cards": 4415,
+        "subtree_cards": 4415
+      },
+      {
+        "deck": "开发基础::01-后端::Java",
+        "direct_cards": 4076,
+        "subtree_cards": 4076
+      },
+      {
+        "deck": "AI全栈开发::03-开发::后端::F10",
+        "direct_cards": 4012,
+        "subtree_cards": 4012
+      },
+      {
+        "deck": "AI全栈开发::03-开发::后端",
+        "direct_cards": 3823,
+        "subtree_cards": 12523
+      },
+      {
+        "deck": "开发基础::02-前端",
+        "direct_cards": 3537,
+        "subtree_cards": 18547
+      },
+      {
+        "deck": "AI全栈开发::02-设计",
+        "direct_cards": 3252,
+        "subtree_cards": 11244
+      },
+      {
+        "deck": "开发基础::02-前端::01-页面布局::UI::ElementUI",
+        "direct_cards": 3235,
+        "subtree_cards": 3235
+      },
+      {
+        "deck": "AI全栈开发::03-开发::前端::小程序",
+        "direct_cards": 3104,
+        "subtree_cards": 3104
+      },
+      {
+        "deck": "开发基础::03-APP::安卓Kotlin",
+        "direct_cards": 3056,
+        "subtree_cards": 3056
+      },
+      {
+        "deck": "开发基础::01-后端::Spring",
+        "direct_cards": 2773,
+        "subtree_cards": 2773
+      },
+      {
+        "deck": "业务专家",
+        "direct_cards": 2757,
+        "subtree_cards": 8560
+      },
+      {
+        "deck": "关注项目",
+        "direct_cards": 2757,
+        "subtree_cards": 12101
+      },
+      {
+        "deck": "管团队::AI工具",
+        "direct_cards": 2745,
+        "subtree_cards": 10099
+      },
+      {
+        "deck": "AI全栈开发::04-测试",
+        "direct_cards": 2650,
+        "subtree_cards": 3482
+      },
+      {
+        "deck": "AI全栈开发::02-设计::安全设计",
+        "direct_cards": 2522,
+        "subtree_cards": 2522
+      },
+      {
+        "deck": "管团队::合伙经营",
+        "direct_cards": 2489,
+        "subtree_cards": 2489
+      },
+      {
+        "deck": "管团队::AI工具::Codex",
+        "direct_cards": 2478,
+        "subtree_cards": 2478
+      },
+      {
+        "deck": "AI全栈交付::02-交付负责人",
+        "direct_cards": 2440,
+        "subtree_cards": 2579
+      },
+      {
+        "deck": "AI智能体",
+        "direct_cards": 2437,
+        "subtree_cards": 23980
+      },
+      {
+        "deck": "AI全栈交付::售后运营",
+        "direct_cards": 2227,
+        "subtree_cards": 2227
+      },
+      {
+        "deck": "AI全栈开发::03-开发::前端::M8::接入三方",
+        "direct_cards": 2131,
+        "subtree_cards": 2131
+      },
+      {
+        "deck": "关注项目::宁企通",
+        "direct_cards": 2117,
+        "subtree_cards": 2117
+      },
+      {
+        "deck": "开发基础::02-前端::Vue3",
+        "direct_cards": 2113,
+        "subtree_cards": 3293
+      },
+      {
+        "deck": "关注项目::成都GA",
+        "direct_cards": 2096,
+        "subtree_cards": 2096
+      },
+      {
+        "deck": "AI全栈开发::03-开发::APP::安卓",
+        "direct_cards": 2078,
+        "subtree_cards": 2078
+      },
+      {
+        "deck": "AI全栈开发::05-部署::中间件::Redis",
+        "direct_cards": 2045,
+        "subtree_cards": 2045
+      },
+      {
+        "deck": "AI全栈开发::05-部署::持续集成",
+        "direct_cards": 2032,
+        "subtree_cards": 2032
+      },
+      {
+        "deck": "AI智能体::03-Harness",
+        "direct_cards": 2031,
+        "subtree_cards": 2031
+      },
+      {
+        "deck": "开发基础",
+        "direct_cards": 1914,
+        "subtree_cards": 39521
+      },
+      {
+        "deck": "AI全栈开发::03-开发::后端::F9",
+        "direct_cards": 1902,
+        "subtree_cards": 2869
+      }
+    ],
+    "field_and_text_coverage": {
+      "category_nonempty_notes": 193015,
+      "source_or_chapter_nonempty_notes": 4424,
+      "tags_nonempty_notes": 65175,
+      "question_has_br_or_block_html_notes": 227287,
+      "question_has_abcd_options_notes": 7584,
+      "top_category_prefixes": [
+        [
+          "TRAE 学习专题 生成：2026-12-12 17:31 ",
+          1529
+        ],
+        [
+          "Kubernetes 生成：2026-12-07 17:08",
+          1320
+        ],
+        [
+          "Figma 学习专题 生成：2026-12-13 13:04",
+          1035
+        ],
+        [
+          "从0开始做增长",
+          780
+        ],
+        [
+          "ClaudeCode实战Harness工程之道",
+          750
+        ],
+        [
+          "ClaudeCode实战",
+          735
+        ],
+        [
+          "HTML5 学习专题 生成：2026-12-12 19:52",
+          693
+        ],
+        [
+          "移动产品 生成：2026-12-26 13:30 来源：移动",
+          680
+        ],
+        [
+          "大象Thinking-in-UML 生成：2026-12-0",
+          668
+        ],
+        [
+          "AI知识库极简入门",
+          648
+        ],
+        [
+          "CSS 学习专题 生成：2026-12-12 19:05 来",
+          645
+        ],
+        [
+          "第02章 UI组件的详解 生成：2026-12-24 19:",
+          643
+        ],
+        [
+          "AI一人公司",
+          593
+        ],
+        [
+          "w3cschoolSQL",
+          589
+        ],
+        [
+          "决胜B端",
+          530
+        ],
+        [
+          "Serverless 生成：2026-12-07 15:03",
+          526
+        ],
+        [
+          "MySQL教程",
+          520
+        ],
+        [
+          "第07章 网络编程 生成：2026-12-24 19:26 ",
+          472
+        ],
+        [
+          "第08章 绘图与动画基础 生成：2026-12-24 19:",
+          472
+        ],
+        [
+          "Spring 生成：2026-12-07 13:02 来源：",
+          461
+        ],
+        [
+          "GA智撰助手",
+          452
+        ],
+        [
+          "GA成都业务知识 生成：2026-12-15 12:01 来",
+          449
+        ],
+        [
+          "软件测试 生成：2026-12-07 14:13 来源：S0",
+          383
+        ],
+        [
+          "未分类 生成：2026-12-15 19:32 来源：src",
+          383
+        ],
+        [
+          "SQL教程",
+          380
+        ],
+        [
+          "Vue3 学习 生成：2026-12-12 19:16 来源",
+          372
+        ],
+        [
+          "第04章 四大组件 生成：2026-12-24 19:26 ",
+          311
+        ],
+        [
+          "工程化与自动化 生成：2026-12-12 17:13 来源",
+          302
+        ],
+        [
+          "交互操作 生成：2026-12-12 17:13 来源：cl",
+          284
+        ],
+        [
+          "重新发明工作",
+          273
+        ],
+        [
+          "实施阶段 生成：2026-12-24 13:33 来源：实施",
+          255
+        ],
+        [
+          "未分类 生成：2026-12-13 00:12 来源：ar0",
+          253
+        ],
+        [
+          "手册总览 生成：2026-12-25 19:01 来源：/V",
+          253
+        ],
+        [
+          "准格尔嘎查村干部薪酬",
+          251
+        ],
+        [
+          "达梦数据库开发实战",
+          250
+        ]
+      ],
+      "top_tags": [
+        [
+          "判断题",
+          11451
+        ],
+        [
+          "选择题",
+          7325
+        ],
+        [
+          "L1",
+          2422
+        ],
+        [
+          "L2",
+          2348
+        ],
+        [
+          "代码精讲",
+          2011
+        ],
+        [
+          "测试",
+          1313
+        ],
+        [
+          "layer-source",
+          1167
+        ],
+        [
+          "前端",
+          1085
+        ],
+        [
+          ",",
+          888
+        ],
+        [
+          "F10",
+          820
+        ],
+        [
+          "交付指南",
+          686
+        ],
+        [
+          "宝山",
+          675
+        ],
+        [
+          "网络",
+          674
+        ],
+        [
+          "layer-read",
+          651
+        ],
+        [
+          "政务服务",
+          637
+        ],
+        [
+          "CSS",
+          597
+        ],
+        [
+          "项目经理规范",
+          571
+        ],
+        [
+          "a",
+          535
+        ],
+        [
+          "t",
+          534
+        ],
+        [
+          "HTML5",
+          522
+        ],
+        [
+          "i",
+          518
+        ],
+        [
+          "L3",
+          515
+        ],
+        [
+          "交付负责人规范",
+          507
+        ],
+        [
+          "Figma",
+          498
+        ],
+        [
+          "IT售前",
+          470
+        ],
+        [
+          "zgeq",
+          468
+        ],
+        [
+          "微信",
+          465
+        ],
+        [
+          "GA智撰助手",
+          452
+        ],
+        [
+          "S",
+          438
+        ],
+        [
+          "p",
+          435
+        ],
+        [
+          "GA成都",
+          433
+        ],
+        [
+          "e",
+          427
+        ],
+        [
+          "宁企通iOS",
+          409
+        ],
+        [
+          "Redis",
+          406
+        ],
+        [
+          "Epoint",
+          376
+        ]
+      ]
+    },
+    "scan_scope_reconciliation": {
+      "ui_9_roots": [
+        "AI全栈交付",
+        "AI全栈开发",
+        "AI智能体",
+        "业务专家",
+        "关注项目",
+        "开发基础",
+        "管个人",
+        "管团队",
+        "解决方案"
+      ],
+      "scanned_notes_sql_9_roots": 251877,
+      "notes_total_minus_scanned_9": 516,
+      "scanned_notes_all_known_decks": 251940,
+      "notes_total_minus_scanned_all_known": 453,
+      "notes_touching_missing_did_cards": 452,
+      "notes_whose_all_cards_missing_did": 452,
+      "orphan_notes_no_card": 1
+    }
+  },
+  "deck_diff_pre_to_current": {
+    "pre_decks": 274,
+    "cur_decks": 279,
+    "added_names_count": 16,
+    "added_names_sample": [
+      "AI全栈开发::00-怎么学",
+      "AI全栈开发::04-测试::美观度",
+      "AI智能体::开发基础::FastAPI",
+      "AI智能体::开发基础::LangChain",
+      "AI智能体::开发基础::Python",
+      "AI智能体::开发基础::流式接口",
+      "AI智能体::本地模型",
+      "宁企通·工程架构图",
+      "宁企通·工程架构图::01 全景与总体架构",
+      "宁企通·工程架构图::02 后端调用关系与跨服务地址",
+      "宁企通·工程架构图::03 统一认证与 SSO 链路",
+      "宁企通·工程架构图::04 人才政策模块设计",
+      "宁企通·工程架构图::05 工程清单与本地部署坑",
+      "开发基础::01-后端::F10基础",
+      "开发基础::01-后端::F9基础",
+      "管团队::AI工具::AI开发规则"
+    ],
+    "removed_names_sample": [
+      "AI智能体::04-智能体::开发基础",
+      "AI智能体::04-智能体::开发基础::FastAPI",
+      "AI智能体::04-智能体::开发基础::LangChain",
+      "AI智能体::04-智能体::开发基础::Python",
+      "AI智能体::04-智能体::开发基础::流式接口",
+      "AI智能体::开发基础::本地模型",
+      "业务专家::01-通办::数字人",
+      "业务专家::企业商城",
+      "关注项目::青海政务::不同用户角色功能详解",
+      "开发基础::01-后端::Spring::注解",
+      "开发基础::01-后端::元数据"
+    ],
+    "same_did_renamed_or_removed_count": 12,
+    "same_did_renamed_or_removed": [
+      {
+        "did": 1797728753318,
+        "change": "renamed_or_moved",
+        "old_name": "AI智能体::04-智能体::开发基础",
+        "new_name": "AI智能体::开发基础"
+      },
+      {
+        "did": 1796357880433,
+        "change": "renamed_or_moved",
+        "old_name": "AI智能体::04-智能体::开发基础::FastAPI",
+        "new_name": "AI智能体::开发基础::FastAPI"
+      },
+      {
+        "did": 1796717186225,
+        "change": "renamed_or_moved",
+        "old_name": "AI智能体::04-智能体::开发基础::LangChain",
+        "new_name": "AI智能体::开发基础::LangChain"
+      },
+      {
+        "did": 1796357602016,
+        "change": "renamed_or_moved",
+        "old_name": "AI智能体::04-智能体::开发基础::Python",
+        "new_name": "AI智能体::开发基础::Python"
+      },
+      {
+        "did": 1797728611812,
+        "change": "renamed_or_moved",
+        "old_name": "AI智能体::04-智能体::开发基础::流式接口",
+        "new_name": "AI智能体::开发基础::流式接口"
+      },
+      {
+        "did": 1797728999199,
+        "change": "removed_from_decks_table",
+        "old_name": "AI智能体::开发基础",
+        "new_name": null
+      },
+      {
+        "did": 1796558656591,
+        "change": "renamed_or_moved",
+        "old_name": "AI智能体::开发基础::本地模型",
+        "new_name": "AI智能体::本地模型"
+      },
+      {
+        "did": 1797583624176,
+        "change": "removed_from_decks_table",
+        "old_name": "业务专家::01-通办::数字人",
+        "new_name": null
+      },
+      {
+        "did": 1796442987336,
+        "change": "removed_from_decks_table",
+        "old_name": "业务专家::企业商城",
+        "new_name": null
+      },
+      {
+        "did": 1798332784798,
+        "change": "removed_from_decks_table",
+        "old_name": "关注项目::青海政务::不同用户角色功能详解",
+        "new_name": null
+      },
+      {
+        "did": 1798269621490,
+        "change": "removed_from_decks_table",
+        "old_name": "开发基础::01-后端::Spring::注解",
+        "new_name": null
+      },
+      {
+        "did": 1798269911773,
+        "change": "removed_from_decks_table",
+        "old_name": "开发基础::01-后端::元数据",
+        "new_name": null
+      }
+    ]
+  },
+  "missing_did_recovery": {
+    "missing_did_values_count": 22,
+    "missing_did_cards_total": 452,
+    "duplicate_cards_in_existing_decks_total": 73,
+    "non_duplicate_cards_to_recover_total": 379,
+    "found_in_at_least_one_snapshot": 0,
+    "not_found_in_any_snapshot": 22,
+    "by_did": [
+      {
+        "missing_did": 1798435571355,
+        "created_at_from_did_ms": "2026-12-28 13:26:11",
+        "card_count": 80,
+        "distinct_notes": 80,
+        "duplicate_cards_in_existing_decks": 0,
+        "non_duplicate_cards_to_recover": 80,
+        "last_known_deck_name": "",
+        "found_in_n_snapshots": 0,
+        "seen_in_snapshots": [],
+        "sample_questions": [
+          "问答题 《项目需求调研规范》的目的是什么，适用于哪些团队？ 专题图：项目经理规范·需求阶段精读——一图看懂本专题的板块与核心概念",
+          "问答题 项目经理/业务顾问在调研过程中的核心职责有哪些？",
+          "填空题 我方调研团队建议针对每批次用户对象调研保持{{c1::2人以上}}，确保需求得到有效理解与记录。"
+        ]
+      },
+      {
+        "missing_did": 1798344441172,
+        "created_at_from_did_ms": "2026-12-27 12:07:21",
+        "card_count": 72,
+        "distinct_notes": 72,
+        "duplicate_cards_in_existing_decks": 0,
+        "non_duplicate_cards_to_recover": 72,
+        "last_known_deck_name": "",
+        "found_in_n_snapshots": 0,
+        "seen_in_snapshots": [],
+        "sample_questions": [
+          "问答题 作为中级开发，如何在三分钟内画清宁企通数据埋点的全链路？",
+          "问答题 评审时如何解释 visit_behavior_log 里的记录数与政策 hits 不是一个口径？",
+          "单选题 访问行为日志的 JSON 上报入口，请求体结构是？ A. {token, params:{module, visitmethod, east, west}} B. {params:{module}, token 放请求头} C. 表"
+        ]
+      },
+      {
+        "missing_did": 1798344839012,
+        "created_at_from_did_ms": "2026-12-27 12:13:59",
+        "card_count": 72,
+        "distinct_notes": 72,
+        "duplicate_cards_in_existing_decks": 72,
+        "non_duplicate_cards_to_recover": 0,
+        "last_known_deck_name": "",
+        "found_in_n_snapshots": 0,
+        "seen_in_snapshots": [],
+        "sample_questions": [
+          "单选题 京通小程序 `app.json` 的主包 `pages` 一共注册了几个页面？ A. 2 个 B. 3 个 C. 4 个 D. 5 个",
+          "单选题 关于工程体量与读码重点，下列哪项符合源码实测？ A. utils 只有几个工具函数，不需要重点阅读 B. utils 33 个文件 7702 行，是请求/登录/跳转/埋点的事实框架 C. components 有上百个业务组件，应优",
+          "单选题 同一仓库混编四类代码，下列哪组配对正确？ A. 手写原生页面与 Taro 编译产物是同一类源码 B. Taro 编译产物可直接在仓库里改业务逻辑 C. 插件双形态是 miniprogram_npm 单文件与根目录展开源码并存 D. "
+        ]
+      },
+      {
+        "missing_did": 1798434765835,
+        "created_at_from_did_ms": "2026-12-28 13:12:45",
+        "card_count": 36,
+        "distinct_notes": 36,
+        "duplicate_cards_in_existing_decks": 0,
+        "non_duplicate_cards_to_recover": 36,
+        "last_known_deck_name": "",
+        "found_in_n_snapshots": 0,
+        "seen_in_snapshots": [],
+        "sample_questions": [
+          "问答题 《美观度测试及上线规范》的管控目的是什么？ 专题图：美观度测试及上线规范——一图看懂本专题的板块与核心概念",
+          "问答题 产品类哪些版本需要做美观度测试、哪些可由产品经理评估？",
+          "判断题 判断：产品的“版本补丁”类升级一律免做美观度测试。"
+        ]
+      },
+      {
+        "missing_did": 1798435748674,
+        "created_at_from_did_ms": "2026-12-28 13:29:08",
+        "card_count": 30,
+        "distinct_notes": 30,
+        "duplicate_cards_in_existing_decks": 0,
+        "non_duplicate_cards_to_recover": 30,
+        "last_known_deck_name": "",
+        "found_in_n_snapshots": 0,
+        "seen_in_snapshots": [],
+        "sample_questions": [
+          "问答题 《移动项目建设工作规范》的正文实际来自哪里？ 专题图：移动项目建设工作规范——一图看懂本专题的板块与核心概念",
+          "填空题 《移动项目建设工作指南》2.4.0 版（2022/09/25）补充了{{c1::集成开发平台打包与安全加固}}等内容。",
+          "问答题 这部规范约束谁，主要规定了哪四类内容？"
+        ]
+      },
+      {
+        "missing_did": 1798344713483,
+        "created_at_from_did_ms": "2026-12-27 12:11:53",
+        "card_count": 13,
+        "distinct_notes": 13,
+        "duplicate_cards_in_existing_decks": 0,
+        "non_duplicate_cards_to_recover": 13,
+        "last_known_deck_name": "",
+        "found_in_n_snapshots": 0,
+        "seen_in_snapshots": [],
+        "sample_questions": [
+          "问答题 离任干部工作经历修改为什么要区分“直改”与“提交审核”？ 源码截图：ZgeqResumeReviewServiceImpl.java，L156-173 updateResume 的在职直改/离任转审核分流。",
+          "填空题 工作经历审核主链是 PENDING ⇄ REJECTED，审核通过后状态变为 {{c1::APPROVED}}，此后不可再流转。",
+          "单选题 下列哪条状态流转不符合 ZGEQ 工作经历审核设计？ A. PENDING → APPROVED B. PENDING → REJECTED → PENDING C. PENDING → WITHDRAWN D. APPROVED "
+        ]
+      },
+      {
+        "missing_did": 1798344713481,
+        "created_at_from_did_ms": "2026-12-27 12:11:53",
+        "card_count": 12,
+        "distinct_notes": 12,
+        "duplicate_cards_in_existing_decks": 0,
+        "non_duplicate_cards_to_recover": 12,
+        "last_known_deck_name": "",
+        "found_in_n_snapshots": 0,
+        "seen_in_snapshots": [],
+        "sample_questions": [
+          "问答题 ZGEQ 前后端约定的五个统一是什么？",
+          "问答题 后端 parseParams 取不到参数，最常见原因是什么？",
+          "单选题 用 curl 直接调保存接口，返回“params参数不能为空”，最优先检查哪一项？ A. 请求体是否包了 params 字段 B. 是否缺少 Bearer token C. 前端是否解包了 custom D. 浏览器是否缓存了旧页面"
+        ]
+      },
+      {
+        "missing_did": 1798344713482,
+        "created_at_from_did_ms": "2026-12-27 12:11:53",
+        "card_count": 12,
+        "distinct_notes": 12,
+        "duplicate_cards_in_existing_decks": 0,
+        "non_duplicate_cards_to_recover": 12,
+        "last_known_deck_name": "",
+        "found_in_n_snapshots": 0,
+        "seen_in_snapshots": [],
+        "sample_questions": [
+          "问答题 条件查询为什么用 SQL 占位符而不是拼接字符串？ 源码截图：ZgeqBudgetInServiceService.java，L30-43 与 L64-76 的参数化删除与批量插入 SQL。",
+          "问答题 批量写为什么优先于循环里逐条 insert/update？",
+          "问答题 调岗方法抛异常后，为什么 Controller 捕获了也能回滚？ 源码截图：ZgeqOrgStructureRestController.java，L2520-2556 在事务方法外层捕获 IllegalArgumentExcept"
+        ]
+      },
+      {
+        "missing_did": 1798344713484,
+        "created_at_from_did_ms": "2026-12-27 12:11:53",
+        "card_count": 12,
+        "distinct_notes": 12,
+        "duplicate_cards_in_existing_decks": 0,
+        "non_duplicate_cards_to_recover": 12,
+        "last_known_deck_name": "",
+        "found_in_n_snapshots": 0,
+        "seen_in_snapshots": [],
+        "sample_questions": [
+          "问答题 ZGEQ 的权限分哪三层，哪一层必须在后端兜底？",
+          "问答题 为什么不能通过请求体把当前角色改成旗管理员？",
+          "判断题 判断： isSuperAdmin() 的实现按注释所写的 superadmin 判断角色名。"
+        ]
+      },
+      {
+        "missing_did": 1798344713485,
+        "created_at_from_did_ms": "2026-12-27 12:11:53",
+        "card_count": 12,
+        "distinct_notes": 12,
+        "duplicate_cards_in_existing_decks": 0,
+        "non_duplicate_cards_to_recover": 12,
+        "last_known_deck_name": "",
+        "found_in_n_snapshots": 0,
+        "seen_in_snapshots": [],
+        "sample_questions": [
+          "问答题 薪酬金额为什么用 BigDecimal ，精度口径有什么隐患？",
+          "问答题 月度与年度核算的基数、绩效、补贴各怎么算？ 源码截图：ZgeqSalaryCalcService.java，L145-178 calculateOne 的月度/年度分支与金额写入。",
+          "填空题 年度核算中，年度补贴等于 allowance 乘以 {{c1::12}}。"
+        ]
+      },
+      {
+        "missing_did": 1798344713486,
+        "created_at_from_did_ms": "2026-12-27 12:11:53",
+        "card_count": 12,
+        "distinct_notes": 12,
+        "duplicate_cards_in_existing_decks": 0,
+        "non_duplicate_cards_to_recover": 12,
+        "last_known_deck_name": "",
+        "found_in_n_snapshots": 0,
+        "seen_in_snapshots": [],
+        "sample_questions": [
+          "问答题 前端路由没有前置守卫，会带来什么影响？ 页面复刻（静态）：工作计划页面，路由可直接进入，页面权限依赖后端接口而非路由守卫。",
+          "单选题 页面请求列表接口提示找不到地址，第一步最应检查什么？ A. 数据库是否有数据 B. VITE_API_BASE_URL 、contextPath 与后端路径注解 C. 按钮的 v-if 公式 D. 导出接口是否设置 blob",
+          "问答题 前端 checkUserRole 与按钮公式如何配合？ 页面复刻（静态）：旗管理员视角工作经历审核页，通过/驳回按钮仅在旗管理员且待审核时显示。"
+        ]
+      },
+      {
+        "missing_did": 1798344713480,
+        "created_at_from_did_ms": "2026-12-27 12:11:53",
+        "card_count": 11,
+        "distinct_notes": 11,
+        "duplicate_cards_in_existing_decks": 0,
+        "non_duplicate_cards_to_recover": 11,
+        "last_known_deck_name": "",
+        "found_in_n_snapshots": 0,
+        "seen_in_snapshots": [],
+        "sample_questions": [
+          "问答题 ZGEQ 为什么不能按标准 Spring Boot jar 启动？",
+          "问答题 ZGEQ 中 @Component 与 @Autowired 各承担什么角色？",
+          "判断题 判断：Controller 与 Service 默认是单例 Bean，因此可以把当前请求的用户对象存到成员变量里复用。"
+        ]
+      },
+      {
+        "missing_did": 1798344800753,
+        "created_at_from_did_ms": "2026-12-27 12:13:20",
+        "card_count": 8,
+        "distinct_notes": 8,
+        "duplicate_cards_in_existing_decks": 0,
+        "non_duplicate_cards_to_recover": 8,
+        "last_known_deck_name": "",
+        "found_in_n_snapshots": 0,
+        "seen_in_snapshots": [],
+        "sample_questions": [
+          "问答题 中级开发能力考核的六维能力模型是什么？ 专题图：宁企通H5-中级开发能力考核通关（自绘）——能力模型、答题框架与四工程考点一图看懂",
+          "问答题 面对“登录页复刻图”这类页面题，应按什么顺序把页面现象对应到代码？ 页面复刻（静态）：D 端登录页——账号/密码/图形验证码表单、协议勾选与登录按钮",
+          "问答题 场景问答题与排障题的答题模板是什么？"
+        ]
+      },
+      {
+        "missing_did": 1798344800754,
+        "created_at_from_did_ms": "2026-12-27 12:13:20",
+        "card_count": 8,
+        "distinct_notes": 8,
+        "duplicate_cards_in_existing_decks": 0,
+        "non_duplicate_cards_to_recover": 8,
+        "last_known_deck_name": "",
+        "found_in_n_snapshots": 0,
+        "seen_in_snapshots": [],
+        "sample_questions": [
+          "单选题 需要修改公共上传工具以修复线上问题，正确做法是？ A. 只改 A 端，其它端不用管 B. 四工程分别核对并同步各自副本 C. 只改 D 端会自动同步全部工程 D. 删除各端缓存让代码生效",
+          "问答题 四工程配置根地址分别如何注入，排障时先确认什么？",
+          "判断题 判断：四工程的 utils/storage.js 是完整的全局状态管理，带过期时间、容量上限和跨标签页同步。"
+        ]
+      },
+      {
+        "missing_did": 1798344800755,
+        "created_at_from_did_ms": "2026-12-27 12:13:20",
+        "card_count": 8,
+        "distinct_notes": 8,
+        "duplicate_cards_in_existing_decks": 0,
+        "non_duplicate_cards_to_recover": 8,
+        "last_known_deck_name": "",
+        "found_in_n_snapshots": 0,
+        "seen_in_snapshots": [],
+        "sample_questions": [
+          "问答题 接口请求体有哪两种主流包裹体，isAutoProxy 分别如何配置？",
+          "单选题 接口返回 HTTP 200，但业务失败时应依据哪个字段判定？ A. 只看 HTTP 200 B. 只看 status.text C. 先看 status.code，再看 custom.code === 1 D. 看响应头长度",
+          "代码题 A 端 request.js 的 defaultSettings 中哪些默认项决定了请求与判错行为？ javascript 二级页面H5包/ejs.m8.zwfw.appnqt/src/utils/request.js:11-42 "
+        ]
+      },
+      {
+        "missing_did": 1798344800756,
+        "created_at_from_did_ms": "2026-12-27 12:13:20",
+        "card_count": 8,
+        "distinct_notes": 8,
+        "duplicate_cards_in_existing_decks": 0,
+        "non_duplicate_cards_to_recover": 8,
+        "last_known_deck_name": "",
+        "found_in_n_snapshots": 0,
+        "seen_in_snapshots": [],
+        "sample_questions": [
+          "问答题 四工程页面数据传递共有哪五种通道及各自适用场景？",
+          "代码题 D 端登录成功后写入什么并如何返回，失败分支如何处理？ javascript app首页卡片/ejs.m8.zwfw.cst/src/pages/login_tel/login_tel.vue:200-242 长行可左右滑动 200",
+          "问答题 D 端 token 双轨问题是什么，会导致什么现象？ 页面复刻（静态）：D 端登录页——账号/密码/图形验证码表单、协议勾选与登录按钮"
+        ]
+      },
+      {
+        "missing_did": 1798344800757,
+        "created_at_from_did_ms": "2026-12-27 12:13:20",
+        "card_count": 8,
+        "distinct_notes": 8,
+        "duplicate_cards_in_existing_decks": 0,
+        "non_duplicate_cards_to_recover": 8,
+        "last_known_deck_name": "",
+        "found_in_n_snapshots": 0,
+        "seen_in_snapshots": [],
+        "sample_questions": [
+          "问答题 宁企通四工程的列表实现有哪四种形态，D 端为何读不到组件源码？",
+          "问答题 minirefresh.vue 的模板由哪两个 Vant 组件组成，各自负责什么？",
+          "填空题 A 端 minirefresh.vue 的 upOffset 默认是 {{c1::'300'}}，initPageIndex 默认是 0。"
+        ]
+      },
+      {
+        "missing_did": 1798344800758,
+        "created_at_from_did_ms": "2026-12-27 12:13:20",
+        "card_count": 8,
+        "distinct_notes": 8,
+        "duplicate_cards_in_existing_decks": 1,
+        "non_duplicate_cards_to_recover": 7,
+        "last_known_deck_name": "",
+        "found_in_n_snapshots": 0,
+        "seen_in_snapshots": [],
+        "sample_questions": [
+          "问答题 D 端人才申报表单如何初始化 token、办件标识和申报前置判断？ 页面复刻（静态）：D 端人才申报业务表单——补正提示、iframe 电子表单区域与保存申报/下一步",
+          "代码题 D 端人才申报如何通过 msgtype 分派 iframe 表单消息？ javascript app首页卡片/ejs.m8.zwfw.cst/src/pages/talentapply/form.vue:242-293 长行可左右滑",
+          "问答题 申报表单点“下一步”没反应，应优先检查哪三处？"
+        ]
+      },
+      {
+        "missing_did": 1798344800759,
+        "created_at_from_did_ms": "2026-12-27 12:13:20",
+        "card_count": 8,
+        "distinct_notes": 8,
+        "duplicate_cards_in_existing_decks": 0,
+        "non_duplicate_cards_to_recover": 8,
+        "last_known_deck_name": "",
+        "found_in_n_snapshots": 0,
+        "seen_in_snapshots": [],
+        "sample_questions": [
+          "代码题 D 端资讯详情 updated 中如何对富文本图片和表格做移动端适配？ javascript app首页卡片/ejs.m8.zwfw.cst/src/pages/news/news_detail.vue:95-125 长行可左右滑动",
+          "代码题 A 端政策详情如何下载附件、为什么监听前要先 removeEventListener？ javascript 二级页面H5包/ejs.m8.zwfw.appnqt/src/pages/policy/policy_supermarke",
+          "问答题 D 端资讯附件与 A 端政策附件下载策略有何不同，排障先看什么？ 页面复刻（静态）：D 端资讯详情页——标题、正文富文本与附件下载列表"
+        ]
+      },
+      {
+        "missing_did": 1798344800760,
+        "created_at_from_did_ms": "2026-12-27 12:13:20",
+        "card_count": 8,
+        "distinct_notes": 8,
+        "duplicate_cards_in_existing_decks": 0,
+        "non_duplicate_cards_to_recover": 8,
+        "last_known_deck_name": "",
+        "found_in_n_snapshots": 0,
+        "seen_in_snapshots": [],
+        "sample_questions": [
+          "问答题 D 端搜索联想存在什么 XSS 风险，正确修复方式是什么？",
+          "问答题 代码里有哪些令牌暴露面，应如何整改？",
+          "判断题 判断：退出登录时使用 localStorage.clear 和 sessionStorage.clear 是精确清理，不会影响其它模块。"
+        ]
+      },
+      {
+        "missing_did": 1798344800761,
+        "created_at_from_did_ms": "2026-12-27 12:13:20",
+        "card_count": 8,
+        "distinct_notes": 8,
+        "duplicate_cards_in_existing_decks": 0,
+        "non_duplicate_cards_to_recover": 8,
+        "last_known_deck_name": "",
+        "found_in_n_snapshots": 0,
+        "seen_in_snapshots": [],
+        "sample_questions": [
+          "问答题 针对 D 端登录后偶发提示未登录、宿主带 token 进入首页又显示未登录，应如何做兼容改造？",
+          "问答题 综合改造题：D 端搜索联想输入即请求且存在 HTML 注入风险，应如何设计改造方案？",
+          "问答题 综合改造题：列表网络抖动后整屏清空并显示“没有更多”，应如何设计修复方案？"
+        ]
+      },
+      {
+        "missing_did": 1798344713479,
+        "created_at_from_did_ms": "2026-12-27 12:11:53",
+        "card_count": 6,
+        "distinct_notes": 6,
+        "duplicate_cards_in_existing_decks": 0,
+        "non_duplicate_cards_to_recover": 6,
+        "last_known_deck_name": "",
+        "found_in_n_snapshots": 0,
+        "seen_in_snapshots": [],
+        "sample_questions": [
+          "问答题 这套考核要建立哪四层能力？",
+          "问答题 中级开发考核题应按哪三步作答？",
+          "问答题 ZGEQ 后端是哪三个子工程、以什么形态运行？"
+        ]
+      }
+    ],
+    "detail_csv": "docs/05-测试/附件-分类规则v3-2026-12-28/孤儿牌组卡-恢复线索明细.csv"
+  },
+  "history_backup_health": [
+    {
+      "run_id": "20261227-160940-15e26",
+      "created_at": "2026-12-27 16:09:40",
+      "finished_at": "2026-12-27 16:09:57",
+      "rule_set_name": "示例：按分类前缀与专题关键词归类",
+      "include_children": false,
+      "scanned_notes": 248620,
+      "planned_notes": 6709,
+      "planned_cards": 6714,
+      "done_cards": 6714,
+      "failed_cards": 0,
+      "status": "success",
+      "verified": true,
+      "verify_summary": "校验通过：6714 张卡片全部位于目标牌组，调度字段零变化，笔记 248927/卡片 249604 总数不变",
+      "sync_after": true,
+      "sync_ok": true,
+      "rolled_back": false,
+      "recorded_backup_dir": "/Users/lilin/Soft/备份anki/classify/20261227-160940-15e26",
+      "recorded_snapshot_exists": false,
+      "alternate_dirs_found": [],
+      "verifiable_or_rollbackable_by_current_button": false
+    },
+    {
+      "run_id": "20261227-204819-06e94",
+      "created_at": "2026-12-27 20:48:19",
+      "finished_at": "2026-12-27 20:48:20",
+      "rule_set_name": "示例：按分类前缀与专题关键词归类",
+      "include_children": true,
+      "scanned_notes": 249121,
+      "planned_notes": 58,
+      "planned_cards": 58,
+      "done_cards": 58,
+      "failed_cards": 0,
+      "status": "success",
+      "verified": true,
+      "verify_summary": "校验通过：58 张卡片全部位于目标牌组，调度字段零变化，笔记 249428/卡片 250105 总数不变",
+      "sync_after": true,
+      "sync_ok": true,
+      "rolled_back": false,
+      "recorded_backup_dir": "/Users/lilin/Soft/备份anki/classify/20261227-204819-06e94",
+      "recorded_snapshot_exists": false,
+      "alternate_dirs_found": [],
+      "verifiable_or_rollbackable_by_current_button": false
+    },
+    {
+      "run_id": "20261228-080426-91662",
+      "created_at": "2026-12-28 08:04:26",
+      "finished_at": "2026-12-28 08:04:31",
+      "rule_set_name": "精准归类 v2（抽样校准）",
+      "include_children": true,
+      "scanned_notes": 249616,
+      "planned_notes": 191,
+      "planned_cards": 191,
+      "done_cards": 191,
+      "failed_cards": 0,
+      "status": "success",
+      "verified": true,
+      "verify_summary": "校验通过：191 张卡片全部位于目标牌组，调度字段零变化，笔记 249923/卡片 250600 总数不变",
+      "sync_after": true,
+      "sync_ok": true,
+      "rolled_back": false,
+      "recorded_backup_dir": "/Users/lilin/Soft/备份anki/classify/20261228-080426-91662",
+      "recorded_snapshot_exists": false,
+      "alternate_dirs_found": [],
+      "verifiable_or_rollbackable_by_current_button": false
+    }
+  ],
+  "reference_full_backups": [
+    {
+      "path": "/Volumes/SanDis1TB/anki笔记/90-备份/20261228-152554/collection.anki2",
+      "mtime": "2026-12-28T15:25:18.169625+08:00",
+      "bytes": 339161088
+    },
+    {
+      "path": "/Volumes/SanDis1TB/anki笔记/90-备份/20261228-164027/collection.anki2",
+      "mtime": "2026-12-28T16:30:25.161873+08:00",
+      "bytes": 339275776
+    },
+    {
+      "path": "/Volumes/SanDis1TB/anki笔记/90-备份/20261228-193109/collection.anki2",
+      "mtime": "2026-12-28T19:25:37.881272+08:00",
+      "bytes": 340205568
+    },
+    {
+      "path": "/Volumes/SanDis1TB/anki笔记/99-工具/anki_redeck/backup/live_20261227-104245/collection.anki2",
+      "mtime": "2026-12-27T10:42:47.021994+08:00",
+      "bytes": 322072576
+    },
+    {
+      "path": "/Volumes/SanDis1TB/anki笔记/99-工具/anki_redeck/backup/live_20261227-112710_stage1/collection.anki2",
+      "mtime": "2026-12-27T11:27:11.846161+08:00",
+      "bytes": 323125248
+    },
+    {
+      "path": "/Volumes/SanDis1TB/anki笔记/99-工具/anki_redeck/backup/live_20261227-112737_stage2/collection.anki2",
+      "mtime": "2026-12-27T11:27:38.841100+08:00",
+      "bytes": 323182592
+    },
+    {
+      "path": "/Volumes/SanDis1TB/anki笔记/99-工具/anki_redeck/backup/live_20261227-113237_stage3/collection.anki2",
+      "mtime": "2026-12-27T11:32:38.286181+08:00",
+      "bytes": 323182592
+    },
+    {
+      "path": "/Volumes/SanDis1TB/anki笔记/99-工具/anki_redeck/backup/live_20261227-114308_v6/collection.anki2",
+      "mtime": "2026-12-27T11:43:09.274928+08:00",
+      "bytes": 323321856
+    },
+    {
+      "path": "/Volumes/SanDis1TB/anki笔记/99-工具/anki_redeck/backup/live_20261227_1028/collection.anki2",
+      "mtime": "2026-12-27T10:27:37.980772+08:00",
+      "bytes": 322011136
+    },
+    {
+      "path": "/Volumes/SanDis1TB/anki笔记/99-工具/anki_redeck/backup/live_after_20261227-104730/collection.anki2",
+      "mtime": "2026-12-27T10:48:00.533130+08:00",
+      "bytes": 322740224
+    },
+    {
+      "path": "/Volumes/SanDis1TB/anki笔记/99-工具/anki_redeck/backup/raw_20261227-0931/collection.anki2",
+      "mtime": "2026-12-27T09:31:57.590358+08:00",
+      "bytes": 321744896
+    },
+    {
+      "path": "/Volumes/SanDis1TB/anki笔记/99-工具/anki_redeck/backup_before_classify_ui_test_20261227/collection.anki2",
+      "mtime": "2026-12-27T14:57:02.950803+08:00",
+      "bytes": 328933376
+    }
+  ]
+}

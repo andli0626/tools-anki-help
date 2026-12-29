@@ -1,0 +1,352 @@
+warning: unused import: `BTreeMap`
+  --> src/optimize/cleanup.rs:13:24
+   |
+13 | use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+   |                        ^^^^^^^^
+   |
+   = note: `#[warn(unused_imports)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> src/classify/apply.rs:965:9
+    |
+965 |     let mut record = RunRecord {
+    |         ----^^^^^^
+    |         |
+    |         help: remove this `mut`
+    |
+    = note: `#[warn(unused_mut)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `q_idx` is never read
+   --> src/classify/engine.rs:246:36
+    |
+246 |     let mut q_idx: Option<usize> = None;
+    |                                    ^^^^ this value is reassigned later and never used
+...
+297 |         q_idx = content.first().copied();
+    |         -------------------------------- `q_idx` is overwritten here before the previous value is read
+    |
+    = note: `#[warn(unused_assignments)]` (part of `#[warn(unused)]`) on by default
+
+warning: value assigned to `a_idx` is never read
+   --> src/classify/engine.rs:247:36
+    |
+247 |     let mut a_idx: Option<usize> = None;
+    |                                    ^^^^ this value is reassigned later and never used
+...
+298 |         a_idx = content.get(1).copied();
+    |         ------------------------------- `a_idx` is overwritten here before the previous value is read
+
+warning: variable does not need to be mutable
+   --> src/classify/engine.rs:797:13
+    |
+797 | ...   let mut fail = |label: String| RuleCheck { matched: false, excluded: false, exclude_hit: None, reason: label, signals: Vec::n...
+    |           ----^^^^
+    |           |
+    |           help: remove this `mut`
+
+warning: variable does not need to be mutable
+   --> src/classify/ledger.rs:599:9
+    |
+599 |     let mut flush = |nid: i64, cards: &mut Vec<(i64, i64)>, pairs: &mut Vec<(i64, String, String)>| {
+    |         ----^^^^^
+    |         |
+    |         help: remove this `mut`
+
+warning: unused variable: `target_md5`
+   --> src/styles/template_ops.rs:285:32
+    |
+285 |     let (asset_id, target_css, target_md5) = current_target()?;
+    |                                ^^^^^^^^^^ help: if this is intentional, prefix it with an underscore: `_target_md5`
+    |
+    = note: `#[warn(unused_variables)]` (part of `#[warn(unused)]`) on by default
+
+warning: variable does not need to be mutable
+   --> src/sync_server.rs:152:13
+    |
+152 |         let mut url = normalize_service_url(
+    |             ----^^^
+    |             |
+    |             help: remove this `mut`
+
+warning: function `execute_headless` is never used
+    --> src/classify/apply.rs:1055:21
+     |
+1055 | pub(crate) async fn execute_headless(req: ExecuteRequest) -> Result<RunRecord, String> {
+     |                     ^^^^^^^^^^^^^^^^
+     |
+     = note: `#[warn(dead_code)]` (part of `#[warn(unused)]`) on by default
+
+warning: function `rollback_headless` is never used
+    --> src/classify/apply.rs:1065:21
+     |
+1065 | pub(crate) async fn rollback_headless(
+     |                     ^^^^^^^^^^^^^^^^^
+
+warning: method `matches` is never used
+   --> src/classify/engine.rs:789:19
+    |
+772 | impl NoteCtx {
+    | ------------ method in this implementation
+...
+789 |     pub(crate) fn matches(&self, c: &CompiledRule) -> bool {
+    |                   ^^^^^^^
+
+warning: fields `rule_pack_hash` and `parser_version` are never read
+   --> src/classify/engine.rs:984:5
+    |
+971 | struct PreviewAcc<'a> {
+    |        ---------- fields in this struct
+...
+984 |     rule_pack_hash: &'a str,
+    |     ^^^^^^^^^^^^^^
+985 |     parser_version: &'a str,
+    |     ^^^^^^^^^^^^^^
+
+warning: function `build_preview_on_conn` is never used
+    --> src/classify/engine.rs:1305:15
+     |
+1305 | pub(crate) fn build_preview_on_conn(
+     |               ^^^^^^^^^^^^^^^^^^^^^
+
+warning: constant `CACHE_DECISION_KEEP` is never used
+  --> src/classify/ledger.rs:31:18
+   |
+31 | pub(crate) const CACHE_DECISION_KEEP: &str = "keep";
+   |                  ^^^^^^^^^^^^^^^^^^^
+
+warning: function `load_map` is never used
+   --> src/classify/ledger.rs:208:15
+    |
+208 | pub(crate) fn load_map() -> Result<HashMap<i64, String>, String> {
+    |               ^^^^^^^^
+
+warning: function `delete_run` is never used
+   --> src/classify/ledger.rs:569:15
+    |
+569 | pub(crate) fn delete_run(run_id: &str) -> Result<usize, String> {
+    |               ^^^^^^^^^^
+
+warning: field `raw_len` is never read
+   --> src/optimize/inline_media.rs:189:5
+    |
+186 | struct Resolved {
+    |        -------- field in this struct
+...
+189 |     raw_len: usize,
+    |     ^^^^^^^
+    |
+    = note: `Resolved` has derived impls for the traits `Clone` and `Debug`, but these are intentionally ignored during dead code analysis
+
+warning: function `skip_summary` is never used
+   --> src/optimize/inline_media.rs:564:8
+    |
+564 | pub fn skip_summary(stats: &[InlineSkipStat]) -> String {
+    |        ^^^^^^^^^^^^
+
+warning: function `read_all_types_and_totals` is never used
+   --> src/styles/template_ops.rs:180:4
+    |
+180 | fn read_all_types_and_totals() -> Result<(Vec<TypeInfo>, HashMap<i64, i64>), String> {
+    |    ^^^^^^^^^^^^^^^^^^^^^^^^^
+
+warning: `anki-deck-manager` (bin "anki-deck-manager" test) generated 19 warnings (run `cargo fix --bin "anki-deck-manager" -p anki-deck-manager --tests` to apply 6 suggestions)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.51s
+     Running unittests src/main.rs (target/debug/deps/anki_deck_manager-8b49696f20b783d7)
+
+running 193 tests
+test anki::ankiconnect_config_tests::reads_custom_ankiconnect_port_and_defaults ... ok
+test anki::sync_error_tests::detects_ankiconnect_unsupported_action ... ok
+test anki::sync_error_tests::editor_conflict_becomes_actionable_chinese_hint ... ok
+test anki::sync_error_tests::other_sync_errors_keep_original_detail ... ok
+test anki::tests::clear_all_removes_backups_and_logs_only ... ok
+test anki::tests::clear_all_removes_optimize_backups ... ok
+test anki::tests::normalize_backup_dir_handles_quotes_tilde_and_trailing_sep ... ok
+test anki::tests::platform_default_is_derived_from_home_not_hardcoded_user ... ok
+test anki::tests::prune_backups_counts_root_and_optimize_together ... ok
+test anki::tests::prune_backups_keeps_all_when_under_limit ... ok
+test anki::tests::prune_backups_keeps_newest_configured_copies ... ok
+test anki::tests::prune_backups_removes_empty_optimize_dir_but_keeps_its_files ... ok
+test anki::tests::prune_logs_keeps_recent_and_unparsable_lines ... ok
+test anki::tests::resolve_backup_root_priority_env_over_custom_over_default ... ok
+test anki::tests::settings_default_without_backup_dir_does_not_auto_bind_path ... ok
+test builtin_sync::tests::apply_defaults_dedupes_existing_with_normalized_url_and_case ... ok
+test builtin_sync::tests::apply_defaults_keeps_existing_and_prepends_missing ... ok
+test builtin_sync::tests::apply_defaults_seeds_both_with_preferred_first ... ok
+test builtin_sync::tests::builtin_matching_is_strict_on_url_and_username ... ok
+test builtin_sync::tests::default_password_only_resolves_for_builtin_targets ... ok
+test builtin_sync::tests::deleted_default_does_not_resurrect_after_seeded ... ok
+test builtin_sync::tests::serialized_settings_never_contains_builtin_password ... ok
+test classify::apply::tests::build_effective_job_honors_approved_subset_overrides_and_keep ... ok
+test classify::apply::tests::cids_match_plan_ignores_order_but_detects_changes ... ok
+test classify::apply::tests::history_health_relink_and_cleanup_only_rolled_back_under_root_beyond_keep ... ok
+test classify::engine::tests::decide_target_guards_against_subtree_downgrade ... ok
+test classify::engine::tests::extracts_category_from_html_and_plain_text ... ok
+test classify::engine::tests::field_aware_falls_back_when_names_mismatch ... ok
+test classify::engine::tests::field_aware_parsing_skips_category_first_field_without_names ... ok
+test classify::engine::tests::field_aware_parsing_uses_field_names ... ok
+test classify::engine::tests::load_field_names_falls_back_to_col_models_json ... ok
+test classify::engine::tests::load_field_names_prefers_fields_table_over_empty_col_models ... ok
+test classify::engine::tests::picks_question_answer_and_single_field ... ok
+test classify::engine::tests::preview_v2_honors_locked_ledger_and_external_move_detection ... ok
+test classify::engine::tests::production_preview_v2_pools_multicard_crossdeck_protection_and_source_axis ... ok
+test classify::engine::tests::rich_parsing_prefers_answer_field_and_keeps_body_meta_words ... ok
+test classify::engine::tests::rich_parsing_separates_stem_inline_and_multiline_options ... ok
+test classify::engine::tests::rule_skip_ledger_semantics ... ok
+test classify::engine::tests::schema_v2_rule_test_uses_production_semantics_and_excludes_with_trace ... ok
+test classify::engine::tests::strips_html_and_entities ... ok
+test classify::engine::tests::strips_trailing_meta_from_answer ... ok
+test classify::ledger::tests::cache_scan_is_filtered_by_rule_pack_and_parser_version ... ok
+test classify::ledger::tests::card_sig_changes_when_any_card_or_deck_changes ... ok
+test classify::ledger::tests::migrates_legacy_ledger_to_placement_locked_and_idempotent ... ok
+test classify::ledger::tests::snapshot_before_and_restore_run_restores_placement_cache_and_compat_rows ... ok
+test classify::ledger::tests::unlock_removes_only_locked_rows_and_export_lists_locked ... ok
+test classify::rules::tests::accepts_valid_rule_set ... ok
+test classify::rules::tests::builtin_list_contains_v2_and_templates ... ok
+test classify::rules::tests::builtin_v2_is_valid_and_compiles_every_pattern ... ok
+test classify::rules::tests::builtin_v2_matches_calibrated_json_export ... ok
+test classify::rules::tests::keep_target_is_allowed ... ok
+test classify::rules::tests::old_config_without_v2_gets_builtin_v2_appended ... ok
+test classify::rules::tests::rejects_empty_name_and_missing_positive_condition ... ok
+test classify::rules::tests::rejects_future_schema_version_and_duplicate_rule_ids ... ok
+test classify::rules::tests::rejects_lookaround_and_bad_target ... ok
+test classify::rules::tests::v2_rules_hit_expected_and_reject_false_positives ... ok
+test classify::schema_v2::tests::rejects_bare_note_type_topic_and_duplicate_ids ... ok
+test classify::schema_v2::tests::stem_regex_ignores_options_and_answer_veto ... ok
+test classify::schema_v2::tests::v3_deliverable_v1_package_validates_with_expected_pool_gates ... ok
+test classify::schema_v2::tests::v3_deliverable_v2_and_v1_rule_ids_align ... ok
+test classify::schema_v2::tests::v3_envelope_sentinel_rejected_by_v1_rule_set_deserializer ... ok
+test collection::tests::backup_api_snapshot_is_consistent_and_rejects_broken_source ... ok
+test collection::tests::build_tree_fills_missing_parent_decks ... ok
+test collection::tests::card_ids_only_returns_subtree_cards_for_sub_deck ... ok
+test collection::tests::due_today_filter_matches_anki_semantics ... ok
+test collection::tests::exact_card_ids_accepts_ui_and_internal_names ... ok
+test collection::tests::real_top_decks_expands_virtual_parents ... ok
+test collection::tests::subtree_ids_is_stable_for_internal_names ... ok
+test collection::tests::subtree_ids_matches_sub_deck_with_ui_separator ... ok
+test collection::tests::today_number_respects_rollover_hour ... ok
+test optimize::cleanup::tests::include_studied_deletes_studied_empty_notes ... ok
+test optimize::cleanup::tests::media_cleanup_dedupes_refs_and_moves_unused_to_backup ... ok
+test optimize::cleanup::tests::preview_and_apply_cleans_all_db_categories ... ok
+test optimize::content::tests::compress_notes_in_updates_changed_rows_only ... ok
+test optimize::content::tests::idempotent_and_noop_returns_none ... ok
+test optimize::content::tests::keeps_field_separator_intact ... ok
+test optimize::content::tests::keeps_pre_code_script_style_raw ... ok
+test optimize::content::tests::preserves_cloze_latex_and_entities ... ok
+test optimize::content::tests::removes_comments_and_collapses_whitespace ... ok
+test optimize::content::tests::strips_only_empty_presentation_attrs ... ok
+test optimize::deck_usage::tests::shared_note_and_media_are_not_double_counted ... ok
+test optimize::deck_usage::tests::subtree_rollup_and_virtual_parent ... ok
+test optimize::deck_usage::tests::unattributed_media_and_empty_notes_do_not_panic ... ok
+test optimize::inline_media::tests::cancel_rolls_back_new_files ... ok
+test optimize::inline_media::tests::dedupes_identical_images_and_handles_svg_text ... ok
+test optimize::inline_media::tests::extracts_base64_image_and_rewrites_quotes ... ok
+test optimize::inline_media::tests::leaves_bad_data_untouched_and_counts_skips ... ok
+test optimize::inline_media::tests::reuses_existing_file_with_same_content ... ok
+test optimize::media::tests::csv_escape_quotes_special_fields ... ok
+test optimize::media::tests::media_name_decodes_and_strips_query ... ok
+test optimize::media::tests::parse_media_names_handles_src_and_sound ... ok
+test optimize::media::tests::replace_bounded_respects_word_boundaries ... ok
+test optimize::media_compress::tests::cancel_before_start_replaces_nothing ... ok
+test optimize::media_compress::tests::compress_dir_backs_up_replaces_atomically_and_reports ... ok
+test optimize::media_compress::tests::jpeg_reencodes_smaller_and_resizes_with_max_edge ... ok
+test optimize::media_compress::tests::png_lossless_optimized ... ok
+test optimize::media_compress::tests::preview_reports_candidates_and_estimate ... ok
+test optimize::media_compress::tests::sanitized_options_bounds ... ok
+test optimize::media_compress::tests::skips_small_reserved_and_unsupported ... ok
+test optimize::media_compress::tests::webp_lossy_and_alpha_kept ... ok
+test optimize::pb::tests::parse_css_and_style ... ok
+test optimize::pb::tests::strip_percent_matches_regex_semantics ... ok
+test optimize::pb::tests::template_signature_ignores_percent_only_when_asked ... ok
+test optimize::report::tests::ext_of_matches_splitext ... ok
+test optimize::report::tests::stripped_counts_removes_html_tags ... ok
+test optimize::tests::compress_aborts_when_backup_dir_unavailable ... ok
+test optimize::tests::compress_full_handles_notes_content_and_media_images ... ok
+test optimize::tests::compress_purges_old_revlog_merges_models_and_bumps_scm ... ok
+test optimize::tests::compress_without_purge_and_merge_keeps_data ... ok
+test optimize::tests::fold_wal_is_noop_on_clean_db ... ok
+test optimize::tests::full_pipeline_cleanup_and_inline_extract ... ok
+test optimize::tests::media_analysis_and_dedupe_rewrite_refs_only ... ok
+test optimize::tests::preview_styles_on_snapshot_connection ... ok
+test optimize::tests::report_collects_stats_and_duplicate_types ... ok
+test optimize::tests::strict_plan_only_merges_exact_duplicates ... ok
+test optimize::tests::style_merge_impl_and_media_dedupe_impl_are_safe ... ok
+test optimize::tests::style_plan_merges_percent_differences_and_applies_cleanly ... ok
+test optimize::win_path_tests::detects_anki_python_and_launcher_paths ... ok
+test styles::apply::tests::plan_keeps_only_types_with_scope_notes_and_marks_changed ... ok
+test styles::apply::tests::scope_label_formats ... ok
+test styles::assets::tests::manifest_matches_embedded_assets ... ok
+test styles::backup::tests::backup_roundtrip_and_prune ... ok
+test styles::commands::tests::real_collection_apply_rollback ... ignored, 会真实写入本机 Anki 集合，仅手动端到端回归
+test styles::commands::tests::real_collection_smoke ... ignored, 读取本机真实 Anki 集合，仅手动烟测
+test styles::detect::tests::css_fingerprint_matches_assets ... ok
+test styles::detect::tests::css_profile_legacy_tweak ... ok
+test styles::detect::tests::css_profile_recognizes_tweaked_css ... ok
+test styles::detect::tests::other_groups ... ok
+test styles::detect::tests::paper_family_detection ... ok
+test styles::detect::tests::template_missing_fields_detect ... ok
+test styles::detect::tests::template_sheet_detection ... ok
+test styles::hash::tests::md5_known_vectors ... ok
+test styles::hash::tests::sha1_known_vectors ... ok
+test styles::rollback::tests::rollback_result_serializes_camel_case ... ok
+test styles::skill_publish::tests::augmented_path_contains_cargo_bin ... ok
+test styles::skill_publish::tests::bundle_flag_is_appended_only_when_present ... ok
+test styles::skill_publish::tests::publish_args_are_fixed ... ok
+test styles::skill_publish::tests::req_deserializes_with_default_push_false ... ok
+test styles::skill_publish::tests::resolve_skill_dir_prefers_configured_then_candidates ... ok
+test styles::template_fix::tests::cloze_type ... ok
+test styles::template_fix::tests::marginnote_minimal_fields ... ok
+test styles::template_fix::tests::marginnote_new_style_fields ... ok
+test styles::template_fix::tests::multiple_templates_preserved_and_already_sheet_noop ... ok
+test styles::template_fix::tests::paper_five_fields ... ok
+test styles::template_fix::tests::preview_render_hides_missing_blocks ... ok
+test styles::template_fix::tests::three_field_with_extra ... ok
+test styles::template_fix::tests::two_field_front_back ... ok
+test styles::template_ops::tests::real_apply_all ... ignored
+test styles::template_ops::tests::real_commands_dump ... ignored
+test styles::template_ops::tests::real_dry_run_dump ... ignored
+test styles::template_ops::tests::real_rollback_roundtrip ... ignored
+test styles::tweak::tests::contrast_picks_dark_text_on_light_accent ... ok
+test styles::tweak::tests::empty_params_keep_base_untouched ... ok
+test styles::tweak::tests::font_stack_is_constant ... ok
+test styles::tweak::tests::gap_explicit_only_emits_trim_for_set_side ... ok
+test styles::tweak::tests::gap_explicit_overrides_scale_and_legacy ... ok
+test styles::tweak::tests::gap_scale_emits_symmetric_rules_and_trims_first_last ... ok
+test styles::tweak::tests::new_font_params_normalize ... ok
+test styles::tweak::tests::new_override_rules_emitted ... ok
+test styles::tweak::tests::new_params_appended_after_old_rules ... ok
+test styles::tweak::tests::new_spacing_params_clamp ... ok
+test styles::tweak::tests::normalize_clamps_and_is_sparse ... ok
+test styles::tweak::tests::normalize_rejects_unknown_and_bad_color ... ok
+test styles::tweak::tests::old_params_golden_bytes_unchanged ... ok
+test styles::tweak::tests::override_is_deterministic_and_ordered ... ok
+test styles::tweak::tests::page_bg_guards_night_mode ... ok
+test styles::tweak::tests::schema_covers_all_params ... ok
+test styles::tweak::tests::text_gap_params_normalize ... ok
+test sync_server::tests::collect_service_addresses_starts_with_local_url ... ok
+test sync_server::tests::external_host_detection ... ok
+test sync_server::tests::lan_iface_filter_skips_loopback_linklocal_and_others ... ok
+test sync_server::tests::normalize_service_url_falls_back_to_loopback ... ok
+test sync_server::tests::parse_default_route_iface_reads_interface_line ... ok
+test sync_server::tests::parse_ifconfig_ipv4_extracts_inet_only ... ok
+test sync_server::tests::parse_toggle_output_error_payload_is_ok_to_parse ... ok
+test sync_server::tests::parse_toggle_output_rejects_garbage ... ok
+test sync_server::tests::parse_toggle_output_takes_last_json_line ... ok
+test sync_server::tests::parse_zerotier_json_takes_ok_ipv4_networks ... ok
+test sync_server::tests::run_oneclick_reports_missing_script ... ok
+test sync_server::tests::set_env_value_replaces_or_appends_without_touching_other_lines ... ok
+test sync_server::tests::strip_ansi_removes_color_and_keeps_text ... ok
+test sync_server::tests::tail_and_truncate_respect_multibyte_chars ... ok
+test sync_server::tests::tail_bytes_reads_last_part_of_file ... ok
+test sync_server::tests::undeployed_payload_reports_missing_paths ... ok
+test sync_server::tests::update_port_env_updates_loopback_anki_sync_url ... ok
+test sync_server::tests::wait_port_returns_false_on_unreachable_with_short_timeout ... ok
+test sync_server::tests::wait_port_zero_timeout_only_probes_once ... ok
+test sync_targets::tests::classify_target_distinguishes_three_types_and_other ... ok
+test sync_targets::tests::normalize_url_adds_scheme_and_slash ... ok
+test sync_targets::tests::normalize_url_rejects_invalid_inputs ... ok
+test sync_targets::tests::resolve_password_prefers_input_and_uses_builtin_only_for_builtin_targets ... ok
+test sync_targets::tests::run_helper_passes_password_via_stdin_only ... ok
+test sync_targets::tests::third_party_profile_serialization_never_contains_password ... ok
+
+test result: ok. 187 passed; 0 failed; 6 ignored; 0 measured; 0 filtered out; finished in 7.42s
+

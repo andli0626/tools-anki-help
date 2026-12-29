@@ -1,0 +1,216 @@
+{
+  "generated_at": "2026-12-28 21:25:33",
+  "note": "全部 dry-run 仅输出建议清单，未执行任何迁移；未修改真实 rule_sets.json/state.db/history.json/settings.json。",
+  "current_moves": {
+    "union": 105,
+    "v1_moves": 105,
+    "v2_moves": 104,
+    "v1_labels": {
+      "c": 103,
+      "s": 2
+    },
+    "v2_labels": {
+      "c": 102,
+      "s": 2
+    },
+    "review_only": 163,
+    "review_by_rule": {
+      "v3-rev-gongwen": 9,
+      "v3-rev-claudecode": 47,
+      "v3-rev-codex": 102,
+      "v3-rev-local-llm": 5
+    }
+  },
+  "stock_dryrun": {
+    "rows_cards": 6912,
+    "tier_notes": {
+      "T1_ledger": 191,
+      "T2_run1_replay": 6146,
+      "T3_other_since_1508": 570
+    },
+    "tier_cards": {
+      "T1_ledger": 191,
+      "T2_run1_replay": 6151,
+      "T3_other_since_1508": 570
+    },
+    "actions_by_tier": {
+      "T1_ledger|保留原位": 191,
+      "T2_run1_replay|人工复核": 4359,
+      "T2_run1_replay|保留原位": 926,
+      "T2_run1_replay|去更具体现有牌组": 204,
+      "T2_run1_replay|回原现有牌组(pre_did仍存在)": 662,
+      "T3_other_since_1508|去更具体现有牌组": 178,
+      "T3_other_since_1508|回原现有牌组(pre_did仍存在)": 392
+    },
+    "pre_did_current_exists_by_tier": {
+      "T1_ledger|": 17,
+      "T1_ledger|1": 174,
+      "T2_run1_replay|0": 2,
+      "T2_run1_replay|1": 6149,
+      "T3_other_since_1508|1": 570
+    },
+    "rec_target_by_tier": {
+      "T1_ledger|False": 190,
+      "T1_ledger|True": 1,
+      "T2_run1_replay|False": 5947,
+      "T2_run1_replay|True": 204,
+      "T3_other_since_1508|False": 392,
+      "T3_other_since_1508|True": 178
+    }
+  },
+  "orphan_dryrun": {
+    "rows": 452,
+    "actions": {
+      "建议归入现有牌组": 379,
+      "不搬移-人工核对重复": 73
+    },
+    "proposed_decks": {
+      "AI全栈交付::02-交付负责人::需求调研": 80,
+      "解决方案::数据埋点": 72,
+      "关注项目::京通小程序": 71,
+      "开发基础::02-前端::小程序": 1,
+      "AI全栈开发::04-测试::美观度": 36,
+      "AI全栈交付::01-项目经理": 30,
+      "关注项目::准格尔干部": 90,
+      "关注项目::宁企通": 72
+    },
+    "duplicate_existing_decks": {
+      "": 379,
+      "关注项目::京通小程序": 71,
+      "开发基础::02-前端::小程序": 1,
+      "开发基础::02-前端::M8": 1
+    },
+    "v3_auto_hits": 0
+  },
+  "golden_records": 1244,
+  "golden_replay_metrics": [
+    {
+      "corpus": "v1_moved_160",
+      "n": 160,
+      "by_job": {
+        "pre_v3_v1": {
+          "good": {
+            "n": 99,
+            "retained_same_target": 10,
+            "redirected_other_target": 0,
+            "protected_by_v3_prefix": 75,
+            "no_rule_match": 13,
+            "keep_decision": 0,
+            "not_in_pre_snapshot": 1
+          },
+          "bad": {
+            "n": 24,
+            "retained_same_target": 0,
+            "redirected_other_target": 0,
+            "protected_by_v3_prefix": 8,
+            "no_rule_match": 16,
+            "keep_decision": 0,
+            "not_in_pre_snapshot": 0
+          },
+          "suboptimal": {
+            "n": 37,
+            "retained_same_target": 2,
+            "redirected_other_target": 0,
+            "protected_by_v3_prefix": 33,
+            "no_rule_match": 2,
+            "keep_decision": 0,
+            "not_in_pre_snapshot": 0
+          }
+        },
+        "pre_v3_v2": {
+          "good": {
+            "n": 99,
+            "retained_same_target": 9,
+            "redirected_other_target": 0,
+            "protected_by_v3_prefix": 75,
+            "no_rule_match": 14,
+            "keep_decision": 0,
+            "not_in_pre_snapshot": 1
+          },
+          "bad": {
+            "n": 24,
+            "retained_same_target": 0,
+            "redirected_other_target": 0,
+            "protected_by_v3_prefix": 8,
+            "no_rule_match": 16,
+            "keep_decision": 0,
+            "not_in_pre_snapshot": 0
+          },
+          "suboptimal": {
+            "n": 37,
+            "retained_same_target": 2,
+            "redirected_other_target": 0,
+            "protected_by_v3_prefix": 33,
+            "no_rule_match": 2,
+            "keep_decision": 0,
+            "not_in_pre_snapshot": 0
+          }
+        }
+      }
+    },
+    {
+      "corpus": "v2_143",
+      "n": 143,
+      "by_job": {
+        "pre_v3_v1": {
+          "good": {
+            "n": 108,
+            "retained_same_target": 62,
+            "redirected_other_target": 4,
+            "protected_by_v3_prefix": 0,
+            "no_rule_match": 42,
+            "keep_decision": 0,
+            "not_in_pre_snapshot": 0
+          },
+          "bad": {
+            "n": 15,
+            "retained_same_target": 0,
+            "redirected_other_target": 0,
+            "protected_by_v3_prefix": 0,
+            "no_rule_match": 15,
+            "keep_decision": 0,
+            "not_in_pre_snapshot": 0
+          },
+          "suboptimal": {
+            "n": 20,
+            "retained_same_target": 5,
+            "redirected_other_target": 2,
+            "protected_by_v3_prefix": 0,
+            "no_rule_match": 13,
+            "keep_decision": 0,
+            "not_in_pre_snapshot": 0
+          }
+        },
+        "pre_v3_v2": {
+          "good": {
+            "n": 108,
+            "retained_same_target": 59,
+            "redirected_other_target": 4,
+            "protected_by_v3_prefix": 0,
+            "no_rule_match": 45,
+            "keep_decision": 0,
+            "not_in_pre_snapshot": 0
+          },
+          "bad": {
+            "n": 15,
+            "retained_same_target": 0,
+            "redirected_other_target": 0,
+            "protected_by_v3_prefix": 0,
+            "no_rule_match": 15,
+            "keep_decision": 0,
+            "not_in_pre_snapshot": 0
+          },
+          "suboptimal": {
+            "n": 20,
+            "retained_same_target": 5,
+            "redirected_other_target": 2,
+            "protected_by_v3_prefix": 0,
+            "no_rule_match": 13,
+            "keep_decision": 0,
+            "not_in_pre_snapshot": 0
+          }
+        }
+      }
+    }
+  ]
+}
