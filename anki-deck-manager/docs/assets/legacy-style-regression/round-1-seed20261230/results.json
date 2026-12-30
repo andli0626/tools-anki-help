@@ -1,0 +1,1459 @@
+{
+ "summary": {
+  "round": 1,
+  "seed": 20261230,
+  "total": 100,
+  "tested": 100,
+  "skipped": 0,
+  "pass": 100,
+  "targetCssMd5": "780decd7d6df0b019c603a69080cb977",
+  "liveCommonMd5": "9e169e57eeb1d13be9ce8d57c2a4edda",
+  "poolCounts": {
+   "S2": 52606,
+   "S1": 86944,
+   "S4": 124664,
+   "S3": 5543
+  },
+  "alloc": {
+   "S1": 32,
+   "S2": 20,
+   "S3": 2,
+   "S4": 46
+  },
+  "byStratum": {
+   "S1": {
+    "total": 32,
+    "pass": 32
+   },
+   "S2": {
+    "total": 20,
+    "pass": 20
+   },
+   "S3": {
+    "total": 2,
+    "pass": 2
+   },
+   "S4": {
+    "total": 46,
+    "pass": 46
+   }
+  },
+  "failByAssert": {},
+  "topFailKinds": [],
+  "notesWithFindings": 1,
+  "topFindings": [
+   {
+    "detail": "空白卡：字段有文字但渲染为空（题空/答有）",
+    "count": 1
+   }
+  ],
+  "elapsedSec": 132.5
+ },
+ "sample": [
+  {
+   "nid": 1797235787073,
+   "stratum": "S1"
+  },
+  {
+   "nid": 1798457331434,
+   "stratum": "S1"
+  },
+  {
+   "nid": 1798445138021,
+   "stratum": "S1"
+  },
+  {
+   "nid": 1797332143828,
+   "stratum": "S1"
+  },
+  {
+   "nid": 1797139617808,
+   "stratum": "S1"
+  },
+  {
+   "nid": 1798111591510,
+   "stratum": "S1"
+  },
+  {
+   "nid": 1798374146627,
+   "stratum": "S1"
+  },
+  {
+   "nid": 1797238683580,
+   "stratum": "S1"
+  },
+  {
+   "nid": 1798332776083,
+   "stratum": "S1"
+  },
+  {
+   "nid": 1797068469867,
+   "stratum": "S1"
+  },
+  {
+   "nid": 1797309597284,
+   "stratum": "S1"
+  },
+  {
+   "nid": 1797583715011,
+   "stratum": "S1"
+  },
+  {
+   "nid": 1798440285595,
+   "stratum": "S1"
+  },
+  {
+   "nid": 1798529947420,
+   "stratum": "S1"
+  },
+  {
+   "nid": 1798111591566,
+   "stratum": "S1"
+  },
+  {
+   "nid": 1797750997961,
+   "stratum": "S1"
+  },
+  {
+   "nid": 1798598176866,
+   "stratum": "S1"
+  },
+  {
+   "nid": 1797390939107,
+   "stratum": "S1"
+  },
+  {
+   "nid": 1797579823863,
+   "stratum": "S1"
+  },
+  {
+   "nid": 1798075119756,
+   "stratum": "S1"
+  },
+  {
+   "nid": 1798598177744,
+   "stratum": "S1"
+  },
+  {
+   "nid": 1797409086409,
+   "stratum": "S1"
+  },
+  {
+   "nid": 1798184397922,
+   "stratum": "S1"
+  },
+  {
+   "nid": 1798074114940,
+   "stratum": "S1"
+  },
+  {
+   "nid": 1797657237946,
+   "stratum": "S1"
+  },
+  {
+   "nid": 1797778673254,
+   "stratum": "S1"
+  },
+  {
+   "nid": 1797297804457,
+   "stratum": "S1"
+  },
+  {
+   "nid": 1796460810398,
+   "stratum": "S1"
+  },
+  {
+   "nid": 1796528057504,
+   "stratum": "S1"
+  },
+  {
+   "nid": 1797066504819,
+   "stratum": "S1"
+  },
+  {
+   "nid": 1797777878442,
+   "stratum": "S1"
+  },
+  {
+   "nid": 1797850681388,
+   "stratum": "S1"
+  },
+  {
+   "nid": 1695783358789,
+   "stratum": "S2"
+  },
+  {
+   "nid": 1702966357848,
+   "stratum": "S2"
+  },
+  {
+   "nid": 1670470259453,
+   "stratum": "S2"
+  },
+  {
+   "nid": 1718771779270,
+   "stratum": "S2"
+  },
+  {
+   "nid": 1694765514388,
+   "stratum": "S2"
+  },
+  {
+   "nid": 1670309671844,
+   "stratum": "S2"
+  },
+  {
+   "nid": 1699781423609,
+   "stratum": "S2"
+  },
+  {
+   "nid": 1728569763559,
+   "stratum": "S2"
+  },
+  {
+   "nid": 1667450260859,
+   "stratum": "S2"
+  },
+  {
+   "nid": 1720103741635,
+   "stratum": "S2"
+  },
+  {
+   "nid": 1688476721094,
+   "stratum": "S2"
+  },
+  {
+   "nid": 1664248618599,
+   "stratum": "S2"
+  },
+  {
+   "nid": 1665994974567,
+   "stratum": "S2"
+  },
+  {
+   "nid": 1690116896366,
+   "stratum": "S2"
+  },
+  {
+   "nid": 1741567028808,
+   "stratum": "S2"
+  },
+  {
+   "nid": 1708230605951,
+   "stratum": "S2"
+  },
+  {
+   "nid": 1688989184704,
+   "stratum": "S2"
+  },
+  {
+   "nid": 1712675634400,
+   "stratum": "S2"
+  },
+  {
+   "nid": 1716468211259,
+   "stratum": "S2"
+  },
+  {
+   "nid": 1692694385426,
+   "stratum": "S2"
+  },
+  {
+   "nid": 1796294353016,
+   "stratum": "S3"
+  },
+  {
+   "nid": 1796303584473,
+   "stratum": "S3"
+  },
+  {
+   "nid": 1796656307513,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1796825832571,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1797069569598,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1796621302666,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1797084170994,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1796842882251,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1798467892500,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1797219841272,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1796730170706,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1796845401217,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1797211736104,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1796605568864,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1797305966723,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1798524704064,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1796627092944,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1796537917105,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1796835197126,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1796000002097,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1798091060374,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1797145717519,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1796730675330,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1797073596276,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1796296900968,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1798535155010,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1797145709714,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1796738596604,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1796835195856,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1798091059668,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1797076302983,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1796960401921,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1796902457215,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1797062329571,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1798498759664,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1796737056490,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1796806117228,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1797076303442,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1797578139690,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1796734651941,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1796831129000,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1797412595062,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1797076606074,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1797474078738,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1796831130436,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1797521485439,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1797056132447,
+   "stratum": "S4"
+  },
+  {
+   "nid": 1796744019275,
+   "stratum": "S4"
+  }
+ ],
+ "notes": [
+  {
+   "nid": 1797235787073,
+   "type": "h5-host-app-integration技能解读·问答",
+   "stratum": "S1",
+   "seedIndex": 1,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1797235787073.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1798457331434,
+   "type": "h5-host-app-integration技能解读·问答",
+   "stratum": "S1",
+   "seedIndex": 2,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1798457331434.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1798445138021,
+   "type": "h5-host-app-integration技能解读·问答",
+   "stratum": "S1",
+   "seedIndex": 3,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1798445138021.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1797332143828,
+   "type": "h5-host-app-integration技能解读·问答",
+   "stratum": "S1",
+   "seedIndex": 4,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1797332143828.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1797139617808,
+   "type": "h5-host-app-integration技能解读·问答",
+   "stratum": "S1",
+   "seedIndex": 5,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1797139617808.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1798111591510,
+   "type": "h5-host-app-integration技能解读·问答",
+   "stratum": "S1",
+   "seedIndex": 6,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1798111591510.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1798374146627,
+   "type": "h5-host-app-integration技能解读·问答",
+   "stratum": "S1",
+   "seedIndex": 7,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1798374146627.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1797238683580,
+   "type": "h5-host-app-integration技能解读·问答",
+   "stratum": "S1",
+   "seedIndex": 8,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1797238683580.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1798332776083,
+   "type": "h5-host-app-integration技能解读·问答",
+   "stratum": "S1",
+   "seedIndex": 9,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1798332776083.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1797068469867,
+   "type": "h5-host-app-integration技能解读·问答",
+   "stratum": "S1",
+   "seedIndex": 10,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1797068469867.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1797309597284,
+   "type": "h5-host-app-integration技能解读·问答",
+   "stratum": "S1",
+   "seedIndex": 11,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1797309597284.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1797583715011,
+   "type": "h5-host-app-integration技能解读·问答",
+   "stratum": "S1",
+   "seedIndex": 12,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1797583715011.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1798440285595,
+   "type": "h5-host-app-integration技能解读·问答",
+   "stratum": "S1",
+   "seedIndex": 13,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1798440285595.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1798529947420,
+   "type": "h5-host-app-integration技能解读·问答",
+   "stratum": "S1",
+   "seedIndex": 14,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1798529947420.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1798111591566,
+   "type": "h5-host-app-integration技能解读·问答",
+   "stratum": "S1",
+   "seedIndex": 15,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1798111591566.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1797750997961,
+   "type": "h5-host-app-integration技能解读·问答",
+   "stratum": "S1",
+   "seedIndex": 16,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1797750997961.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1798598176866,
+   "type": "h5-host-app-integration技能解读·问答",
+   "stratum": "S1",
+   "seedIndex": 17,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1798598176866.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1797390939107,
+   "type": "h5-host-app-integration技能解读·问答",
+   "stratum": "S1",
+   "seedIndex": 18,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1797390939107.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1797579823863,
+   "type": "h5-host-app-integration技能解读·问答",
+   "stratum": "S1",
+   "seedIndex": 19,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1797579823863.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1798075119756,
+   "type": "h5-host-app-integration技能解读·问答",
+   "stratum": "S1",
+   "seedIndex": 20,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1798075119756.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1798598177744,
+   "type": "h5-host-app-integration技能解读·问答",
+   "stratum": "S1",
+   "seedIndex": 21,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1798598177744.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1797409086409,
+   "type": "h5-host-app-integration技能解读·问答",
+   "stratum": "S1",
+   "seedIndex": 22,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1797409086409.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1798184397922,
+   "type": "h5-host-app-integration技能解读·填空",
+   "stratum": "S1",
+   "seedIndex": 23,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1798184397922.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1798074114940,
+   "type": "h5-host-app-integration技能解读·问答",
+   "stratum": "S1",
+   "seedIndex": 24,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1798074114940.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1797657237946,
+   "type": "h5-host-app-integration技能解读·问答",
+   "stratum": "S1",
+   "seedIndex": 25,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1797657237946.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1797778673254,
+   "type": "h5-host-app-integration技能解读·问答",
+   "stratum": "S1",
+   "seedIndex": 26,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1797778673254.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1797297804457,
+   "type": "h5-host-app-integration技能解读·问答",
+   "stratum": "S1",
+   "seedIndex": 27,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1797297804457.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1796460810398,
+   "type": "h5-host-app-integration技能解读·问答",
+   "stratum": "S1",
+   "seedIndex": 28,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1796460810398.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1796528057504,
+   "type": "h5-host-app-integration技能解读·问答",
+   "stratum": "S1",
+   "seedIndex": 29,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1796528057504.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1797066504819,
+   "type": "h5-host-app-integration技能解读·填空",
+   "stratum": "S1",
+   "seedIndex": 30,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1797066504819.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1797777878442,
+   "type": "h5-host-app-integration技能解读·问答",
+   "stratum": "S1",
+   "seedIndex": 31,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1797777878442.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1797850681388,
+   "type": "h5-host-app-integration技能解读·问答",
+   "stratum": "S1",
+   "seedIndex": 32,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1797850681388.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1695783358789,
+   "type": "MarginNote3New",
+   "stratum": "S2",
+   "seedIndex": 33,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1695783358789.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1702966357848,
+   "type": "MarginNote3New",
+   "stratum": "S2",
+   "seedIndex": 34,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1702966357848.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1670470259453,
+   "type": "MarginNote3New",
+   "stratum": "S2",
+   "seedIndex": 35,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1670470259453.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1718771779270,
+   "type": "MarginNote3New",
+   "stratum": "S2",
+   "seedIndex": 36,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1718771779270.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1694765514388,
+   "type": "MarginNote3New",
+   "stratum": "S2",
+   "seedIndex": 37,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1694765514388.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1670309671844,
+   "type": "MarginNote3New",
+   "stratum": "S2",
+   "seedIndex": 38,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1670309671844.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1699781423609,
+   "type": "MarginNote3New",
+   "stratum": "S2",
+   "seedIndex": 39,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1699781423609.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1728569763559,
+   "type": "MarginNote3New",
+   "stratum": "S2",
+   "seedIndex": 40,
+   "fails": [],
+   "pass": true,
+   "findings": [
+    "空白卡：字段有文字但渲染为空（题空/答有）"
+   ],
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1728569763559.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1667450260859,
+   "type": "MarginNote3New",
+   "stratum": "S2",
+   "seedIndex": 41,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1667450260859.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1720103741635,
+   "type": "MarginNote3New",
+   "stratum": "S2",
+   "seedIndex": 42,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1720103741635.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1688476721094,
+   "type": "MarginNote3New",
+   "stratum": "S2",
+   "seedIndex": 43,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1688476721094.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1664248618599,
+   "type": "MarginNote3New",
+   "stratum": "S2",
+   "seedIndex": 44,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1664248618599.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1665994974567,
+   "type": "MarginNote3New",
+   "stratum": "S2",
+   "seedIndex": 45,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1665994974567.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1690116896366,
+   "type": "MarginNote3New",
+   "stratum": "S2",
+   "seedIndex": 46,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1690116896366.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1741567028808,
+   "type": "MarginNote3New",
+   "stratum": "S2",
+   "seedIndex": 47,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1741567028808.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1708230605951,
+   "type": "MarginNote3New",
+   "stratum": "S2",
+   "seedIndex": 48,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1708230605951.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1688989184704,
+   "type": "MarginNote3New",
+   "stratum": "S2",
+   "seedIndex": 49,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1688989184704.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1712675634400,
+   "type": "MarginNote3New",
+   "stratum": "S2",
+   "seedIndex": 50,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1712675634400.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1716468211259,
+   "type": "MarginNote3New",
+   "stratum": "S2",
+   "seedIndex": 51,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1716468211259.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1692694385426,
+   "type": "MarginNote3New",
+   "stratum": "S2",
+   "seedIndex": 52,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1692694385426.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1796294353016,
+   "type": "达梦 DM8 问答卡",
+   "stratum": "S3",
+   "seedIndex": 53,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1796294353016.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1796303584473,
+   "type": "全栈交付·问答卡",
+   "stratum": "S3",
+   "seedIndex": 54,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1796303584473.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1796656307513,
+   "type": "AGENTS.md规则治理·问答",
+   "stratum": "S4",
+   "seedIndex": 55,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1796656307513.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1796825832571,
+   "type": "AGENTS.md规则治理·问答",
+   "stratum": "S4",
+   "seedIndex": 56,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1796825832571.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1797069569598,
+   "type": "paper·问答·4",
+   "stratum": "S4",
+   "seedIndex": 57,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1797069569598.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1796621302666,
+   "type": "AGENTS.md规则治理·问答",
+   "stratum": "S4",
+   "seedIndex": 58,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1796621302666.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1797084170994,
+   "type": "paper·问答·4",
+   "stratum": "S4",
+   "seedIndex": 59,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1797084170994.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1796842882251,
+   "type": "AGENTS.md规则治理·问答",
+   "stratum": "S4",
+   "seedIndex": 60,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1796842882251.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1798467892500,
+   "type": "远程踏勘·用户登录全流程-代码精讲·问答",
+   "stratum": "S4",
+   "seedIndex": 61,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1798467892500.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1797219841272,
+   "type": "AGENTS.md规则治理·问答",
+   "stratum": "S4",
+   "seedIndex": 62,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1797219841272.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1796730170706,
+   "type": "AGENTS.md规则治理·填空",
+   "stratum": "S4",
+   "seedIndex": 63,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1796730170706.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1796845401217,
+   "type": "AGENTS.md规则治理·问答",
+   "stratum": "S4",
+   "seedIndex": 64,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1796845401217.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1797211736104,
+   "type": "AGENTS.md规则治理·填空",
+   "stratum": "S4",
+   "seedIndex": 65,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1797211736104.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1796605568864,
+   "type": "AGENTS.md规则治理·问答",
+   "stratum": "S4",
+   "seedIndex": 66,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1796605568864.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1797305966723,
+   "type": "AGENTS.md规则治理·问答",
+   "stratum": "S4",
+   "seedIndex": 67,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1797305966723.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1798524704064,
+   "type": "F10低代码开发·问答",
+   "stratum": "S4",
+   "seedIndex": 68,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1798524704064.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1796627092944,
+   "type": "AGENTS.md规则治理·问答",
+   "stratum": "S4",
+   "seedIndex": 69,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1796627092944.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1796537917105,
+   "type": "AGENTS.md规则治理·问答",
+   "stratum": "S4",
+   "seedIndex": 70,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1796537917105.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1796835197126,
+   "type": "AGENTS.md规则治理·填空",
+   "stratum": "S4",
+   "seedIndex": 71,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1796835197126.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1796000002097,
+   "type": "AGENTS.md规则治理·问答",
+   "stratum": "S4",
+   "seedIndex": 72,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1796000002097.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1798091060374,
+   "type": "交付负责人规范·问答",
+   "stratum": "S4",
+   "seedIndex": 73,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1798091060374.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1797145717519,
+   "type": "paper·问答·4",
+   "stratum": "S4",
+   "seedIndex": 74,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1797145717519.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1796730675330,
+   "type": "AGENTS.md规则治理·问答",
+   "stratum": "S4",
+   "seedIndex": 75,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1796730675330.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1797073596276,
+   "type": "paper·填空·3",
+   "stratum": "S4",
+   "seedIndex": 76,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1797073596276.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1796296900968,
+   "type": "桌面端·问答卡",
+   "stratum": "S4",
+   "seedIndex": 77,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1796296900968.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1798535155010,
+   "type": "F9日志架构·问答",
+   "stratum": "S4",
+   "seedIndex": 78,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1798535155010.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1797145709714,
+   "type": "paper·填空·4",
+   "stratum": "S4",
+   "seedIndex": 79,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1797145709714.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1796738596604,
+   "type": "AGENTS.md规则治理·问答",
+   "stratum": "S4",
+   "seedIndex": 80,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1796738596604.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1796835195856,
+   "type": "AGENTS.md规则治理·问答",
+   "stratum": "S4",
+   "seedIndex": 81,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1796835195856.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1798091059668,
+   "type": "交付负责人规范·问答",
+   "stratum": "S4",
+   "seedIndex": 82,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1798091059668.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1797076302983,
+   "type": "AGENTS.md规则治理·填空",
+   "stratum": "S4",
+   "seedIndex": 83,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1797076302983.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1796960401921,
+   "type": "AGENTS.md规则治理·问答",
+   "stratum": "S4",
+   "seedIndex": 84,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1796960401921.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1796902457215,
+   "type": "AGENTS.md规则治理·问答",
+   "stratum": "S4",
+   "seedIndex": 85,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1796902457215.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1797062329571,
+   "type": "AGENTS.md规则治理·问答",
+   "stratum": "S4",
+   "seedIndex": 86,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1797062329571.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1798498759664,
+   "type": "远程踏勘·通用组件与通用能力-代码精讲·问答",
+   "stratum": "S4",
+   "seedIndex": 87,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1798498759664.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1796737056490,
+   "type": "AGENTS.md规则治理·问答",
+   "stratum": "S4",
+   "seedIndex": 88,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1796737056490.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1796806117228,
+   "type": "AGENTS.md规则治理·问答",
+   "stratum": "S4",
+   "seedIndex": 89,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1796806117228.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1797076303442,
+   "type": "AGENTS.md规则治理·问答",
+   "stratum": "S4",
+   "seedIndex": 90,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1797076303442.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1797578139690,
+   "type": "F10-BugService新手精讲·问答",
+   "stratum": "S4",
+   "seedIndex": 91,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1797578139690.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1796734651941,
+   "type": "AGENTS.md规则治理·填空",
+   "stratum": "S4",
+   "seedIndex": 92,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1796734651941.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1796831129000,
+   "type": "AGENTS.md规则治理·问答",
+   "stratum": "S4",
+   "seedIndex": 93,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1796831129000.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1797412595062,
+   "type": "AGENTS.md规则治理·问答",
+   "stratum": "S4",
+   "seedIndex": 94,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1797412595062.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1797076606074,
+   "type": "AGENTS.md规则治理·问答",
+   "stratum": "S4",
+   "seedIndex": 95,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1797076606074.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1797474078738,
+   "type": "paper·问答·8",
+   "stratum": "S4",
+   "seedIndex": 96,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1797474078738.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1796831130436,
+   "type": "AGENTS.md规则治理·填空",
+   "stratum": "S4",
+   "seedIndex": 97,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1796831130436.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1797521485439,
+   "type": "paper·问答·8",
+   "stratum": "S4",
+   "seedIndex": 98,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1797521485439.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1797056132447,
+   "type": "AGENTS.md规则治理·问答",
+   "stratum": "S4",
+   "seedIndex": 99,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1797056132447.png",
+   "failCount": 0
+  },
+  {
+   "nid": 1796744019275,
+   "type": "AGENTS.md规则治理·问答",
+   "stratum": "S4",
+   "seedIndex": 100,
+   "fails": [],
+   "pass": true,
+   "shot": "docs/assets/legacy-style-regression/round-1-seed20261230/1796744019275.png",
+   "failCount": 0
+  }
+ ]
+}

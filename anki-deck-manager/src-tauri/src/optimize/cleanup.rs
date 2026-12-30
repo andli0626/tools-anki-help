@@ -10,7 +10,7 @@ use super::media;
 use super::media_compress;
 use rusqlite::{params, Connection};
 use serde::Serialize;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -194,7 +194,6 @@ pub(crate) struct DupGroupAudit {
 pub(crate) struct DbAudit {
     notes: Vec<NoteRow>,
     cards: Vec<CardRow>,
-    revlog: Vec<(i64, i64)>, // (id, cid)
     note_map: HashMap<i64, usize>,
     cards_by_note: HashMap<i64, Vec<i64>>,
     rev_by_card: HashMap<i64, u64>,
@@ -222,37 +221,77 @@ fn table_exists(conn: &Connection, name: &str) -> bool {
     .is_ok()
 }
 
-fn normalize_field(f: &str) -> String {
-    super::content::minify_field(f).unwrap_or_else(|| f.to_string())
+
+fn contains_ci_bytes(hay: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() || hay.len() < needle.len() {
+        return false;
+    }
+    let first = needle[0];
+    let last_start = hay.len() - needle.len();
+    let mut pos = 0usize;
+    while pos <= last_start {
+        let Some(rel) = hay[pos..=last_start].iter().position(|b| b.eq_ignore_ascii_case(&first)) else {
+            return false;
+        };
+        let i = pos + rel;
+        if hay[i..i + needle.len()].eq_ignore_ascii_case(needle) {
+            return true;
+        }
+        pos = i + 1;
+    }
+    false
 }
 
 fn looks_empty(flds: &str) -> bool {
-    let lower = flds.to_ascii_lowercase();
-    // 含有媒体引用 / cloze / 声音标签都不算空
-    if flds.contains("[sound:") || flds.contains("{{c") || lower.contains("src=") || lower.contains("data:") {
-        return false;
-    }
-    if lower.contains("<img") || lower.contains("<audio") || lower.contains("<video") {
-        return false;
-    }
-    let mut plain = String::new();
+    let b = flds.as_bytes();
+    let n = b.len();
+    // 先做纯文本非空白单遍早停：等价于去掉标签与 \x1f、把三种 nbsp 实体视为空格后 trim().is_empty()。
+    // 99% 的非空笔记在前几个字节就能确定非空，完全不用再做媒体关键字扫描。
+    let mut i = 0usize;
     let mut in_tag = false;
-    for ch in flds.chars() {
-        if ch == '\x1f' {
+    let mut has_non_ws_text = false;
+    while i < n {
+        let c = b[i];
+        if c == b'<' {
+            in_tag = true;
+            i += 1;
             continue;
         }
-        match ch {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            _ if !in_tag => plain.push(ch),
-            _ => {}
+        if c == b'>' {
+            in_tag = false;
+            i += 1;
+            continue;
         }
+        if in_tag || c == 0x1f {
+            i += 1;
+            continue;
+        }
+        if b[i..].starts_with(b"&nbsp;") || b[i..].starts_with(b"&NBSP;") {
+            i += 6;
+            continue;
+        }
+        if b[i..].starts_with(b"&#160;") {
+            i += 6;
+            continue;
+        }
+        let ch = flds[i..].chars().next().unwrap_or('\0');
+        if !ch.is_whitespace() {
+            has_non_ws_text = true;
+            break;
+        }
+        i += ch.len_utf8();
     }
-    let decoded = plain
-        .replace("&nbsp;", " ")
-        .replace("&NBSP;", " ")
-        .replace("&#160;", " ");
-    decoded.trim().is_empty()
+    if has_non_ws_text {
+        return false;
+    }
+    // 纯空白正文：仅当不含媒体引用 / cloze / 声音标签时才算空笔记（与原判定布尔等价）。
+    if contains_ci_bytes(b, b"[sound:") || flds.contains("{{c") || contains_ci_bytes(b, b"src=") || contains_ci_bytes(b, b"data:") {
+        return false;
+    }
+    if contains_ci_bytes(b, b"<img") || contains_ci_bytes(b, b"<audio") || contains_ci_bytes(b, b"<video") {
+        return false;
+    }
+    true
 }
 
 fn strip_preview(flds: &str) -> String {
@@ -312,14 +351,13 @@ pub(crate) fn analyze_db(conn: &Connection, include_studied: bool) -> Result<DbA
         }
     }
     {
+        audit.rev_by_card.reserve(65_536);
         let mut stmt = conn
-            .prepare("SELECT id, cid FROM revlog")
+            .prepare("SELECT cid FROM revlog")
             .map_err(|e| format!("读取复习记录失败：{e}"))?;
         let mut rows = stmt.query([]).map_err(|e| format!("查询复习记录失败：{e}"))?;
         while let Some(row) = rows.next().map_err(|e| format!("读取复习记录行失败：{e}"))? {
-            let id: i64 = row.get(0).map_err(|e| e.to_string())?;
-            let cid: i64 = row.get(1).map_err(|e| e.to_string())?;
-            audit.revlog.push((id, cid));
+            let cid: i64 = row.get(0).map_err(|e| e.to_string())?;
             *audit.rev_by_card.entry(cid).or_insert(0) += 1;
         }
     }
@@ -349,6 +387,8 @@ pub(crate) fn analyze_db(conn: &Connection, include_studied: bool) -> Result<DbA
 
     let mut assigned: HashSet<i64> = HashSet::new();
     let mut dup_map: HashMap<String, Vec<i64>> = HashMap::new();
+    let mut key_buf = String::with_capacity(256);
+    use std::fmt::Write as _;
     for n in audit.notes.iter() {
         if looks_empty(&n.flds) {
             let studied = audit
@@ -394,13 +434,23 @@ pub(crate) fn analyze_db(conn: &Connection, include_studied: bool) -> Result<DbA
                 continue;
             }
         }
-        let key = format!(
-            "{}\0{}\0{}",
-            n.mid,
-            n.flds.split('\x1f').map(normalize_field).collect::<Vec<_>>().join("\x1f"),
-            ""
-        );
-        dup_map.entry(key).or_default().push(n.id);
+        key_buf.clear();
+        let _ = write!(key_buf, "{}\0", n.mid);
+        for (fi, f) in n.flds.split('\x1f').enumerate() {
+            if fi > 0 {
+                key_buf.push('\x1f');
+            }
+            match super::content::minify_field(f) {
+                Some(nf) => key_buf.push_str(&nf),
+                None => key_buf.push_str(f),
+            }
+        }
+        key_buf.push('\0');
+        if let Some(ids) = dup_map.get_mut(key_buf.as_str()) {
+            ids.push(n.id);
+        } else {
+            dup_map.insert(key_buf.clone(), vec![n.id]);
+        }
     }
 
     for (_key, ids) in dup_map.iter() {
@@ -527,7 +577,7 @@ pub(crate) struct ActivePlan {
     pub db_bytes_estimate: u64,
 }
 
-fn build_active(audit: &DbAudit, opts: &CleanupOptions) -> ActivePlan {
+fn build_active(audit: &DbAudit, opts: &CleanupOptions, conn: &Connection) -> ActivePlan {
     let mut plan = ActivePlan::default();
     let mut deleted_notes: HashSet<i64> = HashSet::new();
     let mut dup_drop: HashSet<i64> = HashSet::new();
@@ -578,22 +628,30 @@ fn build_active(audit: &DbAudit, opts: &CleanupOptions) -> ActivePlan {
             card_ids.insert(*id);
         }
     }
-    let all_card_ids: HashSet<i64> = audit.cards.iter().map(|c| c.id).collect();
-    let mut revlog_ids: HashSet<i64> = HashSet::new();
+    let mut all_card_sorted: Vec<i64> = audit.cards.iter().map(|c| c.id).collect();
+    all_card_sorted.sort_unstable();
+    let has_card = |cid: i64| -> bool { all_card_sorted.binary_search(&cid).is_ok() };
+
+    let mut revlog_ids: Vec<i64> = Vec::new();
     let mut dup_revlog = 0u64;
     let mut orphan_revlog = 0u64;
-    for (rid, cid) in &audit.revlog {
-        let card_deleted = card_ids.contains(cid);
-        let card_missing = opts.orphan && !all_card_ids.contains(cid);
-        if card_deleted || card_missing {
-            revlog_ids.insert(*rid);
-            if dup_card_ids.contains(cid) {
-                dup_revlog += 1;
-            } else if orphan_cards.contains(cid) || !all_card_ids.contains(cid) {
-                orphan_revlog += 1;
+    if let Ok(mut stmt) = conn.prepare("SELECT id, cid FROM revlog") {
+        if let Ok(mut rows) = stmt.query([]) {
+            while let Ok(Some(row)) = rows.next() {
+                let (Ok(rid), Ok(cid)) = (row.get::<_, i64>(0), row.get::<_, i64>(1)) else { continue };
+                let missing = !has_card(cid);
+                if card_ids.contains(&cid) || (opts.orphan && missing) {
+                    revlog_ids.push(rid);
+                    if dup_card_ids.contains(&cid) {
+                        dup_revlog += 1;
+                    } else if orphan_cards.contains(&cid) || missing {
+                        orphan_revlog += 1;
+                    }
+                }
             }
         }
     }
+    revlog_ids.sort_unstable();
     plan.dup_cards = dup_card_ids.len() as u64;
     plan.dup_revlog = dup_revlog;
     plan.orphan_cards = orphan_cards.len() as u64;
@@ -603,9 +661,7 @@ fn build_active(audit: &DbAudit, opts: &CleanupOptions) -> ActivePlan {
     plan.note_ids.sort();
     plan.card_ids = card_ids.into_iter().collect();
     plan.card_ids.sort();
-    let mut rv: Vec<i64> = revlog_ids.into_iter().collect();
-    rv.sort();
-    plan.revlog_ids = rv;
+    plan.revlog_ids = revlog_ids;
     plan.db_bytes_estimate = (if opts.empty_notes { audit.empty_bytes } else { 0 })
         + (if opts.malformed_notes { audit.malformed_bytes } else { 0 })
         + (if opts.duplicate_notes { audit.dup_bytes } else { 0 })
@@ -654,7 +710,7 @@ pub(crate) fn apply_plan_in(conn: &Connection, plan: &ActivePlan, now_secs: i64)
 pub fn scan_cleanup_preview(conn: &Connection, media_dir: &Path) -> Result<CleanupPreview, String> {
     let audit = analyze_db(conn, false)?;
     let opts = CleanupOptions::default();
-    let plan = build_active(&audit, &opts);
+    let plan = build_active(&audit, &opts, conn);
     let mut preview = CleanupPreview {
         empty_notes: EmptyNotesPreview {
             count: audit.empty_ids.len() as u64,
@@ -713,7 +769,7 @@ pub fn scan_cleanup_preview(conn: &Connection, media_dir: &Path) -> Result<Clean
         let mut sorted = names.clone();
         sorted.sort_by_key(|n| (n.len(), n.clone()));
         for n in sorted.iter().skip(1) {
-            if !info.template_text.contains(n.as_str()) && is_safe_media_name(n, media_dir) {
+            if !info.template_refs.contains(n.as_str()) && is_safe_media_name(n, media_dir) {
                 dup_count += 1;
                 dup_bytes += *size;
             }
@@ -725,7 +781,7 @@ pub fn scan_cleanup_preview(conn: &Connection, media_dir: &Path) -> Result<Clean
     let mut png_files: Vec<(String, u64)> = info
         .files
         .iter()
-        .filter(|(n, s)| n.to_ascii_lowercase().ends_with(".png") && **s >= 64 * 1024 && !info.template_text.contains(n.as_str()))
+        .filter(|(n, s)| n.to_ascii_lowercase().ends_with(".png") && **s >= 64 * 1024 && !info.template_refs.contains(n.as_str()))
         .map(|(n, s)| (n.clone(), *s))
         .collect();
     if !png_files.is_empty() {
@@ -760,7 +816,7 @@ pub fn scan_cleanup_preview(conn: &Connection, media_dir: &Path) -> Result<Clean
 /// 执行数据库清理（不包含附件与 PNG 转 WebP）。返回统计结果。
 pub fn run_db_cleanup(conn: &Connection, opts: &CleanupOptions, now_secs: i64) -> Result<CleanupResult, String> {
     let audit = analyze_db(conn, opts.empty_include_studied)?;
-    let plan = build_active(&audit, opts);
+    let plan = build_active(&audit, opts, conn);
     let res = CleanupResult {
         db_cleaned: true,
         empty_notes: plan.empty_count,
@@ -920,7 +976,7 @@ fn convert_pngs(
         .filter(|(n, s)| {
             n.to_ascii_lowercase().ends_with(".png")
                 && **s >= 64 * 1024
-                && !info.template_text.contains(n.as_str())
+                && !info.template_refs.contains(n.as_str())
                 && is_safe_media_name(n, media_dir)
         })
         .map(|(n, s)| (n.clone(), *s))

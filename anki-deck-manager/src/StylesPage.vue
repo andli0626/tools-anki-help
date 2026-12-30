@@ -58,6 +58,12 @@ let quickSimSeq = 0
 let simSeq = 0
 let sampleSeq = 0
 const applyCtx = ref(null) // { assetId, asset, sim, scope, quick }
+// 一键替换增强：历史模板联动开关 / 历史兼容层开关 / 历史笔记扫描 / 历史卡抽样
+const unifyHistTpl = ref(true)
+const compatBusy = ref(false)
+const legacyScan = ref(null)
+const legacySample = ref(null)
+const legacySampleLoading = ref(false)
 
 const tweak = ref({ open: false, assetId: '', asset: null, view: null })
 const backupsData = ref({ keepCount: 5, minKeep: 1, maxKeep: 20, backups: [] })
@@ -142,6 +148,36 @@ const quickReady = computed(() => {
 const quickClean = computed(() => {
   const s = quickSim.value
   return !!s && !quickSimErr.value && !s.emptyScope && s.changeTypes <= 0
+})
+
+// 历史兼容层 / 历史模板联动 / 历史笔记扫描（一键替换增强）
+const quickCompat = computed(() => quickSim.value?.compat?.setting || catalog.value?.compat || null)
+const compatOn = computed(() => quickCompat.value?.enabled !== false)
+const histTpl = computed(() => quickSim.value?.legacyTemplates || null)
+const histTplEligible = computed(() => (histTpl.value?.eligibleEmpty || 0) + (histTpl.value?.withNotesEligible || 0))
+const histLegacy = computed(() => quickSim.value?.legacy || legacyScan.value || null)
+const driftReasonText = computed(() => {
+  const r = quickSim.value?.driftReasons
+  if (!r) return ''
+  const parts = []
+  if (r.oldDerived?.typeCount) parts.push(`${fmt(r.oldDerived.typeCount)} 个类型为旧派生样式（旧基础 + 旧微调，${fmt(r.oldDerived.noteCount)} 条笔记）`)
+  if (r.tweakDiff?.typeCount) parts.push(`${fmt(r.tweakDiff.typeCount)} 个类型为旧口径样式（未含历史兼容层或微调不同，${fmt(r.tweakDiff.noteCount)} 条笔记）`)
+  if (r.other?.typeCount) parts.push(`${fmt(r.other.typeCount)} 个类型为其它 CSS（${fmt(r.other.noteCount)} 条笔记）`)
+  return parts.join('；')
+})
+const legacyStatRows = computed(() => {
+  const p = histLegacy.value?.patterns
+  if (!p) return []
+  return [
+    { k: 'bConflict', label: '.b 类名冲突（题/答正文被误伤）', n: p.bConflict },
+    { k: 'mnappLinks', label: '来源链接 marginnote3app://', n: p.mnappLinks },
+    { k: 'inlineFontSize', label: '内联字号', n: p.inlineFontSize },
+    { k: 'inlineColor', label: '内联颜色', n: p.inlineColor },
+    { k: 'inlineBg', label: '内联背景（夜间白块）', n: p.inlineBg },
+    { k: 'oldContainer', label: '旧容器 / class', n: p.oldContainer },
+    { k: 'fontTag', label: '<font> 标签', n: p.fontTag },
+    { k: 'imgClassC', label: '思维导图 img.c', n: p.imgClassC },
+  ]
 })
 
 const savedSparseParams = assetId => {
@@ -348,6 +384,35 @@ function goBackups() { styleTab.value = 'bak' }
 function goLibrary() { styleTab.value = 'lib' }
 function retryQuickSim() { refreshQuickSim() }
 
+// 历史兼容层开关：只改设置（不写库），随后重新核对全库
+async function toggleCompat(ev) {
+  if (compatBusy.value) return
+  const enabled = ev.target.checked
+  compatBusy.value = true
+  try {
+    const r = await invoke('style_compat_set', { enabled })
+    catalog.value = { ...catalog.value, compat: r }
+    message.success(enabled ? '已开启历史兼容层（随下次一键替换写入有效样式）' : '已关闭历史兼容层（下次一键替换不再追加）')
+    await refreshAllData()
+    loadLegacyScan()
+  } catch (e) {
+    ev.target.checked = !enabled
+    message.error(String(e))
+  } finally { compatBusy.value = false }
+}
+async function loadLegacyScan() {
+  try { legacyScan.value = await invoke('style_legacy_scan') } catch (_) { legacyScan.value = null }
+}
+async function loadLegacySample() {
+  if (legacySampleLoading.value) return
+  legacySampleLoading.value = true
+  try {
+    legacySample.value = await invoke('style_real_card_sample', { assetId: effectiveDefault.value, params: null, notetype: 'MarginNote3New' })
+  } catch (e) { message.error(String(e)) } finally { legacySampleLoading.value = false }
+}
+const legacyBeforeDoc = computed(() => (legacySample.value ? buildPreviewDoc(legacySample.value.beforeCss || '', stripStyles(legacySample.value.answer)) : ''))
+const legacyAfterDoc = computed(() => (legacySample.value ? buildPreviewDoc(legacySample.value.css || '', stripStyles(legacySample.value.answerAfter || legacySample.value.answer)) : ''))
+
 // ---------------------------------------------------------------- 微调（弹窗在 components/TweakModal.vue）
 
 async function openTweak(asset) {
@@ -360,6 +425,7 @@ function closeTweak() {
   tweak.value = { ...tweak.value, open: false }
 }
 
+function onCompatChanged() { refreshAllData(); loadLegacyScan() }
 async function onTweakSaved({ view, customized }) {
   const id = tweak.value.assetId
   catalog.value = {
@@ -483,6 +549,7 @@ function openQuickConfirm() {
   }
   applyCtx.value = { assetId: effectiveDefault.value, asset: defaultAsset.value, sim: s, scope: ALL_SCOPE, quick: true }
   riskChecked.value = s.templateRisk?.typeCount === 0
+  unifyHistTpl.value = ((s.legacyTemplates?.eligibleEmpty || 0) + (s.legacyTemplates?.withNotesEligible || 0)) > 0
   syncAfter.value = true
   installPluginChecked.value = true
   applyErr.value = ''
@@ -505,6 +572,8 @@ async function doApply() {
         scope: ctx.scope,
         syncAfter: syncAfter.value,
         allowTemplateRisk: (ctx.sim.templateRisk?.typeCount || 0) > 0,
+        compatLayer: null,
+        unifyHistoricalTemplates: !!(ctx.quick && unifyHistTpl.value && ((ctx.sim.legacyTemplates?.eligibleEmpty || 0) + (ctx.sim.legacyTemplates?.withNotesEligible || 0) > 0)),
       },
     })
     if (wantInstall) {
@@ -573,6 +642,7 @@ const risky = computed(() => (confirmSim.value?.templateRisk?.typeCount || 0) > 
 const phaseLabel = p => ({
   prepare: '读取快照与核对',
   backup: '保存样式备份',
+  templates: '统一历史模板',
   write: '写入笔记类型样式',
   verify: '回读校验',
   finalize: '更新默认样式',
@@ -766,6 +836,7 @@ onMounted(async () => {
     }
   }))
   await init()
+  loadLegacyScan()
 })
 onUnmounted(() => {
   clearTimeout(simTimer)
@@ -831,6 +902,9 @@ onUnmounted(() => {
         <div><span class="k">已替换类型</span><b>{{ fmt(applyResult.written) }} / 计划 {{ fmt(applyResult.changed) }} 个</b></div>
         <div><span class="k">影响笔记</span><b>{{ fmt(applyResult.changedNotes) }} 条</b></div>
         <div v-if="applyResult.deleteButtonOn"><span class="k">删除按钮模板</span><b>已更新 {{ fmt(applyResult.templateWritten || 0) }} 个类型 · 模板备份 <span class="mono">{{ applyResult.templateBackupId || '—' }}</span></b></div>
+        <div v-if="applyResult.compatEnabled"><span class="k">历史兼容层</span><b>已写入 v{{ applyResult.compatVersion }}（+{{ fmt(applyResult.compatChars) }} 字符）</b></div>
+        <div v-if="applyResult.compatEnabled || applyResult.unifiedTemplateTypes"><span class="k">历史模板联动</span><b>{{ fmt(applyResult.unifiedTemplateTypes || 0) }} 个类型<template v-if="applyResult.unifiedEmptyTypes">（含空历史类型 {{ fmt(applyResult.unifiedEmptyTypes) }} 个）</template></b></div>
+        <div v-if="applyResult.legacy"><span class="k">历史笔记修复范围</span><b>{{ fmt(applyResult.legacy.affectedNotes) }} / {{ fmt(applyResult.legacy.scannedNotes) }} 条（.b 冲突 {{ fmt(applyResult.legacy.patterns.bConflict) }} · 链接 {{ fmt(applyResult.legacy.patterns.mnappLinks) }} · 内联字号 {{ fmt(applyResult.legacy.patterns.inlineFontSize) }} · 旧容器 {{ fmt(applyResult.legacy.patterns.oldContainer) }}）</b></div>
         <div><span class="k">原本已是目标样式</span><b>{{ fmt(applyResult.already) }} 个类型 / {{ fmt(applyResult.alreadyNotes) }} 条</b></div>
         <div><span class="k">回读校验</span><b :class="applyResult.verifyOk === applyResult.verifyChecked ? 'ok-txt' : 'bad-txt'">{{ applyResult.verifyOk }} / {{ applyResult.verifyChecked }} 一致</b></div>
         <div><span class="k">scm（未抬升）</span><b :class="applyResult.scmUnchanged ? 'ok-txt' : 'bad-txt'">{{ applyResult.scmBefore }} → {{ applyResult.scmAfter }}</b></div>
@@ -860,11 +934,18 @@ onUnmounted(() => {
       <div v-if="applyResult.verifyMismatch?.length" class="note warn" style="margin-top:8px">
         <span>!</span><span>回读不一致类型：{{ applyResult.verifyMismatch.join('、') }}</span>
       </div>
+      <div v-if="applyResult.compatEnabled" class="legacy-sample-wrap" style="margin-top:10px">
+        <button class="btn small" :disabled="legacySampleLoading" @click="loadLegacySample">{{ legacySampleLoading ? '抽取中…' : '抽 1 张历史卡（MarginNote3New）看修复后效果' }}</button>
+        <div v-if="legacySample" class="legacy-sample-pair">
+          <div><div class="ptag">修复前（库内现行 CSS）</div><iframe class="phone-frame legacy-frame" sandbox="" :srcdoc="legacyBeforeDoc"></iframe></div>
+          <div><div class="ptag after">修复后（含历史兼容层）</div><iframe class="phone-frame legacy-frame" sandbox="" :srcdoc="legacyAfterDoc"></iframe></div>
+        </div>
+      </div>
     </div>
 
     <div v-if="quickSim?.driftDetected" class="note warn drift-note">
       <span>!</span>
-      <span><b>检测到样式漂移：</b>最近一次一键替换在 {{ quickSim.lastApply?.appliedAt || '—' }}，但当前有 <b>{{ fmt(quickSim.changeTypes) }} 个类型</b>（{{ fmt(quickSim.changeNotes) }} 条笔记）的 CSS 又偏离了「{{ defaultAsset?.shortName || effectiveDefault }}」默认样式（可能被历史导入或技能回写）。点击「一键替换为默认样式」即可重新统一。</span>
+      <span><b>检测到样式漂移：</b>最近一次一键替换在 {{ quickSim.lastApply?.appliedAt || '—' }}，但当前有 <b>{{ fmt(quickSim.changeTypes) }} 个类型</b>（{{ fmt(quickSim.changeNotes) }} 条笔记）的 CSS 又偏离了「{{ defaultAsset?.shortName || effectiveDefault }}」默认样式（可能被历史导入或技能回写<template v-if="driftReasonText">；原因：{{ driftReasonText }}</template>）。点击「一键替换为默认样式」即可重新统一。</span>
     </div>
 
     <div class="tab-panels">
@@ -895,6 +976,11 @@ onUnmounted(() => {
           <span class="mono muted small">{{ defaultTweak.summary || '—' }}</span>
         </div>
         <div class="quick-facts muted small">
+          <label class="chk-inline compat-switch">
+            <input type="checkbox" :checked="compatOn" :disabled="compatBusy || quickSimLoading" @change="toggleCompat" />
+            <span>历史兼容层 <span class="mono">v{{ quickCompat?.version || 1 }}</span>{{ compatOn ? '（已追加到有效样式末尾）' : '（已关闭）' }}</span>
+          </label>
+          <span class="dot">·</span>
           <span>资产 <span class="mono">{{ effectiveDefault }}</span></span>
           <template v-if="quickSim">
             <span class="dot">·</span>
@@ -915,6 +1001,18 @@ onUnmounted(() => {
       <div v-else-if="quickSimErr" class="note danger quick-note"><span>✕</span><span>全库核对失败：{{ quickSimErr }}</span><button class="btn small" style="margin-left:auto" :disabled="quickSimLoading" @click="retryQuickSim">重试</button></div>
       <div v-else class="stats quick-kpis quick-skel"><div class="stat"><div class="k">正在核对全库…</div><div class="v">—</div><div class="s">读取只读快照 · 计算将替换类型与模板兼容性</div></div></div>
 
+      <div v-if="quickSim && histLegacy && histLegacy.affectedNotes > 0" class="note info quick-note hist-fix">
+        <span>🩹</span>
+        <div>
+          <b>历史笔记修复（随本次一键替换生效）：</b>候选历史笔记 {{ fmt(histLegacy.scannedNotes) }} 条中命中 <b>{{ fmt(histLegacy.affectedNotes) }} 条</b>
+          <div class="small hist-fix-list">
+            <span v-for="r in legacyStatRows" :key="r.k" class="hist-fix-item">{{ r.label }} <b>{{ fmt(r.n) }}</b> 条</span>
+            <span v-if="histLegacy.emptyHistoryTypes" class="hist-fix-item">空历史类型 <b>{{ fmt(histLegacy.emptyHistoryTypes) }}</b> 个</span>
+            <span v-if="histLegacy.clozeNotes" class="hist-fix-item">含 cloze 标记 <b>{{ fmt(histLegacy.clozeNotes) }}</b> 条（仅统计，模板保留原文）</span>
+          </div>
+          <div class="small muted" style="margin-top:2px">历史兼容层 v{{ histLegacy.compatVersion }} · {{ compatOn ? '已纳入本次替换，无需额外操作' : '已关闭：历史笔记不会被修复，建议开启后再替换' }}</div>
+        </div>
+      </div>
       <div v-if="quickClean" class="note ok quick-note"><span>✓</span><span>全库笔记类型 CSS 已是当前默认样式（{{ fmt(quickSim.selectedTypes) }} 个类型 / {{ fmt(quickSim.selectedNotes) }} 条笔记），无需替换。</span></div>
       <div v-else-if="quickSim && (quickSim.templateRisk?.typeCount || 0) > 0" class="note warn quick-note">
         <span>!</span>
@@ -997,6 +1095,7 @@ onUnmounted(() => {
           <span v-if="inv.missingFieldTypes?.length" class="tag warn">模板引用缺失字段 {{ fmt(inv.missingFieldTypes.length) }} 个类型</span>
           <span v-if="inv.otherTypeCount" class="tag">非 paper 家族 {{ fmt(inv.otherTypeCount) }} 个类型（已纳入全库替换）</span>
           <span class="tag outline">当前默认 {{ inv.targetAssetId }} · md5 {{ (inv.targetMd5 || '').slice(0, 8) }}<template v-if="inv.tweakOverridden"> · 含微调</template></span>
+          <span class="tag" :class="inv.compat?.enabled ? 'green' : 'warn'">历史兼容层 v{{ inv.compat?.version || 1 }} · {{ inv.compat?.enabled ? '生效中' : '已关闭' }}</span>
         </div>
 
         <details v-if="invNonSheet.length || invPending.length" class="inv-details">
@@ -1016,6 +1115,22 @@ onUnmounted(() => {
             </tbody>
           </table>
           <div v-if="invPending.length > 40" class="muted small" style="margin-top:4px">仅展示前 40 个；完整清单见「模板统一」页或导出审计。</div>
+        </details>
+
+        <details class="inv-details" @toggle="e => { if (e.target.open && !legacyScan) loadLegacyScan() }">
+          <summary>历史笔记（只读扫描{{ histLegacy ? ` · ${fmt(histLegacy.affectedNotes)} 条命中` : '' }}）</summary>
+          <template v-if="histLegacy">
+            <div class="small muted" style="margin-top:6px">候选历史类型 {{ fmt(histLegacy.candidateTypes) }} 个 / 扫描 {{ fmt(histLegacy.scannedNotes) }} 条笔记；命中任一历史形态 <b>{{ fmt(histLegacy.affectedNotes) }}</b> 条（历史兼容层 v{{ histLegacy.compatVersion }}，{{ histLegacy.compatEnabled ? '已开启' : '已关闭' }}）</div>
+            <table class="table mini-table" style="margin-top:6px">
+              <thead><tr><th>历史形态</th><th class="num">命中笔记</th><th>修复方式</th></tr></thead>
+              <tbody>
+                <tr v-for="r in legacyStatRows" :key="r.k"><td>{{ r.label }}</td><td class="num">{{ fmt(r.n) }}</td><td>历史兼容层</td></tr>
+                <tr><td>空历史类型（模板不含 sheet）</td><td class="num">{{ fmt(histLegacy.emptyHistoryTypes) }} 个类型</td><td>一键替换时可选统一模板</td></tr>
+              </tbody>
+            </table>
+            <div class="small muted" style="margin-top:4px">题答同文（摘录卡 Front≈Back）属数据结构，不在样式修复范围。</div>
+          </template>
+          <div v-else class="muted small" style="margin-top:6px">加载中…</div>
         </details>
 
         <details class="inv-details">
@@ -1620,6 +1735,7 @@ onUnmounted(() => {
       @close="closeTweak"
       @saved="onTweakSaved"
       @reset="onTweakReset"
+      @compat-changed="onCompatChanged"
     />
 
     <!-- 替换确认弹窗 -->
@@ -1643,6 +1759,8 @@ onUnmounted(() => {
             <div><span class="k">目标 CSS</span><b class="mono">{{ fmt(confirmSim.targetChars) }} 字符 · md5 {{ confirmSim.targetMd5.slice(0, 8) }} · sha1 {{ confirmSim.targetSha1_8 }}</b></div>
             <div><span class="k">样式备份保留</span><b>{{ confirmSim.keepCount }} 份（超出清理最旧）</b></div>
             <div v-if="confirmSim.deleteButtonOn"><span class="k">删除按钮</span><b>写入按钮样式 · 更新 {{ fmt(confirmSim.templateChangeTypes || 0) }} 个类型模板</b></div>
+            <div v-if="confirmSim.compat?.enabled"><span class="k">历史兼容层</span><b>v{{ confirmSim.compat.version }} · +{{ fmt(confirmSim.compat.chars) }} 字符（随 CSS 一并写入）</b></div>
+            <div v-if="confirmSim.legacy"><span class="k">历史笔记修复</span><b>{{ fmt(confirmSim.legacy.affectedNotes) }} 条（.b 冲突 {{ fmt(confirmSim.legacy.patterns.bConflict) }} · 链接 {{ fmt(confirmSim.legacy.patterns.mnappLinks) }} · 内联字号 {{ fmt(confirmSim.legacy.patterns.inlineFontSize) }}）</b></div>
           </div>
 
           <div v-if="confirmSim.deleteButtonOn && quickDeleteNeedsInstall" class="note warn" style="margin-top:10px">
@@ -1681,9 +1799,22 @@ onUnmounted(() => {
             </div>
           </div>
 
+          <div v-if="applyCtx.quick && histTpl && histTplEligible > 0" class="note info" style="margin-top:10px">
+            <span>🧩</span>
+            <div>
+              <b>同时统一 {{ fmt(histTplEligible) }} 个可自动适配的历史模板：</b>
+              <div class="small">
+                <template v-if="histTpl.eligibleEmpty">空历史类型 {{ fmt(histTpl.eligibleEmpty) }} 个（0 条笔记：{{ (histTpl.eligibleEmptyNames || []).slice(0, 6).join('、') }}<template v-if="histTpl.eligibleEmpty > 6"> 等</template>）</template>
+                <template v-if="histTpl.withNotesEligible">；有笔记类型 {{ fmt(histTpl.withNotesEligible) }} 个 / {{ fmt(histTpl.withNotesNotes) }} 条笔记（{{ (histTpl.withNotesNames || []).join('、') }}）</template>
+              </div>
+              <label class="chk-inline" style="margin-top:6px"><input type="checkbox" v-model="unifyHistTpl" /><span>一并统一为 paper-sheet 双卡模板（写入前自动保存模板备份，可回滚）</span></label>
+              <div v-if="histTpl.needsConfirmEmpty" class="small muted" style="margin-top:2px">另有 {{ fmt(histTpl.needsConfirmEmpty) }} 个空历史类型需人工确认，不随一键替换改动（可在「模板统一」页处理）。</div>
+            </div>
+          </div>
+
           <div class="note info" style="margin-top:10px">
             <span>↺</span>
-            <span>执行顺序：保存样式备份 → Anki 整库备份 → 逐类型写入 CSS（每类型失败自动重试 1 次）→ 回读校验 CSS / scm / notes·cards 行数 → 设为默认样式 → 自动同步。中途失败不会回滚，可在下方备份区手动回滚。</span>
+            <span>执行顺序：保存样式备份 → Anki 整库备份 → 逐类型写入 CSS（含历史兼容层；每类型失败自动重试 1 次）→（可选）统一历史模板 → 回读校验 CSS / 模板 / scm / notes·cards 行数 → 设为默认样式 → 自动同步。中途失败不会回滚，可在下方备份区手动回滚。</span>
           </div>
 
           <label class="chk-inline" style="margin-top:10px">
@@ -2015,7 +2146,13 @@ onUnmounted(() => {
   .kpi-row{grid-template-columns:repeat(2,minmax(0,1fr))}
   .result-grid,.confirm-grid{grid-template-columns:1fr 1fr}
 }
+.hist-fix-list{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:4px}
+.hist-fix-item{white-space:nowrap}
+.compat-switch{margin-right:2px}
+.legacy-sample-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:8px;max-width:820px}
+.legacy-frame{height:360px}
 @media (max-width:760px){
+  .legacy-sample-pair{grid-template-columns:1fr}
   .quick-kpis{grid-template-columns:1fr}
   .tpl-pair-grid,.audit-buckets{grid-template-columns:1fr}
 }

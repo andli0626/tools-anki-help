@@ -31,6 +31,11 @@ pub struct BackupMeta {
     #[serde(default)]
     pub restored_at: Option<String>,
     pub dir: String,
+    /// 该备份对应写入的 CSS 是否包含历史兼容层与版本（旧备份缺省为 None）
+    #[serde(default)]
+    pub compat_version: Option<u32>,
+    #[serde(default)]
+    pub compat_enabled: Option<bool>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -134,10 +139,25 @@ pub fn create_backup(
         },
         restored_at: None,
         dir: dir.to_string_lossy().to_string(),
+        compat_version: None,
+        compat_enabled: None,
     };
     write_json(&dir.join("styles-backup.json"), &payload)?;
     write_json(&dir.join("meta.json"), &meta)?;
     Ok(meta)
+}
+
+/// 给已创建的样式备份补写历史兼容层信息（备份列表展示「含兼容层 vN」用）。
+pub fn set_compat_info(id: &str, compat_version: Option<u32>, compat_enabled: bool) -> Result<(), String> {
+    if !valid_id(id) {
+        return Err("备份 id 不合法".into());
+    }
+    let path = style_backup_root().join(id).join("meta.json");
+    let text = fs::read_to_string(&path).map_err(|e| format!("读取备份元信息失败：{e}"))?;
+    let mut meta: BackupMeta = serde_json::from_str(&text).map_err(|e| format!("解析备份元信息失败：{e}"))?;
+    meta.compat_version = compat_version;
+    meta.compat_enabled = Some(compat_enabled);
+    write_json(&path, &meta)
 }
 
 fn write_json<T: Serialize>(path: &PathBuf, v: &T) -> Result<(), String> {

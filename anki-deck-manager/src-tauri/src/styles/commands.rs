@@ -5,7 +5,9 @@ use crate::anki;
 use crate::collection;
 use crate::styles::apply::{self, ApplyReq, ApplyResult, PlannedType};
 use crate::styles::backup;
+use crate::styles::compat;
 use crate::styles::detect::{self, TypeInfo};
+use crate::styles::legacy;
 use crate::styles::hash;
 use crate::styles::rollback::{self, RollbackReq, RollbackResult};
 use crate::styles::scope::{self, ScopeData, ScopeReq};
@@ -17,7 +19,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
-fn effective_default(settings: &anki::AppSettings) -> (String, &'static str) {
+pub(crate) fn effective_default(settings: &anki::AppSettings) -> (String, &'static str) {
     if let Some(id) = settings.default_style_asset_id.as_deref() {
         if assets::exists(id) {
             return (id.to_string(), "user");
@@ -71,7 +73,8 @@ fn tweak_view(asset_id: &str) -> Result<TweakView, String> {
         .get(asset_id)
         .map(tweak::doc_from_value)
         .unwrap_or_default();
-    let rendered = tweak::render(asset_id, base, &doc.params);
+    let compat_on = compat::applies_to(&settings, asset_id);
+    let rendered = tweak::render_effective(asset_id, base, &doc.params, compat_on);
     Ok(TweakView {
         asset_id: asset_id.to_string(),
         params: doc.params,
@@ -110,7 +113,53 @@ pub fn style_catalog() -> Result<Value, String> {
         "keepCount": settings.style_backup_keep_count,
         "tweakDefaults": tweak::defaults_json(),
         "tweakSchema": tweak::schema(),
+        "compat": compat_view(&settings),
     }))
+}
+
+pub(crate) fn compat_view(settings: &anki::AppSettings) -> Value {
+    let s = compat::setting(settings);
+    let (eff, _) = effective_default(settings);
+    json!({
+        "enabled": s.enabled,
+        "version": compat::COMPAT_VERSION,
+        "configuredVersion": s.version,
+        "chars": compat::compat_css().chars().count(),
+        "md5": compat::css_md5(),
+        "appliesTo": eff,
+        "applies": compat::applies_to(settings, &eff),
+    })
+}
+
+/// 读取历史兼容层设置与当前是否生效。
+#[tauri::command]
+pub fn style_compat_get() -> Result<Value, String> {
+    let settings = anki::load_settings();
+    Ok(compat_view(&settings))
+}
+
+/// 开启/关闭历史兼容层（只改设置，不写库；下次一键替换生效；关闭后盘点会把全库标记为待替换）。
+#[tauri::command]
+pub fn style_compat_set(enabled: bool) -> Result<Value, String> {
+    let mut settings = anki::load_settings();
+    compat::set_enabled(&mut settings, enabled);
+    anki::save_settings(&settings)?;
+    Ok(compat_view(&settings))
+}
+
+/// 只读扫描历史笔记（候选历史类型中的历史形态命中数），供「一键替换」展示修复范围。
+#[tauri::command]
+pub async fn style_legacy_scan() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let settings = anki::load_settings();
+        let enabled = compat::is_enabled(&settings);
+        match legacy::scan_cached(enabled) {
+            Ok(s) => serde_json::to_value(s).map_err(|e| e.to_string()),
+            Err(e) => Err(e),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -131,12 +180,15 @@ pub fn style_read_css(asset_id: String, params: Option<Value>) -> Result<Rendere
     match params {
         Some(v) if !v.is_null() => {
             let p = tweak::normalize(&v)?;
-            Ok(tweak::render(&asset_id, base, &p))
+            let settings = anki::load_settings();
+            let compat_on = compat::applies_to(&settings, &asset_id);
+            Ok(tweak::render_effective(&asset_id, base, &p, compat_on))
         }
         _ => {
             let settings = anki::load_settings();
             let p = saved_params(&settings, &asset_id);
-            Ok(tweak::render(&asset_id, base, &p))
+            let compat_on = compat::applies_to(&settings, &asset_id);
+            Ok(tweak::render_effective(&asset_id, base, &p, compat_on))
         }
     }
 }
@@ -186,7 +238,7 @@ pub(crate) fn inventory_inner() -> Result<Value, String> {
     let (eff, src) = effective_default(&settings);
     let base = assets::base_css(&eff)?;
     let tparams = saved_params(&settings, &eff);
-    let rendered = tweak::render(&eff, base, &tparams);
+    let rendered = tweak::render_effective(&eff, base, &tparams, compat::applies_to(&settings, &eff));
     let target_css = rendered.css.as_str();
     let snap = collection::snapshot()?;
     let types = scope::load_type_infos(&snap.conn)?;
@@ -362,6 +414,7 @@ pub(crate) fn inventory_inner() -> Result<Value, String> {
         "noNoteTypesTarget": no_note_target,
         "noNoteTypesNonTarget": no_note_types - no_note_target,
         "css": Value::Object(css_obj),
+        "compat": compat_view(&settings),
         "lastApply": settings.last_style_apply,
     }))
 }
@@ -413,13 +466,18 @@ pub(crate) fn simulate_inner(asset_id: String, params: Option<Value>, scope: Opt
     let asset = assets::get(&asset_id)?;
     let base = assets::base_css(&asset_id)?;
     let (tparams, _src) = resolve_params(&asset_id, params.as_ref())?;
-    let rendered = tweak::render(&asset_id, base, &tparams);
+    let settings0 = anki::load_settings();
+    let compat_on = compat::applies_to(&settings0, &asset_id);
+    let rendered = tweak::render_effective(&asset_id, base, &tparams, compat_on);
     let scope_req = scope.unwrap_or_else(ScopeReq::all);
     let snap = collection::snapshot()?;
     let types = scope::load_type_infos(&snap.conn)?;
     let sc: ScopeData = scope::compute_scope(&snap.conn, &scope_req)?;
     let scm: i64 = snap.conn.query_row("SELECT scm FROM col", [], |r| r.get(0)).unwrap_or_default();
     let col_mod: i64 = snap.conn.query_row("SELECT mod FROM col", [], |r| r.get(0)).unwrap_or_default();
+    // 历史模板联动预览（只读）：可随一键替换统一的历史模板（空历史类型 + 有笔记 B 桶）
+    let hist_templates = template_ops::hist_template_summary(&snap.conn, &types, &sc.totals_by_mid, &rendered.css)
+        .unwrap_or_default();
     drop(snap);
 
     let delete_button_on = tparams.show_delete_button == Some(true);
@@ -495,10 +553,44 @@ pub(crate) fn simulate_inner(asset_id: String, params: Option<Value>, scope: Opt
         .single()
         .map(|d| d.format("%Y-%m-%d %H:%M:%S").to_string())
         .unwrap_or_else(|| apply::now_string());
-    let settings = anki::load_settings();
+    let settings = settings0;
     let (eff, _) = effective_default(&settings);
     let last_apply = settings.last_style_apply.clone();
     let drift_detected = changed.iter().any(|p| p.scope_notes > 0) && last_apply.is_some();
+
+    // 漂移原因分桶（仅统计有笔记的待替换类型）
+    let type_by_name: HashMap<&str, &TypeInfo> = types.iter().map(|t| (t.name.as_str(), t)).collect();
+    let (mut d_old_t, mut d_old_n, mut d_tweak_t, mut d_tweak_n, mut d_other_t, mut d_other_n) = (0usize, 0i64, 0usize, 0i64, 0usize, 0i64);
+    for p in changed.iter().filter(|p| p.scope_notes > 0) {
+        let Some(t) = type_by_name.get(p.name.as_str()) else { continue };
+        let prof = detect::css_profile(&t.css);
+        match prof.variant {
+            detect::CssVariant::LegacyTweak => {
+                d_old_t += 1;
+                d_old_n += p.scope_notes;
+            }
+            detect::CssVariant::Tweak if prof.asset.as_deref() == Some(asset_id.as_str()) => {
+                d_tweak_t += 1;
+                d_tweak_n += p.scope_notes;
+            }
+            _ => {
+                d_other_t += 1;
+                d_other_n += p.scope_notes;
+            }
+        }
+    }
+    let drift_reasons = json!({
+        "oldDerived": { "typeCount": d_old_t, "noteCount": d_old_n },
+        "tweakDiff": { "typeCount": d_tweak_t, "noteCount": d_tweak_n },
+        "other": { "typeCount": d_other_t, "noteCount": d_other_n },
+    });
+
+    // 历史笔记只读扫描（仅全库范围计算，结果带缓存）
+    let legacy_scan = if scope_req.is_all() {
+        legacy::scan_cached(compat::is_enabled(&settings)).ok()
+    } else {
+        None
+    };
 
     // 「库内当前样式」基准：盘点中 paper-sheet 家族（有笔记）里按笔记数占比最大的 CSS 原文。
     // 仅用于「模拟对比」的「替换前」参照，不参与替换决策。
@@ -584,6 +676,18 @@ pub(crate) fn simulate_inner(asset_id: String, params: Option<Value>, scope: Opt
         "currentFamilyTypes": cur_types,
         "currentFamilyNotes": cur_notes,
         "currentFamilyCss": cur_css,
+        // 历史兼容层（有效样式追加段）与历史笔记修复范围
+        "compat": {
+            "enabled": rendered.compat,
+            "version": rendered.compat_version,
+            "chars": rendered.compat_chars,
+            "md5": compat::css_md5(),
+            "setting": compat_view(&settings),
+        },
+        "compatCss": rendered.compat_css,
+        "driftReasons": drift_reasons,
+        "legacy": legacy_scan,
+        "legacyTemplates": hist_templates,
     }))
 }
 
@@ -598,7 +702,8 @@ pub async fn style_real_card_sample(
     assets::get(&asset_id)?;
     let base = assets::base_css(&asset_id)?;
     let (tp, _s) = resolve_params(&asset_id, params.as_ref())?;
-    let rendered = tweak::render(&asset_id, base, &tp);
+    let settings_s = anki::load_settings();
+    let rendered = tweak::render_effective(&asset_id, base, &tp, compat::applies_to(&settings_s, &asset_id));
 
     // 1) 快照里找一个有卡片的 paper-sheet 类型作为默认抽样对象，并用 SQL 直接 LIMIT 1 抽一张样卡 ID
     //    （旧实现用 findCards 把该类型全部卡片 ID 拉回来再取第一张，大类型会传输数万 ID）。
@@ -773,9 +878,11 @@ pub fn style_set_keep_count(keep: u32) -> Result<Value, String> {
 pub fn style_tweak_fingerprint(asset_id: String, params: Option<Value>) -> Result<Value, String> {
     let base = assets::base_css(&asset_id)?;
     let (p, _s) = resolve_params(&asset_id, params.as_ref())?;
-    let r = tweak::render(&asset_id, base, &p);
+    let settings = anki::load_settings();
+    let r = tweak::render_effective(&asset_id, base, &p, compat::applies_to(&settings, &asset_id));
     Ok(json!({
         "md5": r.md5, "sha1_8": r.sha1_8, "chars": r.chars, "overridden": r.overridden,
+        "compat": r.compat, "compatVersion": r.compat_version, "compatChars": r.compat_chars,
         "baseMd5": hash::md5_hex(base.as_bytes()),
     }))
 }
@@ -794,7 +901,7 @@ pub(crate) fn audit_inner() -> Result<Value, String> {
     let (eff, _src) = effective_default(&settings);
     let base = assets::base_css(&eff)?;
     let tparams = saved_params(&settings, &eff);
-    let rendered = tweak::render(&eff, base, &tparams);
+    let rendered = tweak::render_effective(&eff, base, &tparams, compat::applies_to(&settings, &eff));
     let target_css = rendered.css.as_str();
     // 只开一次快照：干跑 plans 与五桶统计共用同一份 types / scope / scm（旧实现各开一次快照重复加载）。
     let snap = collection::snapshot()?;
@@ -970,6 +1077,35 @@ mod tests {
         }
     }
 
+    /// 历史兼容层 / 历史笔记扫描 只读烟测（不写集合、不改设置）。
+    #[test]
+    #[ignore = "读取本机真实 Anki 集合，仅手动烟测（只读）"]
+    fn real_collection_compat_smoke() {
+        let s = super::style_compat_get().expect("compat get");
+        println!("COMPAT={}", s);
+        let sim = super::simulate_inner("paper-sheet-v2".into(), None, None).expect("simulate");
+        println!(
+            "SIM changeTypes={} changeNotes={} alreadyTypes={} alreadyNotes={} targetMd5={} compat={}",
+            sim["changeTypes"], sim["changeNotes"], sim["alreadyTypes"], sim["alreadyNotes"],
+            sim["targetMd5"], sim["compat"]
+        );
+        println!("DRIFT={}", sim["driftReasons"]);
+        println!("HIST_TPL={}", sim["legacyTemplates"]);
+        println!("LEGACY={}", sim["legacy"]);
+        let tcss = sim["targetCss"].as_str().unwrap_or("");
+        println!(
+            "TARGET cssChars={} hasCompatBanner={} compatCssChars={}",
+            tcss.chars().count(),
+            tcss.contains("AnkiHub 历史兼容层"),
+            sim["compatCss"].as_str().map(|s| s.chars().count()).unwrap_or(0)
+        );
+        std::fs::write("/tmp/regress/sim_target.css", tcss).ok();
+        let scan = tauri::async_runtime::block_on(super::style_legacy_scan()).expect("legacy scan");
+        println!("LEGACY_SCAN_MS={} affected={}", scan["elapsedMs"], scan["affectedNotes"]);
+        let inv = super::inventory_inner().expect("inventory");
+        println!("INV compat={} css={}", inv["compat"], inv["css"]);
+    }
+
     /// 真实库端到端回归（默认忽略，会真实写入本机 Anki 集合并要求 Anki 运行中 + AnkiConnect）：
     /// 模拟 → 应用（样式备份 / Anki 备份 / updateModelStyling / 回读校验 / 自动同步）→ 再模拟应为 0 变更
     /// → 回滚（预检 + 恢复 + 校验）→ 再模拟应恢复为待替换 → 再次应用（留下最终生效状态）。
@@ -997,14 +1133,27 @@ mod tests {
         );
         assert_eq!(sim["changeTypes"].as_u64().unwrap_or(0) > 0, true, "模拟无可替换类型，回归无意义");
 
+        let unify_tpl = matches!(
+            std::env::var("STYLE_E2E_TEMPLATES").ok().as_deref(),
+            Some("1") | Some("true") | Some("TRUE")
+        );
         let req = ApplyReq {
             asset_id: asset.clone(),
             tweak: serde_json::json!({}),
             scope: scope.clone(),
             sync_after: true,
             allow_template_risk: true,
+            compat_layer: None,
+            unify_historical_templates: if unify_tpl { Some(true) } else { None },
         };
         let r1 = tauri::async_runtime::block_on(apply::execute(None, &req)).expect("apply #1");
+        println!(
+            "E2E_APPLY1 compat={}v{:?} tplWritten={} unifiedTypes={} unifiedEmpty={} legacyAffected={} legacyTemplates={}",
+            r1.compat_enabled, r1.compat_version, r1.template_written, r1.unified_template_types,
+            r1.unified_empty_types,
+            r1.legacy.as_ref().map(|l| l.affected_notes).unwrap_or(-1),
+            r1.legacy.as_ref().map(|l| l.empty_history_types as i64).unwrap_or(-1)
+        );
         println!(
             "E2E_APPLY1 scope={} selectedTypes={} changed={} written={} changedNotes={} alreadyTypes={} riskTypes={} verifyOk={}/{} failed={} mismatch={} scm {}→{}(unchanged={}) notesUnchanged={} cardsUnchanged={} defaultSet={} backupId={:?} ankiBackup={:?} err={:?} syncRequested={} sync={:?} skip={:?} note={} durationMs={}",
             r1.scope_label, r1.selected_types, r1.changed, r1.written, r1.changed_notes, r1.already,

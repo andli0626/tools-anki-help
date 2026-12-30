@@ -21,8 +21,7 @@ const purgeDays = ref(365)
 const mergeModels = ref(false)
 const compressNotes = ref(true)
 const compressMedia = ref(true)
-const showMediaSettings = ref(false)
-const showCleanupSettings = ref(false)
+const showAdvanced = ref(false)
 const mediaQuality = ref(78)
 const mediaMaxEdge = ref(1600)
 const backupMedia = ref(true)
@@ -47,6 +46,12 @@ const previewError = ref('')
 const previewLoading = ref(false)
 const lastEstimate = ref(0)
 let optUnlisten = []
+let reportSeq = 0
+let previewSeq = 0
+let unmounted = false
+let ankiTimer = null
+let statusInflight = false
+const deckNameCollator = new Intl.Collator('zh-CN')
 
 // 确认弹层
 const confirmState = ref(null)
@@ -88,9 +93,9 @@ const deckRowsView = computed(() => {
   const rows = deckUsageList.value.filter(d => !q || String(d.name).toLowerCase().includes(q))
   rows.sort((a, b) => {
     let cmp = 0
-    if (key === 'name') cmp = String(a.name).localeCompare(String(b.name), 'zh-CN')
+    if (key === 'name') cmp = deckNameCollator.compare(String(a.name), String(b.name))
     else cmp = (metric(a) || 0) - (metric(b) || 0)
-    if (cmp === 0) cmp = String(a.name).localeCompare(String(b.name), 'zh-CN')
+    if (cmp === 0) cmp = deckNameCollator.compare(String(a.name), String(b.name))
     return cmp * dir
   })
   return rows
@@ -136,7 +141,7 @@ const canWrite = computed(() => !(anki.value.running && !anki.value.canClose))
 const presets = [
   { key: 'conservative', name: '保守', desc: '画质优先，适合截图与图鉴', param: '质量 82 · 1920 px' },
   { key: 'balanced', name: '均衡', desc: '体积与清晰度平衡', param: '质量 78 · 1600 px', badge: '推荐' },
-  { key: 'aggressive', name: '激进', desc: '极致压缩，PNG 转 WebP', param: '质量 70 · 1280 px + WebP' },
+  { key: 'aggressive', name: '激进', desc: '极致压缩，质量 70 · 最长边 1280 px，PNG 转 WebP', param: '质量 70 · 1280px + WebP' },
 ]
 
 const mediaMaxEdgeOptions = [
@@ -184,22 +189,26 @@ function resetDefaults() {
   cleanupPngWebp.value = false
   mediaQuality.value = 78
   mediaMaxEdge.value = 1600
-  showMediaSettings.value = false
-  showCleanupSettings.value = false
+  showAdvanced.value = false
 }
 
-const cleanupDbOn = computed(() =>
-  cleanupEmpty.value || cleanupMalformed.value || cleanupDup.value || cleanupOrphan.value
-)
-const cleanupSelectedCount = computed(() => {
+const activeShrinkCount = computed(() => {
   let n = 0
   if (cleanupEmpty.value) n++
   if (cleanupMalformed.value) n++
   if (cleanupDup.value) n++
   if (cleanupOrphan.value) n++
   if (cleanupUnused.value) n++
-  if (cleanupPngWebp.value) n++
+  if (compressMedia.value) n++
+  if (extractInlineMedia.value) n++
   return n
+})
+const hiddenDangerSummary = computed(() => {
+  const items = []
+  if (cleanupEmpty.value && cleanupStudied.value) items.push('空笔记清理包含「已复习笔记」，对应复习历史会一并删除')
+  if (cleanupUnused.value && cleanupPermanent.value) items.push('未引用附件将「彻底删除、不进备份」，无法恢复')
+  if (compressMedia.value && !backupMedia.value) items.push('压缩图片已关闭「备份原图」，直接替换不可回滚')
+  return items
 })
 
 const stages = [
@@ -263,31 +272,57 @@ function settleConfirm(ok) {
   confirmState.value = null
   if (r) r(ok)
 }
+function closePreview() {
+  previewSeq++
+  previewOpen.value = false
+  previewLoading.value = false
+}
 function onMaskClose() {
   if (confirmState.value) settleConfirm(false)
-  else if (previewOpen.value) previewOpen.value = false
+  else if (previewOpen.value) closePreview()
   else if (decksOpen.value) decksOpen.value = false
 }
 function onGlobalKey(e) {
   if (e.key === 'Escape') {
     if (confirmState.value) settleConfirm(false)
-    else if (previewOpen.value) previewOpen.value = false
+    else if (previewOpen.value) closePreview()
     else if (decksOpen.value) decksOpen.value = false
   }
 }
 
-async function loadReport() {
-  loading.value = true
-  err.value = ''
+async function refreshAnkiStatus() {
+  if (statusInflight || unmounted) return
+  statusInflight = true
   try {
-    const [r, s] = await Promise.all([invoke('optimize_report'), invoke('optimize_anki_status')])
+    const s = await invoke('optimize_anki_status')
+    if (unmounted || !s) return
+    const cur = anki.value
+    if (cur.running !== s.running || cur.canClose !== s.canClose || JSON.stringify(cur.pids || []) !== JSON.stringify(s.pids || [])) {
+      anki.value = s
+    }
+  } catch (_) {} finally {
+    statusInflight = false
+  }
+}
+function onVisibilityChange() {
+  if (!document.hidden) void refreshAnkiStatus()
+}
+
+async function loadReport(force = false) {
+  const seq = ++reportSeq
+  loading.value = true
+  if (!report.value) err.value = ''
+  void refreshAnkiStatus()
+  try {
+    const r = await invoke('optimize_report', { force: force === true })
+    if (seq !== reportSeq || unmounted) return
     report.value = r
-    anki.value = s
+    err.value = ''
   } catch (e) {
+    if (seq !== reportSeq || unmounted) return
     err.value = String(e)
-    try { anki.value = await invoke('optimize_anki_status') } catch (_) {}
   } finally {
-    loading.value = false
+    if (seq === reportSeq && !unmounted) loading.value = false
   }
 }
 
@@ -311,26 +346,34 @@ function sideEffects(r) {
 
 // —— 一键压缩 / 深度压缩 ——
 async function previewCompress() {
+  const seq = ++previewSeq
   busy.value = 'cp-preview'
+  previewLoading.value = true
   previewError.value = ''
   compressPreview.value = null
   previewOpen.value = true
   try {
-    compressPreview.value = await invoke('optimize_preview_compress', {
+    const r = await invoke('optimize_preview_compress', {
       quality: Number(mediaQuality.value),
       maxEdge: Number(mediaMaxEdge.value),
     })
+    if (seq !== previewSeq || unmounted) return
+    compressPreview.value = r
     lastEstimate.value = previewTotal.value
   } catch (e) {
+    if (seq !== previewSeq || unmounted) return
     previewError.value = String(e)
   } finally {
-    busy.value = ''
+    if (seq === previewSeq && !unmounted) {
+      previewLoading.value = false
+      busy.value = ''
+    }
   }
 }
 
 function startFromPreview() {
   if (anyBusy.value || !compressPreview.value) return
-  previewOpen.value = false
+  closePreview()
   doCompress()
 }
 
@@ -499,7 +542,9 @@ async function doCompress() {
     if (canceled) message.warning('部分附件处理已取消，已处理的部分保留')
     else message.success(`压缩完成，释放 ${fmtBytes(r.freed)}`)
     sideEffects(r)
-    await loadReport()
+    compressPreview.value = null
+    lastEstimate.value = 0
+    void loadReport(true)
     emit('changed')
   } catch (e) {
     message.error(String(e))
@@ -532,7 +577,7 @@ async function doFold() {
     result.value = { title: 'WAL 已折叠', tone: 'green', lines, next: null }
     message.success('WAL 已折叠')
     sideEffects(r)
-    await loadReport()
+    void loadReport(true)
     emit('changed')
   } catch (e) {
     message.error(String(e))
@@ -585,7 +630,7 @@ async function runStyleMerge() {
     result.value = { title: '样式去重完成', tone: 'green', lines, backup: r.backup, next: r.groups ? 'sync' : null }
     message.success(r.groups ? `已合并 ${r.groups} 组类型` : '没有可合并的样式')
     sideEffects(r)
-    await loadReport()
+    void loadReport(true)
     emit('changed')
   } catch (e) {
     message.error(String(e))
@@ -647,7 +692,7 @@ async function runMediaDedupe() {
     result.value = { title: '附件去重完成', tone: 'green', lines, backup: r.backup, next: 'media' }
     message.success(`已合并 ${fmt(r.files)} 个重复附件引用`)
     sideEffects(r)
-    await loadReport()
+    void loadReport(true)
     emit('changed')
   } catch (e) {
     message.error(String(e))
@@ -658,6 +703,8 @@ async function runMediaDedupe() {
 
 onMounted(async () => {
   window.addEventListener('keydown', onGlobalKey)
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  ankiTimer = window.setInterval(() => { if (!document.hidden) void refreshAnkiStatus() }, 6000)
   try { backupRoot.value = await invoke('backup_root_path') } catch (_) {}
   try {
     optUnlisten.push(
@@ -676,7 +723,12 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  unmounted = true
+  reportSeq++
+  previewSeq++
+  if (ankiTimer) { clearInterval(ankiTimer); ankiTimer = null }
   window.removeEventListener('keydown', onGlobalKey)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
   optUnlisten.forEach(f => { try { f() } catch (_) {} })
   optUnlisten = []
 })
@@ -690,23 +742,19 @@ onUnmounted(() => {
       <div class="desc">只读体检不碰当前库 · 写操作自动退出 Anki 并备份 · 主库同步上限 300 MiB</div>
     </div>
     <div class="right opt-hd-right">
-      <span class="opt-anki-pill" :class="anki.running ? 'warn' : 'green'">
+      <span class="opt-anki-pill" :class="anki.running ? 'warn' : 'green'" title="每 6 秒自动检测 Anki 运行状态；窗口切回前台立即刷新">
         <i></i>{{ anki.running ? (anki.canClose ? 'Anki 运行中 · 自动退出/重开' : 'Anki 运行中 · 需手动退出') : 'Anki 未运行 · 可直接写库' }}
       </span>
       <button class="btn opt-btn-soft" :disabled="anyBusy" @click="openCollection">打开集合目录</button>
-      <button class="btn opt-btn-soft" :disabled="loading || anyBusy" @click="loadReport">{{ loading ? '体检中…' : '重新体检' }}</button>
+      <button class="btn opt-btn-soft" :disabled="loading || anyBusy" :title="report ? '强制重新扫描（跳过 30 秒报告缓存）' : '扫描集合体检报告'" @click="loadReport(true)">{{ loading ? '体检中…' : '重新体检' }}</button>
     </div>
   </div>
 
   <div v-if="err && !report" class="glass card opt-error-card">
     <div class="note danger"><span>!</span><span>体检失败：{{ err }}</span></div>
-    <button class="btn small" @click="loadReport">重试</button>
+    <button class="btn small" @click="loadReport(true)">重试</button>
   </div>
   <div v-else-if="loading && !report" class="opt-skeleton">
-    <div class="glass card opt-skel-hero"></div>
-    <div class="opt-kpis">
-      <div v-for="i in 4" :key="i" class="glass card opt-skel-kpi"></div>
-    </div>
     <div class="opt-layout">
       <div class="glass card opt-skel-panel"></div>
       <div class="glass card opt-skel-panel"></div>
@@ -714,119 +762,83 @@ onUnmounted(() => {
   </div>
 
   <template v-else-if="report">
-    <!-- 主库健康度 -->
-    <div class="glass card opt-hero">
-      <div class="opt-hero-left">
-        <div class="opt-hero-label">
-          <span class="opt-hero-dot" :class="pctTone"></span>主库健康度
-          <span class="opt-chip">AnkiWeb 上限 300 MiB</span>
-        </div>
-        <div class="opt-hero-value" :class="pctTone">
-          {{ fmtBytes(report.dbBytes) }}<span>/ {{ fmtBytes(LIMIT) }}</span>
-        </div>
-        <div class="opt-hero-sub">
-          已用 <b>{{ report.percent }}%</b> ·
-          <template v-if="Number(report.percent) <= 100">距上限还有 {{ fmtBytes(Math.max(0, LIMIT - Number(report.dbBytes || 0))) }}</template>
-          <template v-else>已超出上限 {{ fmtBytes(Number(report.dbBytes || 0) - LIMIT) }}</template>
-        </div>
-      </div>
-      <div class="opt-hero-right">
-        <div class="opt-meter-head"><span>0</span><span>85% 提醒</span><span>300 MiB</span></div>
-        <div class="opt-meter" :class="pctTone">
-          <div class="opt-meter-fill" :style="{ width: Math.min(100, Number(report.percent || 0)) + '%' }"></div>
-          <i class="opt-meter-mark" style="left: 85%"></i>
-        </div>
-        <div class="opt-hero-chips">
-          <span>WAL {{ fmtBytes(report.walBytes) }}</span>
-          <span>附件 {{ fmtBytes(report.mediaBytes) }} / {{ fmt(report.mediaFiles) }} 个</span>
-          <span>碎片 {{ fmtBytes(report.freeBytes) }}</span>
-        </div>
-      </div>
-    </div>
-
-    <div class="opt-kpis">
-      <div class="glass card opt-kpi">
-        <div class="opt-kpi-label">主库 · collection.anki2</div>
-        <div class="opt-kpi-value" :class="pctTone">{{ fmtBytes(report.dbBytes) }}</div>
-        <div class="opt-kpi-sub">300 MiB 上限的 {{ report.percent }}%</div>
-      </div>
-      <div class="glass card opt-kpi">
-        <div class="opt-kpi-label">未合并 WAL</div>
-        <div class="opt-kpi-value">{{ fmtBytes(report.walBytes) }}</div>
-        <div class="opt-kpi-sub">Anki 关闭时并入主库，不叠加</div>
-      </div>
-      <div class="glass card opt-kpi">
-        <div class="opt-kpi-label">附件 · collection.media</div>
-        <div class="opt-kpi-value">{{ fmtBytes(report.mediaBytes) }}</div>
-        <div class="opt-kpi-sub">{{ fmt(report.mediaFiles) }} 个文件 · 索引 {{ fmtBytes(report.mediaDbBytes) }}</div>
-      </div>
-      <div class="glass card opt-kpi">
-        <div class="opt-kpi-label">目录合计</div>
-        <div class="opt-kpi-value">{{ fmtBytes(report.totalBytes) }}</div>
-        <div class="opt-kpi-sub">含自动备份 {{ fmtBytes(report.backupBytes) }} / {{ report.backupCount }} 份</div>
-      </div>
-    </div>
-
-    <div v-if="report.percent > 100" class="note danger opt-banner">
-      <span>!</span><span>主库已超过 AnkiWeb 300 MiB 上限，同步会失败；建议先执行一键瘦身或减少卡片数量。</span>
-    </div>
-    <div v-else-if="report.percent > 85" class="note warn opt-banner">
-      <span>⚠</span><span>主库已用 {{ report.percent }}%，接近上限，建议压缩后再同步。</span>
-    </div>
-
     <div class="opt-layout">
       <div class="opt-left">
+        <!-- 紧凑主库健康度卡 -->
+        <div class="glass card opt-panel opt-hero-v3">
+          <div class="opt-hero-top">
+            <div class="opt-hero-label"><span class="opt-hero-dot" :class="pctTone"></span>主库健康度</div>
+            <span class="opt-chip">AnkiWeb 上限 300 MiB</span>
+          </div>
+          <div class="opt-hero-main">
+            <strong :class="pctTone">{{ fmtBytes(report.dbBytes) }}</strong>
+            <span class="opt-hero-pct" :class="pctTone">{{ report.percent }}%</span>
+            <span class="opt-hero-state">
+              <template v-if="Number(report.percent) > 100">超出 {{ fmtBytes(Number(report.dbBytes || 0) - LIMIT) }}</template>
+              <template v-else>剩余 {{ fmtBytes(Math.max(0, LIMIT - Number(report.dbBytes || 0))) }}</template>
+            </span>
+          </div>
+          <div class="opt-meter-head"><span>0</span><span>85% 提醒</span><span>300 MiB</span></div>
+          <div class="opt-meter" :class="pctTone">
+            <div class="opt-meter-fill" :style="{ width: Math.min(100, Number(report.percent || 0)) + '%' }"></div>
+            <i class="opt-meter-mark" style="left: 85%"></i>
+          </div>
+          <div class="opt-cap-grid">
+            <div><span>未合并 WAL</span><b>{{ fmtBytes(report.walBytes) }}</b></div>
+            <div><span>附件 · {{ fmt(report.mediaFiles) }} 个</span><b>{{ fmtBytes(report.mediaBytes) }}</b></div>
+            <div><span>目录合计</span><b>{{ fmtBytes(report.totalBytes) }}</b></div>
+            <div><span>备份 · {{ report.backupCount }} 份</span><b>{{ fmtBytes(report.backupBytes) }}</b></div>
+          </div>
+          <div class="opt-hero-foot" :class="pctTone">
+            <template v-if="Number(report.percent) > 100">超出上限会导致同步失败，建议先执行一键瘦身。</template>
+            <template v-else-if="Number(report.percent) > 85">主库已接近上限，建议压缩后再同步。</template>
+            <template v-else>主库处于安全区间；WAL 在 Anki 关闭或折叠后并入主库。</template>
+          </div>
+        </div>
+
+        <!-- 体检报告：纯数据指标，不再重复容量 -->
         <div class="glass card opt-panel">
           <div class="card-head">
             <h3>体检报告</h3>
             <span class="desc">只读快照 · {{ fmtDateTime(report.generatedAt) }}</span>
             <div class="right"><span class="tag" :class="pctTone">上限占用 {{ report.percent }}%</span></div>
           </div>
-          <div class="opt-cols">
-            <div class="kv">
-              <div class="kv-row"><span class="k">主库 collection.anki2</span><span class="v">{{ fmtBytes(report.dbBytes) }}</span></div>
-              <div class="kv-row"><span class="k">未合并 WAL</span><span class="v">{{ fmtBytes(report.walBytes) }}</span></div>
-              <div class="kv-row"><span class="k">附件 collection.media</span><span class="v">{{ fmtBytes(report.mediaBytes) }} / {{ fmt(report.mediaFiles) }} 个</span></div>
-              <div class="kv-row"><span class="k">附件索引 media.db2</span><span class="v">{{ fmtBytes(report.mediaDbBytes) }}</span></div>
-              <div class="kv-row"><span class="k">自动备份 backups/</span><span class="v">{{ fmtBytes(report.backupBytes) }} / {{ report.backupCount }} 份</span></div>
-              <div class="kv-row"><span class="k">目录合计</span><span class="v">{{ fmtBytes(report.totalBytes) }}</span></div>
-              <div class="kv-row"><span class="k">可回收碎片</span><span class="v">{{ fmtBytes(report.freeBytes) }}</span></div>
+          <div class="opt-stat-grid">
+            <div class="opt-stat-tile">
+              <span class="lb">笔记</span><b>{{ fmt(report.notes) }}</b>
+              <small :class="{ warn: report.orphanNotes }">孤立 {{ fmt(report.orphanNotes) }}</small>
             </div>
-            <div class="kv">
-              <div class="kv-row"><span class="k">上次同步</span><span class="v">{{ report.lastSync ? fmtDateTime(report.lastSync) : '从未同步' }}</span></div>
-              <div class="kv-row"><span class="k">本地 usn / 库结构</span><span class="v">{{ report.usn }} · schema v{{ report.schemaVersion }}</span></div>
-              <div class="kv-row"><span class="k">笔记 / 卡片</span><span class="v">{{ fmt(report.notes) }} / {{ fmt(report.cards) }}</span></div>
-              <div class="kv-row"><span class="k">牌组 / 笔记类型</span><span class="v">{{ fmt(report.decks) }} / {{ fmt(report.notetypes) }}</span></div>
-              <div class="kv-row"><span class="k">复习记录</span><span class="v">{{ fmt(report.revlog) }} 条<template v-if="report.revFirst"> · {{ fmtDate(report.revFirst) }} → {{ fmtDate(report.revLast) }}</template></span></div>
-              <div class="kv-row"><span class="k">正文存储</span><span class="v">{{ fmtBytes(report.textRawBytes) }}（纯文本 {{ (report.textPlainChars / 10000).toFixed(1) }} 万字）</span></div>
-              <div class="kv-row"><span class="k">孤立对象</span><span class="v"><span class="tag" :class="report.orphanNotes || report.orphanCards ? 'warn' : 'green'">笔记 {{ report.orphanNotes }} / 卡片 {{ report.orphanCards }}</span></span></div>
+            <div class="opt-stat-tile">
+              <span class="lb">卡片</span><b>{{ fmt(report.cards) }}</b>
+              <small :class="{ warn: report.orphanCards }">孤立 {{ fmt(report.orphanCards) }}</small>
+            </div>
+            <div class="opt-stat-tile">
+              <span class="lb">复习记录</span><b>{{ fmt(report.revlog) }}</b>
+              <small>自 {{ report.revFirst ? fmtDate(report.revFirst) : '—' }}</small>
+            </div>
+            <div class="opt-stat-tile">
+              <span class="lb">牌组 / 类型</span><b>{{ fmt(report.decks) }} / {{ fmt(report.notetypes) }}</b>
+              <small>usn {{ report.usn }} · schema v{{ report.schemaVersion }}</small>
+            </div>
+            <div class="opt-stat-tile">
+              <span class="lb">正文存储</span><b>{{ fmtBytes(report.textRawBytes) }}</b>
+              <small>纯文本 {{ (report.textPlainChars / 10000).toFixed(1) }} 万字</small>
+            </div>
+            <div class="opt-stat-tile">
+              <span class="lb">可回收碎片</span><b>{{ fmtBytes(report.freeBytes) }}</b>
+              <small>索引 {{ fmtBytes(report.mediaDbBytes) }}</small>
             </div>
           </div>
-          <div class="opt-paths muted">集合：{{ report.collectionPath }} · 附件：{{ report.mediaDir }}</div>
-        </div>
-
-        <div class="glass card opt-panel">
-          <div class="card-head">
-            <h3>笔记类型重复检查</h3>
-            <span class="desc">同字段 + 同模板 + 同 CSS 才计入</span>
+          <div class="opt-meta-line">上次同步：{{ report.lastSync ? fmtDateTime(report.lastSync) : '从未同步' }}</div>
+          <div class="opt-path-copy" :title="'集合：' + report.collectionPath + '\n附件：' + report.mediaDir">
+            <span class="opt-path-text">{{ report.collectionPath }}</span>
+            <button type="button" class="opt-mini-btn opt-copy-btn" @click="copyPath(report.collectionPath)">复制路径</button>
           </div>
-          <template v-if="!report.hasNotetypeTables">
-            <div class="note info"><span>ⓘ</span><span>当前集合结构较旧（缺少 notetypes 表），不支持重复类型检查与合并。</span></div>
-          </template>
-          <template v-else-if="report.dupTypes">
-            <div class="kv-row"><span class="k">重复类型</span><span class="v">{{ report.dupGroups }} 组 / 共 {{ report.dupTypes }} 个类型</span></div>
-            <div class="opt-list">
-              <div v-for="(ex, i) in report.dupExamples" :key="i" class="opt-list-item">
-                例：{{ ex.names.join('、') }}　← 字段 {{ ex.fields.join(' / ') }}
-              </div>
-            </div>
-            <div class="muted opt-small-tip">深度压缩会把同结构类型合并成一个，笔记数据不变。</div>
-          </template>
-          <div v-else class="note info"><span>✓</span><span>没有同结构的重复类型。</span></div>
         </div>
 
+        <!-- 分布 -->
         <div class="glass card opt-panel">
-          <div class="card-head"><h3>分布</h3><span class="desc">牌组占用 Top 10 · 表占用 Top 6 · 附件类型 Top 5</span></div>
+          <div class="card-head"><h3>分布</h3><span class="desc">牌组 Top 10 · 表 Top 6 · 附件类型 Top 5</span></div>
           <div class="opt-pair opt-dist">
             <div>
               <div class="opt-deck-head">
@@ -855,23 +867,43 @@ onUnmounted(() => {
             </div>
           </div>
         </div>
+
+        <!-- 笔记类型重复检查：紧凑横条 -->
+        <div class="glass card opt-panel opt-nt-card">
+          <div class="opt-nt-row">
+            <div class="opt-nt-left">
+              <b>笔记类型重复检查</b>
+              <span v-if="!report.hasNotetypeTables" class="opt-nt-text">旧版结构（无 notetypes 表），不支持合并</span>
+              <span v-else-if="report.dupTypes" class="opt-nt-text warn" :title="(report.dupExamples || []).map(ex => ex.names.join('、') + ' ← 字段 ' + ex.fields.join(' / ')).join('\n')">
+                {{ report.dupGroups }} 组 / {{ report.dupTypes }} 个重复类型<span v-if="report.dupExamples && report.dupExamples.length" class="opt-nt-ex"> · 例：{{ report.dupExamples[0].names.join('、') }}</span>
+              </span>
+              <span v-else class="opt-nt-text ok">未发现同结构重复类型</span>
+            </div>
+            <span class="tag" :class="!report.hasNotetypeTables ? 'outline' : (report.dupTypes ? 'warn' : 'green')">
+              {{ !report.hasNotetypeTables ? '不支持' : (report.dupTypes ? '可深度压缩合并' : '正常') }}
+            </span>
+          </div>
+        </div>
       </div>
 
       <div class="opt-side">
         <div class="glass card opt-workbench">
           <div class="opt-wb-head">
             <div>
-              <h3>{{ mergeModels ? '深度压缩' : '一键极致瘦身' }}</h3>
+              <div class="opt-wb-title-row">
+                <h3>{{ mergeModels ? '深度压缩' : '一键极致瘦身' }}</h3>
+                <span class="opt-chip blue">{{ presetLabel }}</span>
+              </div>
               <p>清理 → 外置 → 压缩 → VACUUM，一次完成</p>
             </div>
-            <button type="button" class="opt-text-btn" :disabled="anyBusy" @click="resetDefaults">恢复推荐设置</button>
+            <button type="button" class="opt-text-btn" :disabled="anyBusy" @click="resetDefaults">恢复推荐</button>
           </div>
 
           <div class="opt-presets">
             <button
               v-for="p in presets" :key="p.key" type="button"
               class="opt-preset-card" :class="{ on: presetName === p.key }"
-              :disabled="anyBusy" :aria-pressed="presetName === p.key"
+              :disabled="anyBusy" :aria-pressed="presetName === p.key" :title="p.desc"
               @click="applyPreset(p.key)"
             >
               <span class="opt-preset-top">
@@ -879,146 +911,143 @@ onUnmounted(() => {
                 <span v-if="p.badge" class="opt-chip blue">{{ p.badge }}</span>
                 <span v-if="presetName === p.key" class="opt-preset-check">✓</span>
               </span>
-              <span class="opt-preset-desc">{{ p.desc }}</span>
               <span class="opt-preset-param">{{ p.param }}</span>
             </button>
-          </div>
-          <div class="opt-current">
-            当前设置：<b>{{ presetLabel }}</b> · 质量 {{ mediaQuality }} · {{ edgeLabel }} · {{ backupMedia ? '备份原图' : '不备份原图' }}
           </div>
 
           <div class="opt-block">
             <div class="opt-block-title">基础优化</div>
-            <div class="opt-row">
-              <button type="button" class="opt-row-main" role="switch" :aria-checked="purgeEnabled" :disabled="anyBusy" @click="purgeEnabled = !purgeEnabled">
+            <div class="opt-row opt-row-line" title="清理指定天数前的复习记录，卡片保留">
+              <button type="button" class="opt-row-main opt-line-main" role="switch" :aria-checked="purgeEnabled" :disabled="anyBusy" @click="purgeEnabled = !purgeEnabled">
                 <span class="opt-switch" :class="{ on: purgeEnabled }"><i></i></span>
-                <span class="opt-row-text"><span class="opt-row-title">删除旧复习记录</span><span class="opt-row-desc">清理历史复习数据，卡片保留</span></span>
+                <span class="opt-line-label">删除旧复习记录</span>
               </button>
               <label class="opt-days">
                 <input class="input" type="number" min="1" max="3650" v-model.number="purgeDays" :disabled="!purgeEnabled || anyBusy" />
                 <span>天前</span>
               </label>
             </div>
-            <div class="opt-row">
-              <button type="button" class="opt-row-main" role="switch" :aria-checked="mergeModels" :disabled="anyBusy || !report.hasNotetypeTables" @click="mergeModels = !mergeModels">
-                <span class="opt-switch" :class="{ on: mergeModels }"><i></i></span>
-                <span class="opt-row-text"><span class="opt-row-title">合并同结构重复笔记类型</span><span class="opt-row-desc">深度压缩 · 仅当字段 / 模板 / CSS 相同</span></span>
-              </button>
-            </div>
-            <div class="opt-row">
-              <button type="button" class="opt-row-main" role="switch" :aria-checked="compressNotes" :disabled="anyBusy" @click="compressNotes = !compressNotes">
-                <span class="opt-switch" :class="{ on: compressNotes }"><i></i></span>
-                <span class="opt-row-text"><span class="opt-row-title">压缩笔记内容</span><span class="opt-row-desc">删注释、折叠多余空白，不改渲染</span></span>
-              </button>
+            <div class="opt-grid-2">
+              <div class="opt-row opt-row-line" title="深度压缩：仅当字段 / 模板 / CSS 完全相同时合并为一个类型">
+                <button type="button" class="opt-row-main opt-line-main" role="switch" :aria-checked="mergeModels" :disabled="anyBusy || !report.hasNotetypeTables" @click="mergeModels = !mergeModels">
+                  <span class="opt-switch" :class="{ on: mergeModels }"><i></i></span>
+                  <span class="opt-line-label">合并重复类型</span>
+                </button>
+              </div>
+              <div class="opt-row opt-row-line" title="删注释、折叠多余空白，不改变笔记渲染效果">
+                <button type="button" class="opt-row-main opt-line-main" role="switch" :aria-checked="compressNotes" :disabled="anyBusy" @click="compressNotes = !compressNotes">
+                  <span class="opt-switch" :class="{ on: compressNotes }"><i></i></span>
+                  <span class="opt-line-label">压缩笔记正文</span>
+                </button>
+              </div>
             </div>
           </div>
 
           <div class="opt-block">
-            <div class="opt-block-title">极致瘦身 <span class="opt-block-hint">推荐全开</span></div>
-            <div class="opt-row opt-row-highlight" :class="{ on: extractInlineMedia }">
-              <button type="button" class="opt-row-main" role="switch" :aria-checked="extractInlineMedia" :disabled="anyBusy" @click="extractInlineMedia = !extractInlineMedia">
+            <div class="opt-block-title">
+              <span class="opt-title-flex">瘦身与清理 <span class="opt-block-hint">{{ activeShrinkCount }} 项开启</span></span>
+              <button type="button" class="opt-text-btn" :aria-expanded="showAdvanced" @click="showAdvanced = !showAdvanced">
+                {{ showAdvanced ? '收起高级' : '高级选项' }}<i class="opt-chev" :class="{ open: showAdvanced }">⌄</i>
+              </button>
+            </div>
+            <div class="opt-row opt-row-highlight opt-row-line" :class="{ on: extractInlineMedia }" title="主库只存文件名，外置附件不计入 300 MiB 同步上限">
+              <button type="button" class="opt-row-main opt-line-main" role="switch" :aria-checked="extractInlineMedia" :disabled="anyBusy" @click="extractInlineMedia = !extractInlineMedia">
                 <span class="opt-switch" :class="{ on: extractInlineMedia }"><i></i></span>
-                <span class="opt-row-text">
-                  <span class="opt-row-title">内联图片 / 音频转附件 <span class="opt-chip blue">推荐</span></span>
-                  <span class="opt-row-desc">主库只存文件名，附件不计入 300 MiB 上限</span>
-                </span>
+                <span class="opt-line-label">内联图片 / 音频转外置</span>
+                <span class="opt-chip blue">不占上限</span>
               </button>
             </div>
 
-            <div class="opt-subhead">
-              <span>清理与修复 <small>{{ cleanupSelectedCount }} 项已开启</small></span>
-              <button type="button" class="opt-text-btn" :aria-expanded="showCleanupSettings" @click="showCleanupSettings = !showCleanupSettings">
-                {{ showCleanupSettings ? '收起高级' : '高级选项' }}<i class="opt-chev" :class="{ open: showCleanupSettings }">⌄</i>
-              </button>
-            </div>
-
-            <div class="opt-clean-list">
-              <div class="opt-row opt-row-compact">
-                <button type="button" class="opt-row-main" role="switch" :aria-checked="cleanupEmpty" :disabled="anyBusy" @click="cleanupEmpty = !cleanupEmpty">
+            <div class="opt-grid-2 opt-clean-grid">
+              <div class="opt-row opt-row-line" title="清理空白正文 / 空标签正文（默认跳过有复习记录的空笔记）">
+                <button type="button" class="opt-row-main opt-line-main" role="switch" :aria-checked="cleanupEmpty" :disabled="anyBusy" @click="cleanupEmpty = !cleanupEmpty">
                   <span class="opt-switch" :class="{ on: cleanupEmpty }"><i></i></span>
-                  <span class="opt-row-text"><span class="opt-row-title">清理空笔记</span><span class="opt-row-desc">空白正文 / 空标签正文</span></span>
+                  <span class="opt-line-label">清理空笔记</span>
                 </button>
               </div>
-              <div v-if="showCleanupSettings && cleanupEmpty" class="opt-row opt-row-compact opt-row-sub">
-                <button type="button" class="opt-row-main" role="switch" :aria-checked="cleanupStudied" :disabled="anyBusy" @click="cleanupStudied = !cleanupStudied">
-                  <span class="opt-switch danger" :class="{ on: cleanupStudied }"><i></i></span>
-                  <span class="opt-row-text"><span class="opt-row-title">包含有复习记录的空笔记</span><span class="opt-row-desc">默认跳过；开启会同时删除复习历史</span></span>
-                </button>
-              </div>
-              <div class="opt-row opt-row-compact">
-                <button type="button" class="opt-row-main" role="switch" :aria-checked="cleanupMalformed" :disabled="anyBusy" @click="cleanupMalformed = !cleanupMalformed">
+              <div class="opt-row opt-row-line" title="类型不存在 / 字段数不符的异常笔记">
+                <button type="button" class="opt-row-main opt-line-main" role="switch" :aria-checked="cleanupMalformed" :disabled="anyBusy" @click="cleanupMalformed = !cleanupMalformed">
                   <span class="opt-switch" :class="{ on: cleanupMalformed }"><i></i></span>
-                  <span class="opt-row-text"><span class="opt-row-title">清理异常笔记</span><span class="opt-row-desc">类型不存在 / 字段数不符</span></span>
+                  <span class="opt-line-label">清理异常笔记</span>
                 </button>
               </div>
-              <div class="opt-row opt-row-compact">
-                <button type="button" class="opt-row-main" role="switch" :aria-checked="cleanupDup" :disabled="anyBusy" @click="cleanupDup = !cleanupDup">
+              <div class="opt-row opt-row-line" title="保留复习最多且 id 最小者，合并标签后删除其余">
+                <button type="button" class="opt-row-main opt-line-main" role="switch" :aria-checked="cleanupDup" :disabled="anyBusy" @click="cleanupDup = !cleanupDup">
                   <span class="opt-switch" :class="{ on: cleanupDup }"><i></i></span>
-                  <span class="opt-row-text"><span class="opt-row-title">合并重复笔记</span><span class="opt-row-desc">保留复习最多且 id 最小者，合并标签</span></span>
+                  <span class="opt-line-label">合并重复笔记</span>
                 </button>
               </div>
-              <div class="opt-row opt-row-compact">
-                <button type="button" class="opt-row-main" role="switch" :aria-checked="cleanupOrphan" :disabled="anyBusy" @click="cleanupOrphan = !cleanupOrphan">
+              <div class="opt-row opt-row-line" title="无主卡片 / 无卡片笔记 / 孤立复习记录">
+                <button type="button" class="opt-row-main opt-line-main" role="switch" :aria-checked="cleanupOrphan" :disabled="anyBusy" @click="cleanupOrphan = !cleanupOrphan">
                   <span class="opt-switch" :class="{ on: cleanupOrphan }"><i></i></span>
-                  <span class="opt-row-text"><span class="opt-row-title">清理孤立对象</span><span class="opt-row-desc">无主卡片 / 无卡片笔记 / 孤立复习记录</span></span>
+                  <span class="opt-line-label">清理孤立对象</span>
                 </button>
               </div>
-              <div class="opt-row opt-row-compact">
-                <button type="button" class="opt-row-main" role="switch" :aria-checked="cleanupUnused" :disabled="anyBusy" @click="cleanupUnused = !cleanupUnused">
+              <div class="opt-row opt-row-line" title="默认移到备份目录可回滚；彻底删除请在高级选项中开启">
+                <button type="button" class="opt-row-main opt-line-main" role="switch" :aria-checked="cleanupUnused" :disabled="anyBusy" @click="cleanupUnused = !cleanupUnused">
                   <span class="opt-switch" :class="{ on: cleanupUnused }"><i></i></span>
-                  <span class="opt-row-text"><span class="opt-row-title">去重并移走未引用附件</span><span class="opt-row-desc">默认移到备份目录，可回滚</span></span>
+                  <span class="opt-line-label">移走未引用附件</span>
                 </button>
               </div>
-              <div v-if="showCleanupSettings && cleanupUnused" class="opt-row opt-row-compact opt-row-sub opt-row-danger">
-                <button type="button" class="opt-row-main" role="switch" :aria-checked="cleanupPermanent" :disabled="anyBusy" @click="cleanupPermanent = !cleanupPermanent">
-                  <span class="opt-switch danger" :class="{ on: cleanupPermanent }"><i></i></span>
-                  <span class="opt-row-text"><span class="opt-row-title">彻底删除未引用附件</span><span class="opt-row-desc">不进入备份目录，无法恢复</span></span>
-                </button>
-              </div>
-              <div v-if="showCleanupSettings" class="opt-row opt-row-compact">
-                <button type="button" class="opt-row-main" role="switch" :aria-checked="cleanupPngWebp" :disabled="anyBusy" @click="cleanupPngWebp = !cleanupPngWebp">
-                  <span class="opt-switch" :class="{ on: cleanupPngWebp }"><i></i></span>
-                  <span class="opt-row-text"><span class="opt-row-title">PNG 转 WebP</span><span class="opt-row-desc">≥ 64 KiB、省 ≥ 30% 才替换，旧图入备份</span></span>
+              <div class="opt-row opt-row-line" title="jpg / png / webp 重编码，收益 ≥ 5% 才替换">
+                <button type="button" class="opt-row-main opt-line-main" role="switch" :aria-checked="compressMedia" :disabled="anyBusy" @click="compressMedia = !compressMedia">
+                  <span class="opt-switch" :class="{ on: compressMedia }"><i></i></span>
+                  <span class="opt-line-label">压缩图片附件</span>
                 </button>
               </div>
             </div>
-            <div v-if="cleanupUnused && cleanupPermanent" class="opt-warn-inline">
-              ⚠ 彻底删除不进备份目录，被删附件无法恢复；请确认已自行备份 collection.media。
+            <div class="opt-inline-param">
+              <span class="opt-inline-summary" :title="mediaSettingsSummary">{{ compressMedia ? mediaSettingsSummary : ('附件图片不压缩' + (cleanupPngWebp ? ' · PNG 转 WebP' : '')) }}</span>
+              <button type="button" class="opt-text-btn" @click="showAdvanced = !showAdvanced">{{ showAdvanced ? '收起' : '调整' }}</button>
             </div>
-          </div>
 
-          <div class="opt-block opt-block-last">
-            <div class="opt-row">
-              <button type="button" class="opt-row-main" role="switch" :aria-checked="compressMedia" :disabled="anyBusy" @click="compressMedia = !compressMedia">
-                <span class="opt-switch" :class="{ on: compressMedia }"><i></i></span>
-                <span class="opt-row-text"><span class="opt-row-title">压缩附件图片</span><span class="opt-row-desc">jpg / png / webp 重编码，收益 ≥ 5% 才替换</span></span>
-              </button>
-              <button type="button" class="opt-mini-btn" :disabled="anyBusy || !compressMedia" @click="showMediaSettings = !showMediaSettings">
-                {{ showMediaSettings ? '收起' : '设置' }}
-              </button>
-            </div>
-            <div class="opt-summary-line">{{ compressMedia ? mediaSettingsSummary : '附件图片不压缩' }}</div>
-            <div v-if="compressMedia && showMediaSettings" class="opt-subpanel opt-media-panel">
-              <div class="opt-setting-row">
-                <span class="opt-setting-lb">图片质量</span>
-                <input class="opt-range" type="range" min="60" max="92" step="1" v-model.number="mediaQuality" :disabled="anyBusy" />
-                <span class="opt-setting-val">{{ mediaQuality }}</span>
+            <div v-if="showAdvanced" class="opt-adv-panel">
+              <div class="opt-grid-2">
+                <div class="opt-row opt-row-line" :class="{ 'opt-row-dim': !cleanupEmpty }" title="默认跳过有复习记录的空笔记；开启会连同复习历史一起删除">
+                  <button type="button" class="opt-row-main opt-line-main" role="switch" :aria-checked="cleanupStudied" :disabled="anyBusy || !cleanupEmpty" @click="cleanupStudied = !cleanupStudied">
+                    <span class="opt-switch danger" :class="{ on: cleanupStudied }"><i></i></span>
+                    <span class="opt-line-label">含已复习空笔记</span>
+                  </button>
+                </div>
+                <div class="opt-row opt-row-line" :class="{ 'opt-row-dim': !cleanupUnused }" title="不进入备份目录，被删附件无法恢复">
+                  <button type="button" class="opt-row-main opt-line-main" role="switch" :aria-checked="cleanupPermanent" :disabled="anyBusy || !cleanupUnused" @click="cleanupPermanent = !cleanupPermanent">
+                    <span class="opt-switch danger" :class="{ on: cleanupPermanent }"><i></i></span>
+                    <span class="opt-line-label">彻底删除附件</span>
+                  </button>
+                </div>
+                <div class="opt-row opt-row-line" title="≥ 64 KiB、省 ≥ 30% 才替换，改写引用且旧图入备份">
+                  <button type="button" class="opt-row-main opt-line-main" role="switch" :aria-checked="cleanupPngWebp" :disabled="anyBusy" @click="cleanupPngWebp = !cleanupPngWebp">
+                    <span class="opt-switch" :class="{ on: cleanupPngWebp }"><i></i></span>
+                    <span class="opt-line-label">PNG 转 WebP</span>
+                  </button>
+                </div>
               </div>
-              <div class="opt-setting-row">
-                <span class="opt-setting-lb">最长边</span>
-                <div class="seg opt-seg">
-                  <button v-for="o in mediaMaxEdgeOptions" :key="o.v" type="button" :class="{ on: Number(mediaMaxEdge) === o.v }" :disabled="anyBusy" @click="mediaMaxEdge = o.v">{{ o.label }}</button>
+              <div class="opt-adv-media" :class="{ 'opt-param-off': !compressMedia }">
+                <div class="opt-setting-row">
+                  <span class="opt-setting-lb">图片质量</span>
+                  <input class="opt-range" type="range" min="60" max="92" step="1" v-model.number="mediaQuality" :disabled="anyBusy || !compressMedia" />
+                  <span class="opt-setting-val">{{ mediaQuality }}</span>
+                </div>
+                <div class="opt-setting-row opt-setting-edge">
+                  <span class="opt-setting-lb">最长边</span>
+                  <div class="seg opt-seg">
+                    <button v-for="o in mediaMaxEdgeOptions" :key="o.v" type="button" :class="{ on: Number(mediaMaxEdge) === o.v }" :disabled="anyBusy || !compressMedia" @click="mediaMaxEdge = o.v">{{ o.label }}</button>
+                  </div>
                 </div>
               </div>
               <div class="opt-setting-row opt-setting-last">
                 <span class="opt-setting-lb">原图备份</span>
                 <button type="button" class="opt-row-main opt-inline-switch" role="switch" :aria-checked="backupMedia" :disabled="anyBusy" @click="backupMedia = !backupMedia">
                   <span class="opt-switch small" :class="{ on: backupMedia }"><i></i></span>
-                  <span>{{ backupMedia ? '压缩前备份原图到备份目录' : '不备份原图' }}</span>
+                  <span>{{ backupMedia ? '压缩前备份原图' : '不备份原图（不可恢复）' }}</span>
                 </button>
               </div>
-              <div v-if="!backupMedia" class="opt-warn-inline">⚠ 已关闭备份原图：附件图片会被直接替换，事后无法从备份恢复。</div>
-              <div class="opt-small-tip muted" style="margin-top: 6px">激进档额外开启 PNG 转 WebP；可按需手动微调质量与最长边。</div>
+              <div v-if="!compressMedia" class="opt-small-tip muted opt-adv-note">已关闭「压缩图片附件」，上方质量与尺寸参数暂不参与本次压缩（PNG 转 WebP 仍会沿用质量值）。</div>
+            </div>
+
+            <!-- 危险项警示始终常驻，不随高级面板折叠隐藏 -->
+            <div v-if="hiddenDangerSummary.length" class="opt-warn-inline" role="alert">
+              ⚠ {{ hiddenDangerSummary.join('；') }}
             </div>
           </div>
 
@@ -1044,7 +1073,7 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <!-- 操作栏 -->
+          <!-- 操作栏（不再吸底遮挡设置行） -->
           <div class="opt-actionbar">
             <div class="opt-action-main">
               <button type="button" class="btn primary opt-main-btn" :disabled="anyBusy || (mergeModels && !report.hasNotetypeTables)" @click="doCompress">
@@ -1052,7 +1081,7 @@ onUnmounted(() => {
               </button>
               <button type="button" class="btn opt-sub-btn" :disabled="anyBusy" @click="previewCompress">{{ busy === 'cp-preview' ? '预估中…' : '预估可省空间' }}</button>
             </div>
-            <div class="opt-backup-line">备份至 {{ backupRoot || 'AnkiHub 备份目录' }}</div>
+            <div class="opt-backup-line" :title="'备份至 ' + (backupRoot || 'AnkiHub 备份目录')">备份至 {{ backupRoot || 'AnkiHub 备份目录' }}</div>
           </div>
         </div>
       </div>
@@ -1206,12 +1235,12 @@ onUnmounted(() => {
             <h3 id="opt-preview-title">瘦身预估</h3>
             <p>只读快照估算，不修改任何数据</p>
           </div>
-          <button type="button" class="opt-modal-close" aria-label="关闭" @click="previewOpen = false">×</button>
+          <button type="button" class="opt-modal-close" aria-label="关闭" @click="closePreview()">×</button>
         </div>
         <div class="opt-modal-body">
           <div v-if="previewLoading || busy === 'cp-preview'" class="opt-preview-loading">
             <span class="opt-spinner"></span>
-            <div><b>正在扫描附件并估算…</b><p>集合较大时可能需要十几秒，请稍候</p></div>
+            <div><b>正在并行扫描与抽样估算…</b><p>大库首次约需数秒；相同参数且集合未变时秒开，可随时关闭窗口</p></div>
           </div>
           <div v-else-if="previewError" class="note danger"><span>!</span><span>预估失败：{{ previewError }}</span></div>
           <template v-else-if="compressPreview">
@@ -1265,7 +1294,7 @@ onUnmounted(() => {
           </template>
         </div>
         <div class="opt-modal-foot">
-          <button type="button" class="btn" @click="previewOpen = false">关闭</button>
+          <button type="button" class="btn" @click="closePreview()">关闭</button>
           <button type="button" class="btn primary" :disabled="anyBusy || !compressPreview" @click="startFromPreview">按当前设置开始</button>
         </div>
       </div>

@@ -1,0 +1,1378 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>状态设置布局优化 · 高保真交互原型（纯 mock 零写入）</title>
+<style>
+  :root {
+    --bg: #eef0f6;
+    --card: rgba(255, 255, 255, 0.9);
+    --line: rgba(20, 32, 64, 0.085);
+    --line-strong: rgba(20, 32, 64, 0.15);
+    --text: #1b2234;
+    --text-2: #4b556c;
+    --text-3: #8790a4;
+    --blue: #0a84ff;
+    --blue-soft: rgba(10, 132, 255, 0.09);
+    --blue-line: rgba(10, 132, 255, 0.32);
+    --green: #248a3d;
+    --green-soft: rgba(52, 199, 89, 0.11);
+    --orange: #c93400;
+    --amber-soft: rgba(255, 159, 10, 0.12);
+    --amber-text: #9a5b00;
+    --shadow: 0 4px 20px rgba(20, 32, 64, 0.055);
+    --radius: 14px;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; height: 100%; overflow: hidden; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif; color: var(--text); background: #dfe3ee; font-size: 13px; -webkit-font-smoothing: antialiased; }
+  button, input { font-family: inherit; font-size: inherit; }
+  button { cursor: pointer; }
+  input[type="number"] { -moz-appearance: textfield; appearance: textfield; font-variant-numeric: tabular-nums; }
+  input[type="number"]::-webkit-outer-spin-button,
+  input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+
+  /* 原型专属预览工具条（非产品 UI） */
+  .proto-bar {
+    height: 40px; flex: none; background: #1d2538; color: #dbe2f0; display: flex; align-items: center;
+    padding: 0 14px; gap: 14px; font-size: 12px; user-select: none;
+  }
+  .proto-bar .tag-proto { background: rgba(10,132,255,.25); color: #8cc6ff; border: 1px solid rgba(10,132,255,.4); padding: 2px 8px; border-radius: 6px; font-weight: 600; }
+  .proto-bar .p-group { display: flex; align-items: center; gap: 6px; }
+  .proto-bar .p-label { color: #9aa6bf; margin-right: 2px; }
+  .proto-bar button.p-btn { background: rgba(255,255,255,.08); color: #e6ebf5; border: 1px solid rgba(255,255,255,.14); border-radius: 6px; height: 26px; padding: 0 10px; font-size: 12px; }
+  .proto-bar button.p-btn:hover { background: rgba(255,255,255,.16); }
+  .proto-bar button.p-btn.on { background: var(--blue); border-color: var(--blue); color: #fff; font-weight: 600; }
+  .proto-bar label.p-check { display: inline-flex; align-items: center; gap: 5px; color: #dbe2f0; cursor: pointer; }
+  .proto-bar .p-right { margin-left: auto; display: flex; align-items: center; gap: 10px; }
+  .proto-bar select { height: 26px; border-radius: 6px; background: rgba(255,255,255,.1); color: #fff; border: 1px solid rgba(255,255,255,.18); padding: 0 6px; outline: none; }
+  .proto-bar select option { color: #1b2234; background: #fff; }
+
+  .stage { height: calc(100vh - 40px); display: flex; align-items: center; justify-content: center; overflow: hidden;
+    background: radial-gradient(circle at 20% 10%, #edf3ff 0, transparent 45%), radial-gradient(circle at 85% 90%, #e9f7f2 0, transparent 40%), #dde1ec; }
+  .app-window { background: var(--bg); border-radius: 14px; box-shadow: 0 22px 60px rgba(15, 24, 48, 0.2), 0 0 0 1px rgba(15,24,48,.1); overflow: hidden; display: flex; flex-direction: column; position: relative; flex: none; transition: width .2s ease, height .2s ease; }
+  .app-window.fit { width: 100vw !important; height: calc(100vh - 40px) !important; border-radius: 0; box-shadow: none; }
+  .win-title { height: 28px; flex: none; background: #f6f7fb; border-bottom: 1px solid var(--line); display: flex; align-items: center; padding: 0 12px; gap: 7px; font-size: 11.5px; color: var(--text-2); }
+  .app-window.fit .win-title { display: none; }
+  .tl { width: 11px; height: 11px; border-radius: 50%; display: inline-block; }
+  .tl.r { background: #ff5f57; } .tl.y { background: #febc2e; } .tl.g { background: #28c840; }
+  .win-title .t { margin-left: 8px; font-weight: 500; }
+
+  .app-body { flex: 1; min-height: 0; display: flex; position: relative; }
+
+  /* 侧边栏 */
+  .sidebar { width: 204px; flex: none; background: rgba(247, 248, 252, 0.92); border-right: 1px solid var(--line); display: flex; flex-direction: column; padding: 14px 10px 10px; gap: 10px; min-height: 0; }
+  .brand { display: flex; align-items: center; gap: 9px; padding: 2px 8px 10px; }
+  .brand-logo { width: 30px; height: 30px; border-radius: 8px; background: linear-gradient(135deg, #0a84ff, #5ac8fa); color: #fff; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 15px; box-shadow: 0 4px 10px rgba(10,132,255,.25); }
+  .brand b { font-size: 15px; letter-spacing: .2px; display: block; }
+  .brand small { font-size: 10.5px; color: var(--text-3); }
+  .nav { display: flex; flex-direction: column; gap: 3px; }
+  .nav-item { height: 36px; border-radius: 9px; display: flex; align-items: center; gap: 10px; padding: 0 11px; color: var(--text-2); font-weight: 500; border: 0; background: transparent; text-align: left; }
+  .nav-item:hover { background: rgba(20,32,64,.04); color: var(--text); }
+  .nav-item.on { background: var(--blue-soft); color: var(--blue); font-weight: 600; }
+  .nav-ico { width: 18px; text-align: center; font-size: 14px; opacity: .85; }
+  .side-note { margin: 6px 4px 0; background: rgba(10,132,255,.055); border: 1px dashed rgba(10,132,255,.25); border-radius: 10px; padding: 10px 11px; font-size: 11px; color: var(--text-2); line-height: 1.55; }
+  .side-note b { color: var(--blue); display: block; margin-bottom: 3px; font-size: 11.5px; }
+  .deckbox { background: var(--card); border: 1px solid var(--line); border-radius: 12px; flex: 1; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+  .deckbox .hd { padding: 9px 10px; font-size: 11px; font-weight: 600; color: var(--text-2); border-bottom: 1px solid var(--line); display: flex; justify-content: space-between; }
+  .deckbox .hd span:last-child { color: var(--blue); font-weight: 400; }
+  .deckbox .tree { flex: 1; overflow: hidden; padding: 4px 0; }
+  .deckbox .tree-row { display: flex; align-items: center; justify-content: space-between; height: 27px; padding: 0 10px; font-size: 12px; color: var(--text-2); cursor: pointer; }
+  .deckbox .tree-row:hover { background: rgba(10,132,255,.07); }
+  .deckbox .cnt { color: #b0b7c6; font-size: 11px; font-variant-numeric: tabular-nums; }
+  .side-foot { margin-top: auto; background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 9px 10px; font-size: 11px; color: var(--text-2); }
+  .side-foot .row { display: flex; align-items: center; justify-content: space-between; }
+  .dot-g { width: 7px; height: 7px; border-radius: 50%; background: #34c759; display: inline-block; margin-right: 5px; }
+
+  /* 主区域 */
+  .main { flex: 1; min-width: 0; min-height: 0; padding: 16px 18px 12px; display: flex; flex-direction: column; position: relative;
+    background: radial-gradient(circle at 92% 0%, rgba(10,132,255,.055), transparent 38%); }
+  .status-page { display: flex; flex-direction: column; height: 100%; min-height: 0; gap: 10px; }
+  .glass { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); backdrop-filter: blur(12px); }
+
+  .page-hd { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 42px; }
+  .page-hd h1 { margin: 0; font-size: 23px; letter-spacing: -.3px; font-weight: 700; display: inline-block; vertical-align: middle; }
+  .page-hd .ver-tag { font-size: 11px; color: var(--text-3); margin-left: 8px; font-weight: 400; }
+  .page-hd .desc { margin-top: 3px; font-size: 12px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 860px; }
+  .hd-right { display: flex; align-items: center; gap: 8px; flex: none; }
+
+  .btn { height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--line-strong); background: rgba(255,255,255,.9); color: var(--text); font-weight: 500; display: inline-flex; align-items: center; justify-content: center; gap: 5px; white-space: nowrap; transition: background .12s, border-color .12s; }
+  .btn:hover:not(:disabled) { background: #fff; border-color: rgba(10,132,255,.4); }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+  .btn.small { height: 28px; padding: 0 9px; font-size: 12px; border-radius: 7px; }
+  .btn.mini { height: 24px; padding: 0 7px; font-size: 11.5px; border-radius: 6px; }
+  .btn.primary { background: var(--blue); border-color: var(--blue); color: #fff; font-weight: 600; box-shadow: 0 3px 10px rgba(10,132,255,.22); }
+  .btn.primary:hover:not(:disabled) { background: #0075eb; border-color: #0075eb; }
+  .btn.ghost { border-color: transparent; background: transparent; color: var(--text-2); box-shadow: none; }
+  .btn.ghost:hover:not(:disabled) { background: rgba(20,32,64,.05); }
+
+  /* 处理对象卡片 Tab */
+  .kind-tabs { flex: none; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)) 38px; gap: 8px; align-items: stretch; }
+  .kind-tab { background: var(--card); border: 1px solid var(--line); border-radius: 11px; padding: 8px 12px; display: flex; align-items: center; justify-content: space-between; text-align: left; box-shadow: 0 2px 8px rgba(20,32,64,.03); min-width: 0; position: relative; }
+  .kind-tab:hover { border-color: rgba(10,132,255,.3); }
+  .kind-tab .kt-name { font-size: 12.5px; color: var(--text-2); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .kind-tab .kt-num { font-size: 17px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; margin-top: 2px; display: block; }
+  .kind-tab.on { border-color: var(--blue); background: linear-gradient(180deg, rgba(10,132,255,.11), rgba(10,132,255,.05)); box-shadow: 0 0 0 1px rgba(10,132,255,.15); }
+  .kind-tab.on .kt-name, .kind-tab.on .kt-num { color: var(--blue); }
+  .kind-tab .kt-dot { width: 8px; height: 8px; border-radius: 50%; background: transparent; flex: none; align-self: flex-start; margin-top: 2px; }
+  .kind-tab.on .kt-dot { background: var(--blue); box-shadow: 0 0 0 3px rgba(10,132,255,.16); }
+  .info-btn { background: var(--card); border: 1px solid var(--line); border-radius: 11px; color: var(--text-2); font-size: 16px; font-weight: 600; box-shadow: 0 2px 8px rgba(20,32,64,.03); }
+  .info-btn:hover, .info-btn.on { color: var(--blue); border-color: var(--blue-line); background: var(--blue-soft); }
+
+  .inline-pop { flex: none; background: rgba(240, 247, 255, 0.96); border: 1px solid var(--blue-line); border-radius: 10px; padding: 9px 12px; font-size: 12px; color: #23416b; display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; line-height: 1.55; }
+
+  .progress-box { flex: none; padding: 8px 14px; font-size: 12px; }
+  .progress-box .top { display: flex; justify-content: space-between; margin-bottom: 6px; font-weight: 500; }
+  .pbar { height: 6px; border-radius: 99px; background: rgba(20,32,64,.08); overflow: hidden; }
+  .pbar i { display: block; height: 100%; background: linear-gradient(90deg, #0a84ff, #5ac8fa); border-radius: 99px; transition: width .15s linear; }
+
+  /* 双栏主体 */
+  .status-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 392px; gap: 12px; }
+  .card { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+  .card-head { flex: none; height: 45px; padding: 0 14px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); gap: 8px; }
+  .card-head .lft { display: flex; align-items: baseline; gap: 9px; min-width: 0; }
+  .card-head h3 { margin: 0; font-size: 14px; font-weight: 600; white-space: nowrap; }
+  .card-head .sub { font-size: 11.5px; color: var(--text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .badge { display: inline-flex; align-items: center; height: 24px; padding: 0 9px; border-radius: 99px; font-size: 11.5px; font-weight: 600; background: rgba(20,32,64,.05); color: var(--text-2); white-space: nowrap; font-variant-numeric: tabular-nums; }
+  .badge.blue { background: var(--blue-soft); color: var(--blue); }
+
+  /* 范围卡片 */
+  .scope-mode-bar { flex: none; padding: 10px 14px 8px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+  .scope-mode-bar .l { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+  .lb-fixed { font-size: 12.5px; color: var(--text-2); font-weight: 500; width: 56px; flex: none; }
+  .seg { display: inline-flex; background: rgba(20,32,64,.055); padding: 2px; border-radius: 8px; gap: 2px; }
+  .seg button { height: 27px; padding: 0 11px; border: 0; background: transparent; border-radius: 6px; color: var(--text-2); font-weight: 500; font-size: 12px; white-space: nowrap; }
+  .seg button.on { background: #fff; color: var(--blue); font-weight: 600; box-shadow: 0 1px 4px rgba(20,32,64,.1); }
+
+  .scope-banner { flex: none; margin: 0 14px 8px; padding: 7px 11px; border-radius: 8px; font-size: 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; background: rgba(10,132,255,.065); color: #1f4f8f; border: 1px solid rgba(10,132,255,.14); }
+  .scope-banner b { font-variant-numeric: tabular-nums; }
+
+  .toolbar { flex: none; padding: 0 14px 7px; display: flex; align-items: center; gap: 8px; }
+  .input { height: 30px; border: 1px solid var(--line-strong); background: rgba(255,255,255,.95); border-radius: 8px; padding: 0 9px; outline: none; color: var(--text); transition: border-color .12s, box-shadow .12s; }
+  .input:focus { border-color: var(--blue); box-shadow: 0 0 0 3px rgba(10,132,255,.12); }
+  .input.search { flex: 1; min-width: 120px; }
+  .chip-toggle { height: 30px; padding: 0 10px; border-radius: 8px; border: 1px solid var(--line-strong); background: #fff; color: var(--text-2); font-size: 12px; white-space: nowrap; }
+  .chip-toggle.on { background: var(--blue-soft); border-color: var(--blue-line); color: var(--blue); font-weight: 600; }
+
+  .batch-bar { flex: none; padding: 0 14px 7px; display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
+  .batch-bar .spacer { flex: 1; }
+  .exact-txt { font-size: 12px; color: var(--text-2); white-space: nowrap; }
+  .exact-txt b { color: var(--blue); font-variant-numeric: tabular-nums; }
+
+  .list-wrap { flex: 1; min-height: 0; display: flex; flex-direction: column; margin: 0 14px; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: rgba(255,255,255,.65); }
+  .tree-thead { flex: none; display: flex; align-items: center; height: 31px; padding: 0 10px; background: rgba(246,248,252,.96); border-bottom: 1px solid var(--line); font-size: 11px; color: var(--text-3); font-weight: 600; position: relative; z-index: 1; }
+  .col-name { flex: 1; min-width: 0; }
+  .col-num { width: 76px; flex: none; text-align: right; font-variant-numeric: tabular-nums; }
+  .col-num.wide { width: 88px; }
+  .scope-list { flex: 1; min-height: 0; overflow-y: auto; }
+  .trow { display: flex; align-items: center; height: 34px; padding: 0 10px; border-bottom: 1px solid rgba(20,32,64,.035); cursor: pointer; user-select: none; transition: background .1s; font-size: 12.5px; }
+  .trow:hover { background: rgba(10,132,255,.05); }
+  .trow.on { background: rgba(10,132,255,.09); }
+  .trow.covered { background: rgba(10,132,255,.04); }
+  .trow.readonly { cursor: default; }
+  .trow.readonly:hover { background: rgba(20,32,64,.03); }
+  .caret { width: 18px; flex: none; color: var(--text-3); text-align: center; font-size: 14px; cursor: pointer; display: inline-flex; justify-content: center; }
+  .caret.blank { opacity: 0; }
+  .chk { width: 15px; height: 15px; border-radius: 4px; border: 1.5px solid #b6bfd1; background: #fff; margin-right: 8px; flex: none; display: inline-flex; align-items: center; justify-content: center; font-size: 10px; color: #fff; }
+  .chk.on { background: var(--blue); border-color: var(--blue); }
+  .chk.covered { background: var(--blue-soft); border-color: var(--blue); color: var(--blue); }
+  .tname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+  .trow.sub .tname { font-weight: 400; color: var(--text-2); }
+  .sub-tag { font-size: 10px; color: var(--text-3); background: rgba(20,32,64,.05); padding: 1px 5px; border-radius: 4px; margin-left: 6px; white-space: nowrap; font-weight: 400; }
+  .trow .col-num { color: var(--text-2); font-size: 12px; }
+  .trow .col-num.hl { color: var(--blue); font-weight: 600; }
+  .trow .col-num.zero { color: #b3bac8; }
+
+  .chips-bar { flex: none; max-height: 62px; overflow-y: auto; padding: 8px 14px 9px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .chips-bar .cb-txt { font-size: 11.5px; color: var(--text-2); margin-right: 2px; white-space: nowrap; }
+  .chips-bar .cb-txt b { color: var(--text); }
+  .schip { display: inline-flex; align-items: center; gap: 5px; height: 23px; padding: 0 8px; border-radius: 6px; background: var(--blue-soft); color: #1d5fb8; font-size: 11.5px; max-width: 220px; cursor: pointer; border: 1px solid rgba(10,132,255,.14); }
+  .schip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .schip i { font-style: normal; opacity: .65; font-weight: 600; }
+  .schip:hover i { opacity: 1; color: var(--orange); }
+  .cb-empty { font-size: 11.5px; color: var(--text-3); }
+
+  /* 右栏：操作与参数 */
+  .status-side { overflow-y: auto; min-height: 0; }
+  .side-inner { padding: 12px 14px 12px; display: flex; flex-direction: column; gap: 10px; }
+  .op-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .op-card { border: 1px solid var(--line-strong); background: rgba(255,255,255,.85); border-radius: 10px; padding: 10px 11px; text-align: left; position: relative; transition: all .12s; }
+  .op-card:hover:not(:disabled) { border-color: rgba(10,132,255,.4); }
+  .op-card.on { border-color: var(--blue); background: var(--blue-soft); box-shadow: 0 0 0 1px rgba(10,132,255,.12); }
+  .op-card .ot { font-weight: 600; font-size: 13px; display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+  .op-card .os { margin-top: 4px; font-size: 11px; color: var(--text-2); line-height: 1.45; }
+  .op-radio { width: 14px; height: 14px; border-radius: 50%; border: 1.5px solid #b0b9cb; flex: none; display: inline-flex; align-items: center; justify-content: center; }
+  .op-card.on .op-radio { border-color: var(--blue); }
+  .op-card.on .op-radio::after { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--blue); }
+
+  .param-panel { border: 1px solid var(--line); background: rgba(247, 249, 253, 0.85); border-radius: 11px; padding: 11px 12px 12px; }
+  .param-title { font-size: 12px; font-weight: 600; color: var(--text-2); margin-bottom: 10px; display: flex; align-items: center; justify-content: space-between; }
+  .param-title span:last-child { font-weight: 400; font-size: 11px; color: var(--text-3); }
+  .p-row { display: flex; align-items: center; gap: 7px; margin-bottom: 10px; flex-wrap: nowrap; }
+  .p-row:last-child { margin-bottom: 0; }
+  .p-lb { width: 56px; flex: none; font-size: 12px; color: var(--text-2); font-weight: 500; }
+  .num-in { width: 64px; height: 31px; text-align: center; font-weight: 600; font-size: 13px; padding: 0 6px; flex: none; }
+  .num-in.wide { width: 70px; }
+  .num-in.err { border-color: #e0352b; background: #fff5f4; }
+  .u-txt { font-size: 12px; color: var(--text-2); white-space: nowrap; }
+  .dash { color: var(--text-3); padding: 0 1px; }
+  .est-pill { margin-left: auto; background: var(--green-soft); color: var(--green); font-size: 11.5px; font-weight: 500; padding: 4px 8px; border-radius: 99px; white-space: nowrap; font-variant-numeric: tabular-nums; flex: none; }
+  .est-pill b { font-weight: 700; }
+  .quick-chips { display: flex; gap: 5px; flex-wrap: nowrap; }
+  .qchip { height: 26px; padding: 0 9px; border-radius: 7px; border: 1px solid var(--line-strong); background: #fff; font-size: 11.5px; color: var(--text-2); white-space: nowrap; }
+  .qchip.on { border-color: var(--blue); color: var(--blue); background: var(--blue-soft); font-weight: 600; }
+  .p-help { font-size: 11px; color: var(--text-3); line-height: 1.5; margin: -4px 0 10px 63px; }
+  .p-help.warn { color: var(--amber-text); }
+  .check-line { display: flex; align-items: center; gap: 7px; font-size: 12.5px; cursor: pointer; user-select: none; margin-left: 63px; }
+  .check-line input { accent-color: var(--blue); width: 14px; height: 14px; margin: 0; }
+
+  .pool-card { background: #fff; border: 1px solid var(--line); border-radius: 9px; padding: 9px 10px; margin-left: 63px; font-size: 11.5px; color: var(--text-2); line-height: 1.6; }
+  .pool-card b { color: var(--text); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+  .pool-card .exp b { color: var(--blue); }
+
+  .tag-row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+  .safe-tag { font-size: 11px; color: var(--green); background: var(--green-soft); border-radius: 5px; padding: 3px 7px; font-weight: 500; }
+  .safe-tag.neutral { color: var(--text-2); background: rgba(20,32,64,.055); }
+
+  .explain-box { border-radius: 10px; background: rgba(247,249,253,.85); border: 1px solid var(--line); padding: 10px 11px; font-size: 12px; color: var(--text-2); line-height: 1.6; }
+  .explain-box b { color: var(--text); }
+
+  .risk-inline { font-size: 11.5px; color: var(--text-2); background: rgba(255,159,10,.08); border: 1px solid rgba(255,159,10,.18); border-radius: 8px; padding: 7px 9px; line-height: 1.5; display: flex; gap: 6px; }
+  .risk-inline .ic { color: var(--amber-text); font-weight: 700; flex: none; }
+
+  /* 底部执行坞 */
+  .exec-dock { flex: none; min-height: 66px; background: rgba(255,255,255,.95); border: 1px solid var(--line); border-radius: 13px; box-shadow: 0 6px 22px rgba(20,32,64,.07); padding: 10px 14px 10px 16px; display: flex; align-items: center; justify-content: space-between; gap: 14px; position: relative; }
+  .ed-info { min-width: 0; flex: 1; }
+  .ed-l1 { font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
+  .ed-arrow { color: var(--text-3); font-weight: 400; }
+  .ed-blue { color: var(--blue); }
+  .ed-l2 { margin-top: 4px; font-size: 11.5px; color: var(--text-2); display: flex; align-items: center; gap: 7px; flex-wrap: wrap; font-variant-numeric: tabular-nums; }
+  .ed-l2 .hit { color: var(--blue); font-weight: 700; font-size: 12.5px; }
+  .ed-sep { color: #c4cad6; }
+  .ed-l2.err { color: var(--orange); }
+  .ed-ctl { display: flex; align-items: center; gap: 8px; flex: none; position: relative; }
+  .ed-main-btn { height: 42px !important; min-width: 212px; padding: 0 20px !important; font-size: 13.5px !important; border-radius: 10px !important; }
+
+  .popover { position: absolute; right: 14px; bottom: 76px; width: 260px; background: #fff; border: 1px solid var(--line-strong); border-radius: 11px; box-shadow: 0 12px 32px rgba(20,32,64,.16); padding: 12px; z-index: 30; }
+  .popover h4 { margin: 0 0 8px; font-size: 12.5px; }
+  .popover .pr { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--text-2); }
+  .popover .p-help { margin: 8px 0 0; }
+
+  /* 弹层 */
+  .mask { position: absolute; inset: 0; background: rgba(15, 23, 42, 0.28); backdrop-filter: blur(2px); display: flex; align-items: center; justify-content: center; z-index: 50; }
+  .modal { width: 460px; max-width: 92%; background: #fff; border-radius: 16px; box-shadow: 0 24px 64px rgba(15,23,42,.25); overflow: hidden; }
+  .modal.wide { width: 560px; }
+  .modal-hd { padding: 16px 18px 10px; display: flex; justify-content: space-between; align-items: center; }
+  .modal-hd h3 { margin: 0; font-size: 16px; }
+  .modal-bd { padding: 4px 18px 16px; font-size: 12.5px; color: var(--text-2); line-height: 1.65; }
+  .modal-ft { padding: 11px 18px; border-top: 1px solid var(--line); background: #fafbfe; display: flex; justify-content: flex-end; gap: 8px; }
+  .kv-list { background: #f6f8fc; border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin: 8px 0 10px; }
+  .kv-list .kr { display: flex; justify-content: space-between; padding: 3px 0; gap: 10px; }
+  .kv-list .kr b { color: var(--text); text-align: right; font-variant-numeric: tabular-nums; }
+  .picker-tree { max-height: 300px; overflow-y: auto; border: 1px solid var(--line); border-radius: 10px; margin-top: 9px; }
+
+  /* Toast */
+  .toast { position: absolute; top: 16px; left: 50%; transform: translateX(-50%); background: rgba(29,37,56,.94); color: #fff; padding: 9px 15px; border-radius: 10px; font-size: 12.5px; z-index: 90; box-shadow: 0 8px 24px rgba(0,0,0,.2); max-width: 80%; text-align: center; pointer-events: none; }
+
+  /* ========= 当前布局对照模式（复刻痛点） ========= */
+  .old-page-hd { flex: 0 1 auto; height: 44px; overflow: hidden; display: flex; align-items: flex-start; justify-content: space-between; }
+  .old-page-hd h1 { font-size: 26px; margin: 0 0 3px; }
+  .old-page-hd .desc { white-space: normal; font-size: 12px; color: var(--text-3); line-height: 1.5; }
+  .old-kindbar { flex: 0 1 auto; min-height: 36px; padding: 7px 12px; display: flex; align-items: center; gap: 10px; overflow: hidden; }
+  .old-kindbar .kl { font-size: 12px; color: var(--text-2); white-space: nowrap; }
+  .old-seg { display: flex; background: rgba(20,32,64,.06); border-radius: 8px; padding: 2px; gap: 2px; flex: none; }
+  .old-seg button { border: 0; background: transparent; height: 28px; padding: 0 10px; border-radius: 6px; font-size: 12px; color: var(--text-2); white-space: nowrap; }
+  .old-seg button.on { background: #fff; color: var(--blue); font-weight: 600; box-shadow: 0 1px 4px rgba(0,0,0,.1); }
+  .old-kindbar .hint { font-size: 11px; color: var(--text-3); line-height: 1.45; }
+  .old-preset { flex: 0 0 auto; padding: 8px 12px; display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-2); white-space: nowrap; overflow: hidden; }
+  .old-preset .blue { color: var(--blue); font-weight: 600; }
+  .old-preset .pnum { margin-left: auto; color: var(--text); }
+  .old-spreadbar { flex: 0 0 auto; padding: 9px 12px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12px; }
+  .old-sp-in { width: 46px !important; height: 26px !important; padding: 0 4px !important; appearance: auto; -moz-appearance: auto; text-align: left; }
+  .old-sp-in::-webkit-inner-spin-button { -webkit-appearance: inner-spin-button; margin: 0; }
+  .old-grid { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: minmax(0,1fr) 336px; gap: 12px; }
+  .old-op-tile { border: 1px solid var(--blue); background: var(--blue-soft); border-radius: 9px; padding: 9px 10px; margin-bottom: 9px; }
+  .old-op-tile .s { font-size: 11px; color: var(--text-2); margin-top: 4px; }
+  .old-note { font-size: 11px; color: var(--text-2); background: rgba(10,132,255,.06); border-radius: 8px; padding: 7px 8px; margin-top: 8px; line-height: 1.5; }
+  .old-note.warn { background: rgba(255,159,10,.1); }
+  .old-today-box { border: 1px solid var(--line); background: rgba(246,248,252,.9); border-radius: 10px; padding: 10px; margin-top: 10px; font-size: 12px; }
+  .old-today-box .btn.primary { width: 100%; margin-top: 9px; height: 32px; }
+  .old-dock { flex: 0 1 auto; min-height: 58px; padding: 8px 12px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .old-dock .sub { font-size: 11px; color: var(--text-3); margin-top: 4px; }
+  .old-batch-in { width: 54px !important; height: 28px !important; }
+
+  /* 痛点红标 */
+  .pain-mark { outline: 2px dashed rgba(235, 59, 59, 0.65); outline-offset: 1px; position: relative; }
+  .pain-badge { display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 99px; background: #e63946; color: #fff; font-size: 11px; font-weight: 700; box-shadow: 0 2px 6px rgba(230,57,70,.35); cursor: help; vertical-align: middle; }
+  .pain-float { position: absolute; top: -9px; left: -8px; z-index: 20; }
+
+  @media (max-width: 1279px) {
+    .status-grid { grid-template-columns: minmax(0, 1fr) 356px; }
+    .col-num { width: 66px; }
+  }
+</style>
+</head>
+<body>
+<div class="proto-bar">
+  <span class="tag-proto">原型预览工具栏 · 非产品 UI</span>
+  <div class="p-group">
+    <span class="p-label">布局方案</span>
+    <button id="pb-new" class="p-btn on" onclick="setMode('new')">新版布局（推荐）</button>
+    <button id="pb-old" class="p-btn" onclick="setMode('old')">当前布局对照</button>
+  </div>
+  <div class="p-group" id="pb-rightgrp">
+    <span class="p-label">右栏组织</span>
+    <button id="pb-ra" class="p-btn on" onclick="setRightLayout('A')">方案 A · 固定参数面板</button>
+    <button id="pb-rb" class="p-btn" onclick="setRightLayout('B')">方案 B · 卡片内展开</button>
+  </div>
+  <div class="p-group">
+    <span class="p-label">模拟窗口</span>
+    <select id="pb-size" onchange="onSizeChange(this.value)">
+      <option value="1408">默认窗口 1408×946</option>
+      <option value="1680">大屏 1680×1050</option>
+      <option value="1280">小窗 1280×800</option>
+      <option value="1120">窄窗 1120×820</option>
+      <option value="fit">铺满当前浏览器</option>
+    </select>
+  </div>
+  <div class="p-right">
+    <label class="p-check" id="pb-painwrap" style="display:none"><input type="checkbox" id="pb-painchk" checked onchange="state.showPain=this.checked;render()" /> 标出痛点位置</label>
+    <span style="color:#8cc6ff;font-size:11.5px">纯本地 mock · 零网络 · 绝不写 Anki</span>
+  </div>
+</div>
+
+<div class="stage" id="stage">
+  <div class="app-window" id="appwin">
+    <div class="win-title">
+      <span class="tl r"></span><span class="tl y"></span><span class="tl g"></span>
+      <span class="t">AnkiHub</span>
+    </div>
+    <div class="app-body" id="app"></div>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+  const fmt = n => Number(n || 0).toLocaleString('en-US');
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+  // Mock 牌组数据：顶层今日新增合计恰好 3,082，可抽池合计 2,870
+  const DECKS = [
+    { id: 1, name: 'AI Native', ta: 420, pool: 390, nw: 860, due: 62, total: 8120, children: [
+      { id: 11, name: '大模型原理', ta: 80, pool: 74, nw: 180, due: 14, total: 2100 },
+      { id: 12, name: 'Agent 工程实践', ta: 180, pool: 167, nw: 420, due: 25, total: 3400 },
+      { id: 13, name: '提示词工程', ta: 160, pool: 149, nw: 260, due: 23, total: 2620 }
+    ]},
+    { id: 2, name: 'AI 全栈交付', ta: 980, pool: 910, nw: 1420, due: 145, total: 12400, children: [
+      { id: 21, name: '04-架构设计', ta: 410, pool: 380, nw: 520, due: 60, total: 4200 },
+      { id: 22, name: '05-前后端实战', ta: 570, pool: 530, nw: 900, due: 85, total: 8200 }
+    ]},
+    { id: 3, name: '英语词汇', ta: 640, pool: 600, nw: 540, due: 96, total: 18600, children: [
+      { id: 31, name: '核心高频词', ta: 260, pool: 245, nw: 210, due: 40, total: 8200 },
+      { id: 32, name: '词根词缀', ta: 380, pool: 355, nw: 330, due: 56, total: 10400 }
+    ]},
+    { id: 4, name: '认知科学', ta: 312, pool: 290, nw: 180, due: 41, total: 5420 },
+    { id: 5, name: '产品与商业', ta: 230, pool: 210, nw: 120, due: 33, total: 4100 },
+    { id: 6, name: '投资与财务', ta: 190, pool: 175, nw: 90, due: 28, total: 6800 },
+    { id: 7, name: '编程与算法', ta: 160, pool: 150, nw: 260, due: 22, total: 15200, children: [
+      { id: 71, name: 'Rust 进阶', ta: 90, pool: 84, nw: 160, due: 12, total: 5200 },
+      { id: 72, name: '算法题解', ta: 70, pool: 66, nw: 100, due: 10, total: 10000 }
+    ]},
+    { id: 8, name: '心理学', ta: 80, pool: 75, nw: 60, due: 11, total: 3900 },
+    { id: 9, name: '历史与人文', ta: 40, pool: 40, nw: 40, due: 6, total: 7700 },
+    { id: 10, name: '通识与杂项', ta: 30, pool: 30, nw: 30, due: 4, total: 9600 }
+  ];
+  const TA_ALL = DECKS.reduce((s, d) => s + d.ta, 0);
+  const POOL_ALL = DECKS.reduce((s, d) => s + d.pool, 0);
+
+  // 扁平化辅助
+  function walk(list, fn, depth = 0, parent = null) {
+    for (const d of list) {
+      const full = parent ? parent.full + '::' + d.name : d.name;
+      fn(d, depth, full, parent);
+      if (d.children) walk(d.children, fn, depth + 1, { ...d, full });
+    }
+  }
+  const FLAT = [];
+  walk(DECKS, (d, depth, full, parent) => FLAT.push({ ...d, depth, full, parentFull: parent ? parent.full : null, hasChildren: !!(d.children && d.children.length) }));
+  const BY_FULL = Object.fromEntries(FLAT.map(d => [d.full, d]));
+
+  function coveredBy(set, full) {
+    for (const s of set) {
+      if (full !== s && full.startsWith(s + '::')) return true;
+    }
+    return false;
+  }
+  function rootsOf(set) {
+    return [...set].filter(f => !coveredBy(set, f)).sort();
+  }
+  function sumRoots(set, key) {
+    return rootsOf(set).reduce((s, f) => s + (BY_FULL[f] ? BY_FULL[f][key] : 0), 0);
+  }
+
+  const initSelOther = new Set(['AI Native', 'AI 全栈交付']);
+  const initSelTa = new Set(['AI Native', 'AI 全栈交付', '英语词汇', '认知科学', '产品与商业', '投资与财务']);
+
+  const state = {
+    mode: 'new',               // new | old
+    rightLayout: 'A',          // A | B
+    showPain: true,
+    cardKind: 'today_added',   // new | review | review_all | mixed | today_added
+    // 每个对象记忆一份左侧勾选（页面只维护一棵树）
+    selByKind: {
+      new: new Set(['AI Native']),
+      review: new Set(['AI Native', '英语词汇']),
+      review_all: new Set(['AI Native']),
+      mixed: new Set(['AI Native']),
+      today_added: initSelTa
+    },
+    taScope: 'custom',         // all | custom（原型默认复刻用户截图的 6 个目标牌组，可一键切全部）
+    uiActionByKind: {
+      new: 'easy',
+      review: 'random',
+      review_all: 'spread',
+      mixed: 'mixed',
+      today_added: 'spread'
+    },
+    spreadMin: 1,
+    spreadMax: 60,
+    spreadMode: 'random',
+    spreadReset: false,
+    batch: 60,
+    taCount: 100,
+    revCount: 100,
+    revPerDeck: true,
+    revTargetMode: 'follow',   // follow | custom（全部复习卡生成今日复习）
+    revCustomSel: new Set(['AI Native']),
+    statusQuery: '',
+    onlyCards: true,
+    openSet: new Set(['AI Native', 'AI 全栈交付', '英语词汇', '编程与算法']),
+    infoOpen: false,
+    advOpen: false,
+    modal: null,               // null | { type:'confirm' } | { type:'picker', draft:Set } | { type:'help' }
+    run: null,                 // { active, done, total, title }
+    toast: '',
+    pickerQuery: ''
+  };
+
+  // URL 参数便于无头截图指定场景
+  const qs = new URLSearchParams(location.search);
+  if (qs.get('mode') === 'old') state.mode = 'old';
+  if (qs.get('kind')) state.cardKind = qs.get('kind');
+  if (qs.get('scope')) state.taScope = qs.get('scope');
+  if (qs.get('action')) state.uiActionByKind[state.cardKind] = qs.get('action');
+  if (qs.get('rl')) state.rightLayout = qs.get('rl');
+
+  const KINDS = [
+    { id: 'new', label: '新卡', full: '新卡（未学习）', hint: '未学习卡（queue=0，Anki 查询 is:new）。支持简单 Easy、重置为新卡、随机排期（设随机初始间隔转为复习卡）等。' },
+    { id: 'review', label: '今日到期复习', full: '今日到期复习卡', hint: '今日到期的复习卡（queue=2 且到期日 ≤ 今天，Anki is:due，不含学习中卡），未来到期卡不受影响。支持评分（写入 revlog）与随机排期。' },
+    { id: 'review_all', label: '全部复习卡', full: '全部复习卡（含未来到期）', hint: '全部复习卡（queue=2，is:review -is:learn，含未来到期）。仅开放「随机排期」与「生成今日复习卡片」，不评分、不重置，避免误改未来复习计划。' },
+    { id: 'mixed', label: '新卡 + 复习', full: '新卡 + 复习卡混合', hint: '新卡与今日到期复习卡一起处理：新卡按 Easy（ease=4）送入复习，复习卡随机困难 / 良好 / 简单，会写入复习历史（revlog）。' },
+    { id: 'today_added', label: '今日新增', full: '今日新增卡片', hint: '今日按调度日历新增的卡片（Anki added:1，含已学成复习卡的，不叠加 is:new），排除暂停与埋藏。默认全部今日卡片，也可指定目标牌组；仅开放随机排期与生成今日复习卡片，均不写 revlog。' }
+  ];
+
+  function kindCounts(kind, set) {
+    let nw = 0, due = 0, tot = 0, revAll = 0;
+    for (const f of rootsOf(set)) {
+      const d = BY_FULL[f];
+      if (!d) continue;
+      nw += d.nw; due += d.due; tot += d.total; revAll += Math.round(d.total * 0.62);
+    }
+    return { nw, due, tot, revAll, ta: sumRoots(set, 'ta'), pool: sumRoots(set, 'pool') };
+  }
+
+  function kindBadgeCount(kind) {
+    if (kind === 'today_added') return TA_ALL;
+    // 徽标按当前非今日新增的已选集合展示（与现状 kindbar 徽标一致）
+    const c = kindCounts(kind, state.selByKind[kind]);
+    if (kind === 'new') return c.nw;
+    if (kind === 'review') return c.due;
+    if (kind === 'review_all') return c.revAll;
+    return c.nw + c.due;
+  }
+
+  function currentHit() {
+    if (state.cardKind === 'today_added') {
+      if (state.taScope === 'all') return { hit: TA_ALL, label: '全部今日卡片（全库）', pool: POOL_ALL };
+      const set = state.selByKind.today_added;
+      return { hit: sumRoots(set, 'ta'), label: rootsOf(set).length ? `目标牌组 ${rootsOf(set).length} 个` : '尚未选择目标牌组', pool: sumRoots(set, 'pool') };
+    }
+    const set = state.selByKind[state.cardKind];
+    const c = kindCounts(state.cardKind, set);
+    const label = rootsOf(set).length ? `已选 ${rootsOf(set).length} 个牌组` : '尚未选择牌组';
+    if (state.cardKind === 'new') return { hit: c.nw, label, pool: c.nw };
+    if (state.cardKind === 'review') return { hit: c.due, label, pool: c.due };
+    if (state.cardKind === 'review_all') return { hit: c.revAll, label, pool: Math.round(c.revAll * 0.86) };
+    return { hit: c.nw + c.due, label, pool: c.nw + c.due };
+  }
+
+  function currentAction() { return state.uiActionByKind[state.cardKind]; }
+
+  function spreadErr() {
+    const a = Number(state.spreadMin), b = Number(state.spreadMax);
+    if (!Number.isFinite(a) || !Number.isFinite(b)) return '请填写完整的随机区间天数';
+    if (!Number.isInteger(a) || !Number.isInteger(b) || a < 0 || b > 3650) return '区间需为 0–3650 的整数天数';
+    if (a > b) return '最早天数不能大于最晚天数';
+    return '';
+  }
+
+  function taCountErr() {
+    const n = Number(state.taCount);
+    if (!Number.isInteger(n) || n < 1 || n > 1000) return '抽取数量需为 1–1000 的整数';
+    return '';
+  }
+
+  function actionsForKind(kind) {
+    if (kind === 'today_added') return [
+      { id: 'spread', title: '随机排期', sub: '改到期日 · 保留原间隔 · 不写 revlog' },
+      { id: 'draw_today', title: '生成今日复习', sub: '从未到期复习卡抽 N 张设为今天到期' }
+    ];
+    if (kind === 'review_all') return [
+      { id: 'spread', title: '随机排期', sub: '随机改未来到期日 · 保留间隔与历史' },
+      { id: 'draw_today', title: '生成今日复习', sub: '从未来复习卡固定抽 N 张到今天' }
+    ];
+    if (kind === 'mixed') return [
+      { id: 'mixed', title: '混合随机', sub: '新卡 Easy · 复习卡随机困难/良好/简单（写 revlog）' }
+    ];
+    const arr = [
+      { id: 'easy', title: '简单 Easy', sub: 'ease=4 · 间隔放大 · 写 revlog' },
+      { id: 'forget', title: '重置为新卡', sub: '清零进度重新学 · 不写 revlog' }
+    ];
+    if (kind === 'review') arr.push({ id: 'random', title: '随机评分', sub: '困难/良好/简单随机 · 写 revlog' });
+    arr.push({ id: 'spread', title: '随机排期', sub: kind === 'new' ? '随机设初始间隔并转为复习卡' : '随机改到期日 · 默认保留原间隔' });
+    return arr;
+  }
+
+  // 渲染参数面板内容（方案 A、方案 B 共用）
+  function renderParams(action) {
+    const h = currentHit();
+    if (action === 'spread') {
+      const err = spreadErr();
+      const span = Math.max(1, Number(state.spreadMax) - Number(state.spreadMin) + 1);
+      const perDay = (!err && h.hit > 0) ? (h.hit / span).toFixed(1) : '—';
+      const hasReset = state.cardKind !== 'new';
+      return `<div class="param-panel" data-testid="spread-params">
+        <div class="param-title"><span>参数设置 · 随机排期</span><span>与 Anki「更改到期日」同语义</span></div>
+        <div class="p-row">
+          <span class="p-lb">随机区间</span>
+          <input class="input num-in sp-in ${err ? 'err' : ''}" id="sp-min" type="number" min="0" max="3650" value="${state.spreadMin}" oninput="onNum('spreadMin', this.value)" aria-label="最早天数" />
+          <span class="dash">—</span>
+          <input class="input num-in sp-in ${err ? 'err' : ''}" id="sp-max" type="number" min="0" max="3650" value="${state.spreadMax}" oninput="onNum('spreadMax', this.value)" aria-label="最晚天数" />
+          <span class="u-txt">天后</span>
+          <span class="est-pill" title="命中张数 ÷ 区间天数">日均 ≈ <b>${perDay}</b> 张</span>
+        </div>
+        ${err ? `<div class="p-help warn" style="margin-left:63px;margin-top:-4px">${esc(err)}</div>` : ''}
+        <div class="p-row">
+          <span class="p-lb">快捷区间</span>
+          <div class="quick-chips">
+            ${[[1,7],[1,14],[1,30],[1,60]].map(p => `<button class="qchip ${Number(state.spreadMin)===p[0] && Number(state.spreadMax)===p[1] ? 'on' : ''}" onclick="setSpreadRange(${p[0]},${p[1]})">${p[0]}–${p[1]}</button>`).join('')}
+          </div>
+        </div>
+        <div class="p-row">
+          <span class="p-lb">分布方式</span>
+          <div class="seg">
+            <button class="${state.spreadMode === 'random' ? 'on' : ''}" onclick="setSpreadMode('random')">均匀随机</button>
+            <button class="${state.spreadMode === 'balanced' ? 'on' : ''}" onclick="setSpreadMode('balanced')">均衡铺开</button>
+          </div>
+        </div>
+        <div class="p-help">${state.spreadMode === 'random' ? '每张卡独立随机落点（Anki 原生区间随机），适合自然打散' : '洗牌后均分到每一天，每天张数最多相差 1，负载最平稳'}</div>
+        ${hasReset ? `
+          <label class="check-line"><input type="checkbox" ${state.spreadReset ? 'checked' : ''} onchange="onToggleReset(this.checked)" />同时重置间隔（!）</label>
+          <div class="p-help ${state.spreadReset ? 'warn' : ''}" style="margin-top:4px;margin-bottom:0">${state.spreadReset ? '已勾选：到期日与间隔一起改为随机天数，可能偏离原记忆曲线' : (state.cardKind === 'today_added' ? '不勾则保留原间隔（这批卡多为已学复习卡，推荐不勾）' : '不勾则只改到期日、保留复习原间隔（推荐）')}</div>
+        ` : `<div class="p-help" style="margin-left:0;margin-bottom:0">新卡将按随机天数设为初始间隔并转为复习卡。</div>`}
+      </div>`;
+    }
+    if (action === 'draw_today' && state.cardKind === 'today_added') {
+      const n = Number(state.taCount);
+      const err = taCountErr();
+      const exp = err ? 0 : Math.min(n, h.pool);
+      const short = !err && n > h.pool;
+      return `<div class="param-panel" data-testid="ta-draw-params">
+        <div class="param-title"><span>参数设置 · 生成今日复习</span><span>范围跟随左侧选择</span></div>
+        <div class="p-row">
+          <span class="p-lb">抽取数量</span>
+          <input class="input num-in wide ${err ? 'err' : ''}" id="ta-count" type="number" min="1" max="1000" value="${state.taCount}" oninput="onNum('taCount', this.value)" aria-label="今日新增抽卡数量" />
+          <span class="u-txt">张</span>
+          <div class="quick-chips">
+            ${[50,100,200,500].map(c => `<button class="qchip ${Number(state.taCount)===c ? 'on' : ''}" onclick="setTaCount(${c})">${c}</button>`).join('')}
+          </div>
+        </div>
+        ${err ? `<div class="p-help warn" style="margin-top:-4px">${esc(err)}</div>` : ''}
+        <div class="pool-card">
+          <div>当前范围可抽未到期复习卡 <b>${fmt(h.pool)}</b> 张</div>
+          <div class="exp">本次预计抽取 <b>${fmt(exp)}</b> 张${short ? `（池内不足 ${fmt(n)} 张，将抽完全部）` : ''}</div>
+        </div>
+        <div class="tag-row">
+          <span class="safe-tag">保留原间隔</span><span class="safe-tag">不写 revlog</span><span class="safe-tag neutral">已今天到期不重复抽</span>
+        </div>
+      </div>`;
+    }
+    if (action === 'draw_today' && state.cardKind === 'review_all') {
+      const isAll = state.revTargetMode === 'follow';
+      const tset = isAll ? state.selByKind.review_all : state.revCustomSel;
+      const tc = kindCounts('review_all', tset);
+      const pool = isAll ? h.pool : Math.round(tc.revAll * 0.86);
+      const groups = rootsOf(tset);
+      const n = Number(state.revCount);
+      const exp = state.revPerDeck && isAll && groups.length
+        ? Math.min(n, pool) * groups.length
+        : Math.min(n, pool);
+      return `<div class="param-panel" data-testid="rev-draw-params">
+        <div class="param-title"><span>参数设置 · 生成今日复习</span><span>从未来复习卡抽取</span></div>
+        <div class="p-row">
+          <span class="p-lb">目标牌组</span>
+          <div class="seg">
+            <button class="${isAll ? 'on' : ''}" onclick="setRevTargetMode('follow')">跟随左侧已选</button>
+            <button class="${!isAll ? 'on' : ''}" onclick="setRevTargetMode('custom')">单独指定</button>
+          </div>
+          ${!isAll ? `<button class="btn mini" onclick="openPicker('rev_custom')">更改</button>` : ''}
+        </div>
+        ${!isAll ? `<div class="p-help" style="margin-left:63px;margin-top:-4px">已单独指定 ${rootsOf(state.revCustomSel).length} 个根牌组（不受左侧勾选影响）</div>` : ''}
+        ${isAll && groups.length ? `
+        <div class="p-row">
+          <span class="p-lb">分配方式</span>
+          <label class="check-line" style="margin-left:0"><input type="checkbox" ${state.revPerDeck ? 'checked' : ''} onchange="state.revPerDeck=this.checked;render()" /> 按一级牌组分别生成（互不挤占）</label>
+        </div>` : ''}
+        <div class="p-row">
+          <span class="p-lb">${state.revPerDeck && isAll && groups.length ? '每组数量' : '抽取数量'}</span>
+          <input class="input num-in wide" type="number" min="1" max="1000" value="${state.revCount}" oninput="onNum('revCount', this.value)" aria-label="复习卡抽卡数量" />
+          <span class="u-txt">张</span>
+          <div class="quick-chips">${[50,100,200,500].map(c => `<button class="qchip ${Number(state.revCount)===c ? 'on' : ''}" onclick="setRevCount(${c})">${c}</button>`).join('')}</div>
+        </div>
+        <div class="pool-card">
+          <div>可抽未来复习卡池 ≈ <b>${fmt(pool)}</b> 张${state.revPerDeck && isAll && groups.length ? ` · 共 ${groups.length} 个一级牌组` : ''}</div>
+          <div class="exp">本次预计共新增 <b>${fmt(exp)}</b> 张今日到期</div>
+        </div>
+      </div>`;
+    }
+    // Easy / Forget / Random / Mixed 说明型参数
+    const map = {
+      easy: ['简单 Easy（ease=4）', '相当于在 Anki 中对这些卡片点击「简单」。新卡会按简单间隔毕业进入复习；复习卡间隔进一步放大并写入复习历史（revlog）。'],
+      forget: ['重置为新卡', '将选中卡片重置为未学习的新卡（queue=0），清除当前调度进度但保留复习历史 revlog。适合彻底重来一批卡片，执行前会再次弹窗确认。'],
+      random: ['随机评分（困难 / 良好 / 简单）', '模拟一次真实作答：在困难、良好、简单三档中随机打分（不含重来），按 FSRS 算法更新间隔并写入 revlog，适合打散积压到期卡。'],
+      mixed: ['混合随机处理', '范围内的新卡统一按 Easy 处理；今日到期复习卡随机打分（困难 / 良好 / 简单），两者均写入复习历史（revlog）。']
+    };
+    const m = map[action] || map.easy;
+    return `<div class="param-panel"><div class="param-title"><span>参数与影响说明 · ${m[0]}</span></div>
+      <div style="font-size:12px;color:var(--text-2);line-height:1.65">${m[1]}</div>
+      <div class="tag-row">${action === 'forget' ? '<span class="safe-tag neutral">不写 revlog</span><span class="safe-tag neutral">重置学习进度</span>' : '<span class="safe-tag neutral">等同 Anki 真实作答</span><span class="safe-tag neutral">写入 revlog</span>'}</div>
+    </div>`;
+  }
+
+  function scopeSummaryForAction(action) {
+    const h = currentHit();
+    if (action === 'spread') {
+      const mode = state.spreadMode === 'random' ? '均匀随机' : '均衡铺开';
+      return `随机排期（${state.spreadMin}–${state.spreadMax} 天 · ${mode}${state.spreadReset ? ' · 重置间隔!' : ''}）`;
+    }
+    if (action === 'draw_today') {
+      if (state.cardKind === 'today_added') return `生成今日复习（抽 ${state.taCount} 张）`;
+      const per = state.revPerDeck && state.revTargetMode === 'follow' ? ' · 按一级牌组' : '';
+      return `生成今日复习（新增 ${state.revCount} 张${per}）`;
+    }
+    return { easy: '标记简单 Easy', forget: '重置为新卡', random: '随机评分', mixed: '混合随机处理' }[action] || action;
+  }
+
+  function validateFor(action) {
+    if (state.run && state.run.active) return '正在执行中，请稍候…';
+    if (state.cardKind === 'today_added') {
+      if (state.taScope === 'custom' && rootsOf(state.selByKind.today_added).length === 0) return '请在左侧选择目标牌组，或切回「全部今日卡片（默认）」';
+    } else if (rootsOf(state.selByKind[state.cardKind]).length === 0 && !(action === 'draw_today' && state.revTargetMode === 'custom')) {
+      return '请先在左侧列表勾选牌组';
+    }
+    if (action === 'spread') {
+      const e = spreadErr();
+      if (e) return e;
+      const h = currentHit();
+      if (h.hit === 0) return '当前范围没有符合处理条件的卡片';
+      return '';
+    }
+    if (action === 'draw_today') {
+      if (state.cardKind === 'today_added') {
+        const e = taCountErr();
+        if (e) return e;
+        if (currentHit().pool === 0) return '当前范围没有可抽的未到期复习卡';
+        return '';
+      }
+      const n = Number(state.revCount);
+      if (!Number.isInteger(n) || n < 1 || n > 1000) return '生成数量需为 1–1000 的整数';
+      return '';
+    }
+    return currentHit().hit === 0 ? '当前范围没有可处理的卡片' : '';
+  }
+
+  // 可见树行
+  function visibleRows(readonly) {
+    const rows = [];
+    const q = state.statusQuery.trim().toLowerCase();
+    function walkVis(list, depth, parentFull) {
+      for (const d of list) {
+        const full = parentFull ? parentFull + '::' + d.name : d.name;
+        const hasKids = !!(d.children && d.children.length);
+        const selfMatch = !q || full.toLowerCase().includes(q);
+        const descMatch = hasKids && q && (function checkDesc(kids, pf) {
+          for (const k of kids) {
+            const kf = pf + '::' + k.name;
+            if (kf.toLowerCase().includes(q)) return true;
+            if (k.children && checkDesc(k.children, kf)) return true;
+          }
+          return false;
+        })(d.children, full);
+        if (!selfMatch && !descMatch) continue;
+        const cur = { ...d, full, depth, hasChildren: hasKids };
+        const onlyTa = state.cardKind === 'today_added' && state.onlyCards && !readonly;
+        const passCards = !onlyTa || cur.ta > 0 || (hasKids && (function sumTa(kids) { return kids.reduce((s, k) => s + k.ta + (k.children ? sumTa(k.children) : 0), 0); })(d.children) > 0);
+        if (passCards) rows.push(cur);
+        const isOpen = state.openSet.has(full) || !!q;
+        if (hasKids && isOpen) walkVis(d.children, depth + 1, full);
+      }
+    }
+    walkVis(DECKS, 0, null);
+    return rows;
+  }
+
+  function renderScopeCard(isOld) {
+    const kind = state.cardKind;
+    const isTa = kind === 'today_added';
+    const h = currentHit();
+    const sel = state.selByKind[kind];
+    const selRoots = rootsOf(sel);
+    const readonlyTa = isTa && state.taScope === 'all';
+    const rows = visibleRows(readonlyTa);
+
+    const headerBadge = isTa
+      ? (state.taScope === 'all' ? `<span class="badge blue">全库今日新增 ${fmt(TA_ALL)}</span>` : `<span class="badge blue">精确命中 ${fmt(h.hit)} 张</span>`)
+      : `<span class="badge ${selRoots.length ? 'blue' : ''}">已选 ${selRoots.length} 个牌组</span>`;
+
+    let topHtml = '';
+    if (isTa) {
+      topHtml = `
+        <div class="scope-mode-bar">
+          <div class="l">
+            <span class="lb-fixed">目标范围</span>
+            <div class="seg">
+              <button class="${state.taScope === 'all' ? 'on' : ''}" id="btn-ta-all" onclick="setTaScope('all')">全部今日卡片（默认）</button>
+              <button class="${state.taScope === 'custom' ? 'on' : ''}" id="btn-ta-custom" onclick="setTaScope('custom')">指定目标牌组</button>
+            </div>
+            ${state.taScope === 'custom' ? `<button class="btn small" onclick="openPicker('ta')">选择目标牌组…</button>` : ''}
+          </div>
+          <button class="btn mini ghost" title="重新查询 Anki 今日新增精确张数" onclick="refreshMock(this)">↻ 刷新</button>
+        </div>
+        ${state.taScope === 'all' ? `
+          <div class="scope-banner">
+            <span>全库今日新增 <b>${fmt(TA_ALL)}</b> 张（已排除暂停与埋藏）· 下方为<b>只读分布预览</b>，查看牌组不会改动处理范围</span>
+            <button class="btn mini" onclick="setTaScope('custom')">按牌组挑选 ›</button>
+          </div>` : `
+          <div class="batch-bar" style="padding-top:1px">
+            <button class="btn mini" onclick="taSelectVisible()">全选今日有新增</button>
+            <button class="btn mini" onclick="taInvert()">反选</button>
+            <button class="btn mini" ${sel.size ? '' : 'disabled'} onclick="clearSel('today_added')">清空</button>
+            <button class="btn mini" onclick="toggleExpandAll()">${state.openSet.size ? '收起全部' : '展开全部'}</button>
+          </div>`}
+      `;
+    }
+
+    const toolbarHtml = (isTa && state.taScope === 'all') ? '' : `
+      <div class="toolbar">
+        <input class="input search" placeholder="筛选牌组，支持完整路径，如 AI 全栈交付::04…" value="${esc(state.statusQuery)}" oninput="state.statusQuery=this.value;render()" />
+        <button class="chip-toggle ${state.onlyCards ? 'on' : ''}" onclick="state.onlyCards=!state.onlyCards;render()">${isTa ? '仅看今日有新增' : '仅看有卡牌'}</button>
+        ${!isTa ? `<button class="btn small" onclick="selectAllVisible()">全选</button><button class="btn small" onclick="invertSel()">反选</button><button class="btn small" ${selRoots.length ? '' : 'disabled'} onclick="clearSel('${kind}')">清空</button><button class="btn mini ghost" onclick="toggleExpandAll()">${state.openSet.size ? '收起' : '展开'}</button>` : ''}
+      </div>`;
+
+    const thead = isTa
+      ? `<div class="tree-thead"><span class="col-name">牌组${readonlyTa ? '（分布预览）' : ''}</span><span class="col-num">今日新增</span><span class="col-num">总卡数</span></div>`
+      : `<div class="tree-thead"><span class="col-name">牌组</span><span class="col-num">新卡</span><span class="col-num">${kind === 'review_all' ? '全部复习' : '今日到期'}</span><span class="col-num">总卡数</span></div>`;
+
+    const bodyRows = rows.map(d => {
+      const on = sel.has(d.full);
+      const cov = !on && coveredBy(sel, d.full);
+      const isOpen = state.openSet.has(d.full) || !!state.statusQuery.trim();
+      let nums = '';
+      if (isTa) {
+        nums = `<span class="col-num ${d.ta ? 'hl' : 'zero'}">${fmt(d.ta)}</span><span class="col-num">${fmt(d.total)}</span>`;
+      } else {
+        const dueVal = kind === 'review_all' ? Math.round(d.total * 0.62) : d.due;
+        nums = `<span class="col-num ${d.nw ? '' : 'zero'}">${fmt(d.nw)}</span><span class="col-num ${dueVal ? 'hl' : 'zero'}">${fmt(dueVal)}</span><span class="col-num">${fmt(d.total)}</span>`;
+      }
+      return `<div class="trow ${on ? 'on' : ''} ${cov ? 'covered' : ''} ${d.depth > 0 ? 'sub' : ''} ${readonlyTa ? 'readonly' : ''}" data-full="${esc(d.full)}" style="padding-left:${10 + d.depth * 18}px" onclick="onRowClick('${esc(d.full)}', ${readonlyTa})" title="${esc(d.full)}">
+        <span class="caret ${d.hasChildren ? '' : 'blank'}" onclick="event.stopPropagation();toggleOpen('${esc(d.full)}')">${isOpen ? '⌄' : '›'}</span>
+        ${readonlyTa ? '' : `<span class="chk ${on ? 'on' : ''} ${cov ? 'covered' : ''}">${on ? '✓' : ''}</span>`}
+        <span class="col-name"><span class="tname">${esc(d.name)}</span>${d.hasChildren ? `<span class="sub-tag">含子组</span>` : ''}</span>
+        ${nums}
+      </div>`;
+    }).join('');
+
+    let chipsHtml = '';
+    if (readonlyTa) {
+      chipsHtml = `<div class="chips-bar"><span class="cb-empty">当前处理范围为全库全部今日新增卡片 · 若只想处理部分牌组，请切换上方「指定目标牌组」</span></div>`;
+    } else {
+      const shown = selRoots.slice(0, 14);
+      chipsHtml = `<div class="chips-bar" data-testid="chips-bar">
+        <span class="cb-txt">已选目标 <b>${selRoots.length}</b> 个</span>
+        ${shown.map(f => `<span class="schip" title="点击移除：${esc(f)}" onclick="removeRoot('${esc(f)}')"><span>${esc(f)}</span><i>×</i></span>`).join('')}
+        ${selRoots.length > shown.length ? `<span class="cb-txt">等 +${selRoots.length - shown.length} 个</span>` : ''}
+        ${!selRoots.length ? `<span class="cb-empty">尚未选择 · 点击列表行或「选择目标牌组」弹层挑选</span>` : `<button class="btn mini ghost" onclick="clearSel('${kind}')">清空</button>`}
+      </div>`;
+    }
+
+    return `<div class="glass card scope-card" ${isOld ? 'data-old-scope="1"' : ''}>
+      <div class="card-head">
+        <div class="lft"><h3>1 · 选择范围</h3><span class="sub">${readonlyTa ? '全库模式下列表只读预览，防止误触改动范围' : '勾选父级自动包含全部子牌组，不重复计数'}</span></div>
+        <div class="hd-right">${headerBadge}</div>
+      </div>
+      ${topHtml}
+      ${toolbarHtml}
+      <div class="list-wrap">${thead}<div class="scope-list" id="scope-list">${bodyRows || '<div style="padding:24px;text-align:center;color:#8790a4;font-size:12px">没有匹配的牌组</div>'}</div></div>
+      ${chipsHtml}
+    </div>`;
+  }
+
+  // 方案 B 中把参数渲染进选中动作卡正下方
+  function renderActionSelector(action) {
+    const acts = actionsForKind(state.cardKind);
+    if (state.rightLayout === 'A') {
+      return `<div class="op-grid">
+        ${acts.map(a => `<button class="op-card ${action === a.id ? 'on' : ''}" data-action="${a.id}" onclick="setAction('${a.id}')">
+          <div class="ot"><span>${a.title}</span><span class="op-radio"></span></div>
+          <div class="os">${a.sub}</div>
+        </button>`).join('')}
+      </div>
+      ${renderParams(action)}`;
+    }
+    // 方案 B：手风琴内联展开
+    return `<div style="display:flex;flex-direction:column;gap:8px">
+      ${acts.map(a => {
+        const on = action === a.id;
+        return `<div>
+          <button class="op-card ${on ? 'on' : ''}" style="width:100%" data-action="${a.id}" onclick="setAction('${a.id}')">
+            <div class="ot"><span>${a.title}</span><span class="op-radio"></span></div>
+            ${on ? '' : `<div class="os">${a.sub}</div>`}
+          </button>
+          ${on ? `<div style="margin-top:-2px">${renderParams(action)}</div>` : ''}
+        </div>`;
+      }).join('')}
+    </div>`;
+  }
+
+  function renderSideCard(isOld) {
+    const action = currentAction();
+    const h = currentHit();
+    let hint = '';
+    if (state.cardKind === 'review_all' || state.cardKind === 'today_added') {
+      hint = `<div class="risk-inline"><span class="ic">i</span><span>仅开放「随机排期」与「生成今日复习」，不评分、不重置，避免误改未来复习计划；需要评分请切到「今日到期复习」。</span></div>`;
+    } else if (action === 'forget') {
+      hint = `<div class="risk-inline"><span class="ic">!</span><span>重置后卡片回到未学习状态，可能产生大量待学新卡；执行前会自动整库备份。</span></div>`;
+    } else if (action === 'easy' || action === 'random' || action === 'mixed') {
+      hint = `<div class="risk-inline"><span class="ic">!</span><span>该操作会写入复习历史（revlog），等同于一次真实作答；写前自动备份。</span></div>`;
+    }
+
+    const cardSub = action === 'spread' ? '参数已移到此处就地调整' : (action === 'draw_today' ? '生成今日复习参数' : '按下方说明执行');
+    return `<div class="status-side" style="min-height:0">
+      <div class="glass card" style="min-height:0">
+        <div class="card-head">
+          <div class="lft"><h3>2 · 选择操作</h3><span class="sub">${cardSub}</span></div>
+          <span class="badge">单选动作</span>
+        </div>
+        <div class="side-inner" style="overflow-y:auto;min-height:0;flex:1">
+          ${renderActionSelector(action)}
+          ${hint}
+        </div>
+      </div>
+    </div>`;
+  }
+
+  function renderExecDock() {
+    const action = currentAction();
+    const h = currentHit();
+    const err = validateFor(action);
+    let l1 = '', l2 = '', btnTxt = '';
+    if (action === 'spread') {
+      l1 = `${esc(h.label)}<span class="ed-arrow">→</span><span class="ed-blue">${esc(scopeSummaryForAction(action))}</span>`;
+      l2 = `<span>命中 <span class="hit">${fmt(h.hit)}</span> 张</span><span class="ed-sep">·</span><span>执行前自动整库备份</span><span class="ed-sep">·</span><span>${state.spreadReset ? '间隔一并重置' : '保留原间隔'}</span><span class="ed-sep">·</span><span>不写 revlog</span>`;
+      btnTxt = `随机排期 ${fmt(h.hit)} 张`;
+    } else if (action === 'draw_today') {
+      let exp = h.pool;
+      let rangeLabel = h.label;
+      if (state.cardKind === 'today_added') {
+        exp = Math.min(Number(state.taCount) || 0, h.pool);
+      } else if (state.revTargetMode === 'custom') {
+        const c = kindCounts('review_all', state.revCustomSel);
+        const pool = Math.round(c.revAll * 0.86);
+        exp = state.revPerDeck ? Math.min(Number(state.revCount) || 0, pool) : Math.min(Number(state.revCount) || 0, pool);
+        exp = Math.min(Number(state.revCount) || 0, pool);
+        rangeLabel = `单独指定 ${rootsOf(state.revCustomSel).length} 个牌组`;
+      } else {
+        const groups = rootsOf(state.selByKind.review_all);
+        exp = (state.revPerDeck && groups.length ? groups.length : 1) * Math.min(Number(state.revCount) || 0, Math.round(h.pool / Math.max(1, groups.length)));
+        exp = Math.min(Number(state.revCount) || 0, h.pool);
+      }
+      l1 = `${esc(rangeLabel)}<span class="ed-arrow">→</span><span class="ed-blue">${esc(scopeSummaryForAction(action))}</span>`;
+      l2 = `<span>本次预计抽取 <span class="hit">${fmt(exp)}</span> 张</span><span class="ed-sep">·</span><span>执行前自动整库备份</span><span class="ed-sep">·</span><span>保留原间隔 · 不写 revlog</span>`;
+      btnTxt = `生成今日复习 ${fmt(exp)} 张`;
+    } else {
+      const opMap = { easy: '简单 Easy', forget: '重置为新卡', random: '随机评分', mixed: '混合随机' };
+      l1 = `${esc(h.label)}<span class="ed-arrow">→</span><span class="ed-blue">${opMap[action] || action}</span>`;
+      l2 = `<span>命中 <span class="hit">${fmt(h.hit)}</span> 张</span><span class="ed-sep">·</span><span>执行前自动整库备份</span><span class="ed-sep">·</span><span>${action === 'forget' ? '不写 revlog' : '写入复习历史 revlog'}</span>`;
+      btnTxt = `${opMap[action] || '执行'} ${fmt(h.hit)} 张`;
+    }
+    if (err) l2 = `<span>${esc(err)}</span>`;
+
+    return `<div class="exec-dock">
+      <div class="ed-info">
+        <div class="ed-l1">${l1}</div>
+        <div class="ed-l2 ${err ? 'err' : ''}" data-testid="dock-sub">${l2}</div>
+      </div>
+      <div class="ed-ctl">
+        <button class="btn small ghost ${state.advOpen ? 'on' : ''}" onclick="state.advOpen=!state.advOpen;render()" title="批次大小等高级选项">高级设置 ▾</button>
+        <button class="btn primary ed-main-btn" id="exec-main-btn" ${err ? 'disabled' : ''} onclick="openConfirm()">${state.run && state.run.active ? `执行中 ${fmt(state.run.done)} / ${fmt(state.run.total)}…` : esc(btnTxt)}</button>
+      </div>
+      ${state.advOpen ? `<div class="popover" id="adv-pop">
+        <h4>高级选项</h4>
+        <div class="pr"><span>每批处理张数</span><span><input class="input" style="width:68px;text-align:center" type="number" min="1" max="500" value="${state.batch}" onchange="state.batch=Math.max(1,Math.min(500,Number(this.value)||60));render()" /> 张</span></div>
+        <div class="p-help">默认值 60，仅影响与 AnkiConnect 通信的批次大小，不影响排期结果。普通使用保持默认即可。</div>
+      </div>` : ''}
+    </div>`;
+  }
+
+  function renderNewPage() {
+    const infoKind = KINDS.find(k => k.id === state.cardKind);
+    const runBar = state.run ? `<div class="glass progress-box">
+      <div class="top"><span>${esc(state.run.title)} · 已完成 ${fmt(state.run.done)} / ${fmt(state.run.total)}</span><span>${state.run.total ? Math.round(state.run.done / state.run.total * 100) : 100}%</span></div>
+      <div class="pbar"><i style="width:${state.run.total ? Math.round(state.run.done / state.run.total * 100) : 0}%"></i></div>
+    </div>` : '';
+
+    return `<div class="status-page">
+      <div class="page-hd" id="page-hd">
+        <div style="min-width:0">
+          <h1>状态设置</h1><span class="ver-tag">原型 · 方案 ${state.rightLayout}</span>
+          <div class="desc" id="page-desc">选处理对象 → 选范围 → 调参数 → 底部一键执行；所有写操作前自动整库备份</div>
+        </div>
+        <div class="hd-right">
+          <button class="btn small ghost" onclick="toast('安全说明：随机排期与生成今日复习均不写 revlog；写前自动备份 collection.anki2')">安全与备份</button>
+          <button class="btn small" onclick="toast('原型演示：此处跳转「设置 → 备份与日志」（未实际跳转）')">操作日志</button>
+        </div>
+      </div>
+
+      <div class="kind-tabs" role="tablist">
+        ${KINDS.map(k => `<button class="kind-tab ${state.cardKind === k.id ? 'on' : ''}" data-kind="${k.id}" onclick="setKind('${k.id}')">
+          <div style="min-width:0"><span class="kt-name" title="${k.full}">${k.label}</span><span class="kt-num">${fmt(kindBadgeCount(k.id))}</span></div>
+          <span class="kt-dot"></span>
+        </button>`).join('')}
+        <button class="info-btn ${state.infoOpen ? 'on' : ''}" title="查看当前处理对象的统计口径" onclick="state.infoOpen=!state.infoOpen;render()">i</button>
+      </div>
+      ${state.infoOpen ? `<div class="inline-pop"><span><b>${infoKind.full}</b>：${infoKind.hint}</span><button class="btn mini ghost" onclick="state.infoOpen=false;render()">收起</button></div>` : ''}
+      ${runBar}
+      <div class="status-grid">
+        ${renderScopeCard(false)}
+        ${renderSideCard(false)}
+      </div>
+      ${renderExecDock()}
+    </div>`;
+  }
+
+  // 当前布局对照：复刻现有问题供对比
+  function renderOldPage() {
+    const kind = state.cardKind;
+    const isTa = kind === 'today_added';
+    const sel = state.selByKind[kind];
+    const h = currentHit();
+    const pm = (n, txt, inner) => state.showPain ? `<div style="position:relative" class="${inner ? 'pain-mark' : ''}"><span class="pain-badge pain-float" title="${esc(txt)}">${n}</span>${inner ? inner : `<span style="font-size:11px;color:#e63946">${txt}</span>`}</div>` : inner;
+    const markWrap = (n, txt, html) => `<div style="position:relative;flex:none" class="pain-mark">${state.showPain ? `<span class="pain-badge pain-float" title="${esc(txt)}">${n}</span>` : ''}${html}</div>`;
+
+    const oldScopeRows = FLAT.filter(d => d.depth < 2).slice(0, 12).map(d => {
+      const on = sel.has(d.full);
+      return `<div class="trow ${on ? 'on' : ''} sub" style="padding-left:${10 + d.depth * 18}px;height:31px">
+        <span class="caret ${d.hasChildren ? '' : 'blank'}">›</span><span class="chk ${on ? 'on' : ''}">${on ? '✓' : ''}</span>
+        <span class="col-name"><span class="tname">${esc(d.name)}</span></span>
+        <span class="meta" style="font-size:10.5px;color:#8790a4;white-space:nowrap">${isTa ? `<b style="color:#0a84ff">${d.ta}</b> 今日新增 / ${fmt(d.total)}` : `<b>${d.nw}</b> 新 · <b>${d.due}</b> 到期 / ${fmt(d.total)}`}</span>
+      </div>`;
+    }).join('');
+
+    const sideContent = (isTa || kind === 'review_all')
+      ? `<div class="old-op-tile"><b style="font-size:12.5px">● 随机排期</b><div class="s">参数却在页面最上方的「随机排期」横条里改</div></div>
+         ${kind === 'review_all' ? `
+           <div class="old-today-box"><b>今日复习卡片</b><div style="font-size:11px;color:#8790a4;margin-top:3px">固定新增 N 张 · 从未来复习卡随机抽取</div>
+             <div style="margin-top:7px">数量 <input class="input" style="width:64px;height:26px" value="100" readonly /> 张</div>
+             <button class="btn primary" onclick="toast('旧版：点这个蓝按钮会执行「生成今日复习」，但最底部还有一个蓝按钮执行随机排期！')">生成 100 张今日复习</button>
+           </div>` : `
+           <div class="old-today-box"><b>今日复习卡片</b><div style="font-size:11px;color:#8790a4;margin-top:3px">从今日新增未到期卡中抽 N 张 → 到期日改为今天</div>
+             <div style="margin-top:7px">数量 <input class="input" style="width:64px;height:26px" value="${state.taCount}" oninput="state.taCount=this.value" /> 张</div>
+             <button class="btn primary" onclick="toast('旧版痛点：这里有一个蓝色主按钮（抽今日复习）…')">生成 ${fmt(state.taCount)} 张今日复习</button>
+           </div>`}
+         <div class="old-note">ⓘ 支持「随机排期」与「生成今日复习卡片」，不评分、不重置、不写 revlog，长段说明挤在 336px 窄栏里</div>
+         <div class="old-note warn">⚠ 复习卡默认只改到期日、不改间隔；勾选重置间隔后连间隔一起改……</div>`
+      : `<div class="old-op-tile"><b style="font-size:12.5px">● 简单 Easy</b><div class="s">ease=4 · 间隔放大</div></div>
+         <div class="old-op-tile"><b style="font-size:12.5px">○ 重置为新卡</b></div>
+         <div class="old-op-tile"><b style="font-size:12.5px">○ 随机排期</b></div>`;
+
+    const oldSidebarTree = `
+      <div class="deckbox pain-mark" style="position:relative">
+        ${state.showPain ? `<span class="pain-badge pain-float" title="全局侧栏常驻牌组树：显示的是未学习新卡数（一排 0），点击会覆盖主区域已选范围">6</span>` : ''}
+        <div class="hd"><span>牌组 · 10 根 / 47 个</span><span>同步</span></div>
+        <div class="tree">
+          ${DECKS.map(d => `<div class="tree-row" onclick="toast('旧版痛点：点这里会把页内已选 6 个目标牌组覆盖成「${esc(d.name)}」一个根牌组！')"><span class="nm">${esc(d.name)}</span><span class="cnt">0</span></div>`).join('')}
+        </div>
+      </div>`;
+
+    return { oldSidebarTree, html: `<div class="status-page" style="gap:8px">
+      <div class="old-page-hd pain-mark" style="position:relative">
+        ${state.showPain ? `<span class="pain-badge pain-float" style="left:118px;top:-4px" title="页头在 flex 容器中未设 flex:none，副标题第二行被直接切掉半行">1</span>` : ''}
+        <div><h1>状态设置</h1><div class="desc">选中牌组的新卡 / 今日到期复习卡 / 全部复习卡（含未来到期）/ 今日新增卡片（支持全库或指定目标牌组）→ 标记简单、随机评分、重置为新卡、随机排期、生成今日复习卡片或混合处理，写操作前自动整库备份（第二行被裁切）</div></div>
+        <button class="btn small">操作日志</button>
+      </div>
+      ${markWrap(2, '处理对象右侧长灰字口径说明挤压换行，难读且挤占空间', `<div class="glass old-kindbar pain-mark" style="outline:none">
+        <span class="kl">处理对象</span>
+        <div class="old-seg">
+          <button class="${kind==='new'?'on':''}" onclick="setKind('new')">新卡 <b>${fmt(kindBadgeCount('new'))}</b></button>
+          <button class="${kind==='review'?'on':''}" onclick="setKind('review')">今日到期复习卡 <b>${fmt(kindBadgeCount('review'))}</b></button>
+          <button class="${kind==='review_all'?'on':''}" onclick="setKind('review_all')">全部复习卡 <b>${fmt(kindBadgeCount('review_all'))}</b></button>
+          <button class="${kind==='mixed'?'on':''}" onclick="setKind('mixed')">新卡 + 复习卡 <b>${fmt(kindBadgeCount('mixed'))}</b></button>
+          <button class="${kind==='today_added'?'on':''}" onclick="setKind('today_added')">今日新增卡片 <b>${fmt(TA_ALL)}</b></button>
+        </div>
+        <span class="hint">${infoKindText(kind)}</span>
+      </div>`)}
+      ${markWrap(3, '「默认方案」与底部执行坞重复展示范围、步骤和命中数，白白多占一整行', `<div class="glass old-preset pain-mark" style="outline:none"><span style="color:#8790a4">默认方案</span><b>${h.label} · ${kindLabelOf(kind)}</b><span>→</span><span class="blue">${scopeSummaryForAction(currentAction())}</span><span class="pnum">命中 <b>${fmt(h.hit)}</b> 张</span></div>`)}
+      ${markWrap(4, '排期参数悬在页面顶部，与右侧操作卡分离；输入框仅 46px 宽，「60」被原生箭头遮成「6」；预计日均折行掉下去', `<div class="glass old-spreadbar pain-mark" style="outline:none">
+        <b style="color:#8790a4">随机排期</b><span>区间 <input class="input old-sp-in" type="number" value="1" readonly /> 天后 — <input class="input old-sp-in" type="number" value="60" readonly title="值是 60，但只显示得出 6" /> 天后</span>
+        <span>快捷 <button class="btn mini">1–7</button> <button class="btn mini">1–30</button> <button class="btn mini">1–60</button></span>
+        <span>分布 <button class="btn mini" style="background:#fff;color:#0a84ff">均匀随机</button> <button class="btn mini">均衡铺开</button></span>
+        <span><input type="checkbox" disabled /> 同时重置间隔（!）</span>
+        <span style="color:#8790a4;font-size:11px">这批卡当前多为已学复习卡，不勾则保留原间隔</span>
+        <span style="margin-left:auto;color:#8790a4;font-size:11.5px">预计日均 ≈ 51.4 张</span>
+      </div>`)}
+      <div class="old-grid">
+        <div class="glass card" style="flex-direction:column">
+          <div class="card-head"><h3>1 · 选择范围</h3><div class="right"><span class="badge blue">${isTa ? '目标牌组 6 个' : '已选 2 / 47'}</span></div></div>
+          ${isTa ? `<div style="margin:9px 12px;padding:9px;border-radius:10px;background:rgba(10,132,255,.07);border:1px solid rgba(10,132,255,.2);font-size:12px">
+            <div>目标范围：<button class="btn mini" onclick="setTaScope('all')">全部今日卡片</button> <button class="btn mini" style="background:#0a84ff;color:#fff">指定目标牌组</button> <button class="btn mini">选择目标牌组（已选 ${rootsOf(sel).length}）</button></div>
+            <div style="margin-top:6px">精确命中 <b style="color:#0a84ff">${fmt(h.hit)}</b> 张</div>
+          </div>` : ''}
+          <div class="toolbar"><input class="input search" placeholder="筛选牌组…" /><button class="btn small chip" style="border-color:#0a84ff;color:#0a84ff">仅看有卡牌</button></div>
+          <div style="padding:0 12px 6px;display:flex;gap:5px;align-items:center;font-size:11px;color:#8790a4"><button class="btn mini">全选</button><button class="btn mini">反选</button><button class="btn mini">清空</button><span>树计数来自本地快照（父级含子树），命中以 Anki 精确查询为准</span></div>
+          <div class="scope-list" style="margin:0 12px;border:1px solid var(--line);border-radius:8px">${oldScopeRows}</div>
+          <div class="chips-bar"><span class="cb-txt">已选目标 <b>${rootsOf(sel).length}</b> 个</span>${rootsOf(sel).slice(0,5).map(f=>`<span class="schip"><span>${esc(f)}</span><i>×</i></span>`).join('')}</div>
+          ${state.showPain ? `<div style="padding:0 12px 6px;font-size:11px;color:#e63946">↳ 蓝框里一份 chips、列表底部又一份相同 chips；全库模式下点一下树行还会悄悄切到「指定目标牌组」</div>` : ''}
+        </div>
+        ${markWrap(5, '右栏固定仅 336px；「今日复习卡片」自带蓝色主按钮，与底部执行坞的蓝色主按钮并存，用户不知道该点哪个', `<div class="glass" style="padding:12px;overflow-y:auto;min-height:0">
+          <h3 style="margin:0 0 10px;font-size:14px">2 · 选择操作</h3>
+          ${sideContent}
+        </div>`)}
+      </div>
+      <div class="glass old-dock">
+        <div><b style="font-size:12.5px">${h.label} → ${scopeSummaryForAction(currentAction())} → 命中 ${fmt(h.hit)} 张</b><div class="sub">执行前自动整库备份 · 每批 60 张 · 约 ${Math.ceil(h.hit/60)} 批 · 不写 revlog</div></div>
+        <div style="display:flex;align-items:center;gap:10px;flex:none"><span style="font-size:11.5px;color:#8790a4">每批 <input class="input old-batch-in" value="60" readonly /> 张</span><button class="btn primary" onclick="toast('旧版底部这个按钮只执行「随机排期」，哪怕你刚在上方填了「生成今日复习 100 张」')">随机排期 ${fmt(h.hit)} 张${isTa ? '今日新增' : ''}</button></div>
+      </div>
+    </div>` };
+  }
+
+  function infoKindText(kind) {
+    return KINDS.find(k => k.id === kind).hint + '（原界面把这段完整长句直接横排在处理对象右侧）';
+  }
+  function kindLabelOf(kind) {
+    return { new: '新卡', review: '今日到期复习卡', review_all: '全部复习卡', mixed: '新卡 + 复习卡', today_added: '今日新增卡片' }[kind];
+  }
+
+  function renderSidebar(oldHtml) {
+    const nav = [
+      ['概览', '▦'], ['状态设置', '≡'], ['分组管理', '⊞'], ['牌组删除', '×'], ['笔记样式', 'Aa'], ['分类调整', '⌘'], ['设置', '⚙']
+    ];
+    return `<aside class="sidebar">
+      <div class="brand"><div class="brand-logo">A</div><div><b>AnkiHub</b><small>牌组管理与调度助手</small></div></div>
+      <div class="nav">${nav.map(n => `<button class="nav-item ${n[0] === '状态设置' ? 'on' : ''}" onclick="${n[0] === '状态设置' ? '' : `toast('原型聚焦「状态设置」模块，其它模块导航保持不变')`}"><span class="nav-ico">${n[1]}</span>${n[0]}</button>`).join('')}</div>
+      ${oldHtml ? oldHtml : `<div class="side-note"><b>新版：侧栏不再放第二棵树</b>状态设置页专注左侧模块导航；牌组范围统一在主区域左侧选择，杜绝「侧栏一排 0」和点击后覆盖已选范围。</div>`}
+      <div class="side-foot"><div class="row"><span><span class="dot-g"></span>AnkiConnect 已连接</span><span>账户 1</span></div><div style="margin-top:4px;color:#8790a4;font-size:10.5px">上次同步 10:32 · v1.17.3</div></div>
+    </aside>`;
+  }
+
+  function renderModal() {
+    if (!state.modal) return '';
+    if (state.modal.type === 'confirm') {
+      const action = currentAction();
+      const h = currentHit();
+      const rows = [];
+      let title = '确认执行';
+      if (action === 'spread') {
+        title = `确认随机排期 ${fmt(h.hit)} 张卡片？`;
+        rows.push(['处理范围', h.label], ['随机区间', `${state.spreadMin} – ${state.spreadMax} 天后`], ['分布方式', state.spreadMode === 'random' ? '均匀随机' : '均衡铺开'], ['间隔处理', state.spreadReset ? '同时重置间隔（带 !）' : '保留原间隔，只改到期日'], ['复习历史', '不写 revlog（不记一次作答）'], ['执行前保护', '自动整库备份 + 写前二次复核']);
+      } else if (action === 'draw_today') {
+        title = `确认生成今日复习卡片？`;
+        let exp = state.cardKind === 'today_added' ? Math.min(Number(state.taCount), h.pool) : Math.min(Number(state.revCount), h.pool);
+        rows.push(['目标范围', h.label], ['抽取池', state.cardKind === 'today_added' ? `今日新增未到期复习卡 ${fmt(h.pool)} 张` : `未来复习卡约 ${fmt(h.pool)} 张`], ['请求数量', `${state.cardKind === 'today_added' ? state.taCount : state.revCount} 张`], ['预计实际抽取', `${fmt(exp)} 张`], ['间隔与历史', '保留原间隔 · 不写 revlog'], ['执行前保护', '自动整库备份']);
+      } else {
+        title = `确认执行「${scopeSummaryForAction(action)}」？`;
+        rows.push(['处理范围', h.label], ['命中卡片', `${fmt(h.hit)} 张`], ['复习历史', action === 'forget' ? '不写 revlog' : '写入 revlog（等同真实作答）'], ['执行前保护', '自动整库备份']);
+      }
+      return `<div class="mask" id="modal-mask" onclick="if(event.target===this)closeModal()">
+        <div class="modal">
+          <div class="modal-hd"><h3>${esc(title)}</h3><button class="btn mini ghost" onclick="closeModal()">×</button></div>
+          <div class="modal-bd">
+            <div class="kv-list">${rows.map(r => `<div class="kr"><span>${esc(r[0])}</span><b>${esc(r[1])}</b></div>`).join('')}</div>
+            <div style="font-size:11.5px;color:#8790a4">原型演示弹窗：点击「确认执行」仅播放模拟进度动画，不会连接 Tauri 或 Anki。</div>
+          </div>
+          <div class="modal-ft"><button class="btn" id="modal-cancel" onclick="closeModal()">取消</button><button class="btn primary" id="modal-ok" onclick="confirmMockRun()">确认执行</button></div>
+        </div>
+      </div>`;
+    }
+    if (state.modal.type === 'picker') {
+      const draft = state.modal.draft;
+      const q = state.pickerQuery.trim().toLowerCase();
+      const items = FLAT.filter(d => !q || d.full.toLowerCase().includes(q) || (d.ta > 0 && state.modal.purpose === 'ta'));
+      const setDraft = rootsOf(draft);
+      const rows = items.slice(0, 40).map(d => {
+        const on = draft.has(d.full);
+        const cov = !on && coveredBy(draft, d.full);
+        return `<div class="trow ${on ? 'on' : ''}" style="padding-left:${10 + d.depth * 18}px" onclick="toggleDraft('${esc(d.full)}')">
+          <span class="chk ${on ? 'on' : ''} ${cov ? 'covered' : ''}">${on ? '✓' : ''}</span>
+          <span class="col-name"><span class="tname">${esc(d.name)}</span></span>
+          <span class="col-num hl">${state.modal.purpose === 'rev_custom' ? fmt(Math.round(d.total*0.62)) : fmt(d.ta)}</span>
+        </div>`;
+      }).join('');
+      return `<div class="mask" onclick="if(event.target===this)closeModal()">
+        <div class="modal wide">
+          <div class="modal-hd"><h3>选择目标牌组</h3><button class="btn mini ghost" onclick="closeModal()">×</button></div>
+          <div class="modal-bd">
+            <div style="display:flex;gap:8px;align-items:center"><input class="input search" placeholder="搜索牌组名称或路径…" value="${esc(state.pickerQuery)}" oninput="state.pickerQuery=this.value;render()" /><button class="btn small" onclick="draftAllVisible()">全选今日有新增</button><button class="btn small" onclick="draftClear()">清空</button></div>
+            <div class="picker-tree">${rows}</div>
+            <div style="margin-top:8px;font-size:12px">已选根牌组 <b>${setDraft.length}</b> 个：${setDraft.slice(0,4).map(esc).join('、')}${setDraft.length > 4 ? ' 等' : ''}</div>
+          </div>
+          <div class="modal-ft"><button class="btn" onclick="closeModal()">取消</button><button class="btn primary" onclick="applyPicker()">确定（已选 ${setDraft.length} 个）</button></div>
+        </div>
+      </div>`;
+    }
+    return '';
+  }
+
+  function render() {
+    const app = document.getElementById('app');
+    if (state.mode === 'new') {
+      app.innerHTML = renderSidebar('') + `<main class="main">${renderNewPage()}</main>`;
+    } else {
+      const old = renderOldPage();
+      app.innerHTML = renderSidebar(old.oldSidebarTree) + `<main class="main">${old.html}</main>`;
+    }
+    const existingModal = document.getElementById('modal-root');
+    if (existingModal) existingModal.remove();
+    const mr = document.createElement('div');
+    mr.id = 'modal-root';
+    mr.innerHTML = renderModal();
+    document.getElementById('appwin').appendChild(mr);
+
+    document.getElementById('pb-new').classList.toggle('on', state.mode === 'new');
+    document.getElementById('pb-old').classList.toggle('on', state.mode === 'old');
+    document.getElementById('pb-rightgrp').style.display = state.mode === 'new' ? '' : 'none';
+    document.getElementById('pb-ra').classList.toggle('on', state.rightLayout === 'A');
+    document.getElementById('pb-rb').classList.toggle('on', state.rightLayout === 'B');
+    document.getElementById('pb-painwrap').style.display = state.mode === 'old' ? '' : 'none';
+  }
+
+  let toastTimer = null;
+  function toast(msg) {
+    const old = document.querySelector('.toast');
+    if (old) old.remove();
+    const el = document.createElement('div');
+    el.className = 'toast';
+    el.textContent = msg;
+    document.getElementById('appwin').appendChild(el);
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.remove(), 2800);
+  }
+
+  // 暴露给 inline onclick 的全局动作
+  window.setMode = m => { state.mode = m; state.modal = null; render(); };
+  window.setRightLayout = r => { state.rightLayout = r; render(); };
+  window.onSizeChange = v => {
+    const w = document.getElementById('appwin');
+    w.style.transform = '';
+    if (v === 'fit') { w.classList.add('fit'); return; }
+    w.classList.remove('fit');
+    const map = { '1408': [1408, 946], '1680': [1680, 1050], '1280': [1280, 800], '1120': [1120, 820] };
+    const [width, height] = map[v];
+    const maxW = Math.max(960, document.getElementById('stage').clientWidth - 32);
+    const maxH = Math.max(560, document.getElementById('stage').clientHeight - 28);
+    w.style.width = Math.min(width, maxW) + 'px';
+    w.style.height = Math.min(height, maxH) + 'px';
+  };
+  window.setKind = k => { state.cardKind = k; state.advOpen = false; render(); };
+  window.setAction = a => { state.uiActionByKind[state.cardKind] = a; render(); };
+  window.setTaScope = s => { state.taScope = s; render(); };
+  window.setSpreadRange = (a, b) => { state.spreadMin = a; state.spreadMax = b; render(); };
+  window.setSpreadMode = m => { state.spreadMode = m; render(); };
+  window.setTaCount = c => { state.taCount = c; render(); };
+  window.setRevCount = c => { state.revCount = c; render(); };
+  window.setRevTargetMode = m => { state.revTargetMode = m; render(); };
+  window.onNum = (key, val) => { state[key] = val === '' ? NaN : Number(val); renderKeepFocus(key); };
+  window.onToggleReset = v => { state.spreadReset = v; render(); };
+
+  // 数字输入时局部重绘会丢光标，这里保留原输入框焦点与光标位置
+  function renderKeepFocus(key) {
+    const active = document.activeElement;
+    const id = active && active.id;
+    render();
+    if (id) {
+      const next = document.getElementById(id);
+      if (next) { next.focus(); const len = next.value.length; try { next.setSelectionRange(len, len); } catch (e) {} }
+    }
+  }
+
+  window.onRowClick = (full, readonly) => {
+    if (readonly) { toast('当前为「全部今日卡片」只读预览，点树行不会改动范围；如需圈定请先点上方「按牌组挑选」'); return; }
+    const sel = state.selByKind[state.cardKind];
+    // 若只是被父级覆盖而未直接选中，点击取消需先去掉父级（简化为直接切换根/自身选中）
+    if (sel.has(full)) sel.delete(full);
+    else {
+      // 移除其子级直接选中，保持根节点去重干净
+      for (const s of [...sel]) if (s.startsWith(full + '::')) sel.delete(s);
+      if (coveredBy(sel, full)) {
+        // 若祖先已勾选，点击已覆盖子行视作从父级中排除该分支过于复杂：提示已包含在父级中
+        toast('该牌组已包含在已勾选的父级范围内');
+        return;
+      }
+      sel.add(full);
+    }
+    render();
+  };
+  window.toggleOpen = full => { if (state.openSet.has(full)) state.openSet.delete(full); else state.openSet.add(full); render(); };
+  window.toggleExpandAll = () => { if (state.openSet.size) state.openSet.clear(); else FLAT.forEach(d => { if (d.hasChildren) state.openSet.add(d.full); }); render(); };
+  window.removeRoot = full => {
+    const sel = state.selByKind[state.cardKind];
+    for (const s of [...sel]) if (s === full || s.startsWith(full + '::')) sel.delete(s);
+    render();
+  };
+  window.clearSel = kind => { state.selByKind[kind].clear(); render(); };
+  window.selectAllVisible = () => { const sel = state.selByKind[state.cardKind]; visibleRows(false).forEach(d => sel.add(d.full)); render(); };
+  window.invertSel = () => {
+    const sel = state.selByKind[state.cardKind];
+    const cur = [...sel]; sel.clear();
+    visibleRows(false).forEach(d => { if (!cur.includes(d.full) && !coveredBy(new Set(cur), d.full)) sel.add(d.full); });
+    render();
+  };
+  window.taSelectVisible = () => { const sel = state.selByKind.today_added; sel.clear(); FLAT.forEach(d => { if (d.ta > 0 && !d.parentFull) sel.add(d.full); }); render(); };
+  window.taInvert = window.invertSel;
+
+  window.openPicker = purpose => {
+    const set = purpose === 'rev_custom' ? state.revCustomSel : state.selByKind.today_added;
+    state.modal = { type: 'picker', purpose, draft: new Set(set) };
+    state.pickerQuery = '';
+    render();
+  };
+  window.toggleDraft = full => {
+    const d = state.modal.draft;
+    if (d.has(full)) d.delete(full); else d.add(full);
+    render();
+    const inp = document.querySelector('.modal input.search');
+    if (inp && state.pickerQuery) { inp.focus(); inp.setSelectionRange(inp.value.length, inp.value.length); }
+  };
+  window.draftAllVisible = () => { const d = state.modal.draft; FLAT.forEach(x => { if (x.ta > 0 && !x.parentFull) d.add(x.full); }); render(); };
+  window.draftClear = () => { state.modal.draft.clear(); render(); };
+  window.applyPicker = () => {
+    if (state.modal.purpose === 'rev_custom') state.revCustomSel = state.modal.draft;
+    else {
+      state.selByKind.today_added = state.modal.draft;
+      state.taScope = 'custom';
+    }
+    state.modal = null;
+    render();
+  };
+  window.openConfirm = () => { state.modal = { type: 'confirm' }; render(); };
+  window.closeModal = () => { state.modal = null; render(); };
+  window.confirmMockRun = () => {
+    const action = currentAction();
+    const h = currentHit();
+    let total = action === 'draw_today' ? (state.cardKind === 'today_added' ? Math.min(Number(state.taCount), h.pool) : Math.min(Number(state.revCount), h.pool)) : h.hit;
+    const title = action === 'spread' ? '随机排期' : (action === 'draw_today' ? '生成今日复习卡片' : '状态处理');
+    state.modal = null;
+    state.run = { active: true, done: 0, total: Math.max(1, total), title };
+    render();
+    const t0 = performance.now();
+    const tick = () => {
+      const p = Math.min(1, (performance.now() - t0) / 1100);
+      state.run.done = Math.round(state.run.total * p);
+      if (p < 1) { render(); requestAnimationFrame(tick); }
+      else {
+        state.run = null;
+        render();
+        toast(`模拟完成：${title} ${fmt(total)} 张（原型未写入任何真实数据）`);
+      }
+    };
+    requestAnimationFrame(tick);
+  };
+  window.refreshMock = btn => {
+    const oldTxt = btn.textContent;
+    btn.textContent = '查询中…'; btn.disabled = true;
+    setTimeout(() => { render(); toast('已向 Anki 重新查询今日新增精确计数（原型 mock 数值不变）'); }, 450);
+  };
+
+  render();
+  // 根据屏幕高度自适应初始缩放，确保默认 1408×946 完整入镜
+  (function initFit() {
+    const v = qs.get('size');
+    if (v) { document.getElementById('pb-size').value = v; }
+    window.onSizeChange(document.getElementById('pb-size').value);
+  })();
+
+  // 自动化自检：URL 带 selftest=1 时执行交互断言并把结果写入 DOM
+  if (qs.get('selftest') === '1') {
+    const results = [];
+    const assert = (name, cond, detail = '') => results.push({ name, pass: !!cond, detail });
+    setTimeout(() => {
+      try {
+        state.mode = 'new'; state.cardKind = 'today_added'; state.taScope = 'custom'; state.rightLayout = 'A';
+        state.uiActionByKind.today_added = 'spread'; state.spreadMin = 1; state.spreadMax = 60;
+        render();
+        assert('页头副标题未被裁切', document.getElementById('page-desc').scrollHeight <= document.getElementById('page-desc').clientHeight + 1);
+        assert('侧栏无第二棵牌组树 .deckbox', !document.querySelector('.sidebar .deckbox'));
+        assert('全页只有一个主按钮 .btn.primary', document.querySelectorAll('#app .btn.primary').length === 1, 'count=' + document.querySelectorAll('#app .btn.primary').length);
+        const spMax = document.getElementById('sp-max');
+        assert('最晚天数输入框宽度 ≥ 60px 且值=60', spMax && spMax.getBoundingClientRect().width >= 60 && spMax.value === '60', 'w=' + (spMax && spMax.getBoundingClientRect().width));
+
+        // all 只读预览测试
+        window.setTaScope('all');
+        const row = document.querySelector('#scope-list .trow');
+        window.onRowClick(row.getAttribute('data-full'), true);
+        assert('all 模式点击树行不会静默切换到 custom', state.taScope === 'all');
+        assert('all 模式列表无勾选框', document.querySelectorAll('#scope-list .chk').length === 0);
+
+        // custom chips 唯一
+        window.setTaScope('custom');
+        assert('custom 模式页面只有 1 份已选 chips 栏', document.querySelectorAll('[data-testid="chips-bar"]').length === 1);
+
+        // 切换生成今日复习
+        const drawBtn = document.querySelector('[data-action="draw_today"]');
+        drawBtn.click();
+        const mainBtn = document.getElementById('exec-main-btn');
+        assert('选生成今日复习后底部主按钮文案切换', mainBtn && mainBtn.textContent.includes('生成今日复习'), mainBtn && mainBtn.textContent);
+        assert('抽卡数量默认 100', document.getElementById('ta-count') && document.getElementById('ta-count').value === '100');
+        mainBtn.click();
+        assert('点击主按钮弹出确认框', !!document.getElementById('modal-ok'));
+        document.getElementById('modal-cancel').click();
+        assert('取消后关闭弹窗且未写数据', !document.getElementById('modal-ok') && !state.run);
+
+        // 方案 B 渲染
+        window.setRightLayout('B');
+        assert('方案 B 卡片内展开参数正常', !!document.querySelector('[data-testid="ta-draw-params"]'));
+        window.setRightLayout('A');
+        window.setKind('review_all');
+        document.querySelector('[data-action="draw_today"]').click();
+        assert('全部复习卡生成今日复习合并进动作选择器且唯一主按钮', document.querySelectorAll('#app .btn.primary').length === 1 && !!document.querySelector('[data-testid="rev-draw-params"]'));
+        assert('页面无横向溢出', document.documentElement.scrollWidth <= window.innerWidth);
+
+        // 对照模式可切换
+        window.setMode('old');
+        assert('当前布局对照模式正常渲染', !!document.querySelector('.old-spreadbar'));
+      } catch (e) {
+        assert('自检异常', false, String(e && e.stack || e));
+      }
+      const pre = document.createElement('pre');
+      pre.id = 'selftest-output';
+      pre.style.display = 'none';
+      pre.textContent = JSON.stringify(results);
+      document.body.appendChild(pre);
+      document.title = results.every(r => r.pass) ? 'SELFTEST_PASS' : 'SELFTEST_FAIL';
+    }, 300);
+  }
+})();
+</script>
+</body>
+</html>

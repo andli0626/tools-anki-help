@@ -1177,6 +1177,15 @@ pub struct RenderedCss {
     pub override_css: String,
     pub overridden: bool,
     pub override_chars: usize,
+    /// 是否追加了历史兼容层（有效样式 = 基础 CSS + 微调层 + 历史兼容层）
+    #[serde(default)]
+    pub compat: bool,
+    #[serde(default)]
+    pub compat_version: Option<u32>,
+    #[serde(default)]
+    pub compat_css: String,
+    #[serde(default)]
+    pub compat_chars: usize,
     pub chars: usize,
     pub bytes: usize,
     pub md5: String,
@@ -1198,10 +1207,35 @@ pub fn render(asset_id: &str, base: &str, params: &TweakParams) -> RenderedCss {
         overridden: !ov.is_empty(),
         override_chars: ov.chars().count(),
         override_css: ov,
+        compat: false,
+        compat_version: None,
+        compat_css: String::new(),
+        compat_chars: 0,
         css,
         chars,
         bytes,
     }
+}
+
+/// 有效样式渲染入口：基础 CSS + 微调层 +（可选）历史兼容层追加段。
+/// 所有「读取/模拟/抽样/盘点/写入」统一走这里，保证“所见即所写”。
+pub fn render_effective(asset_id: &str, base: &str, params: &TweakParams, compat_enabled: bool) -> RenderedCss {
+    let mut r = render(asset_id, base, params);
+    if !compat_enabled {
+        return r;
+    }
+    let cc = crate::styles::compat::compat_css();
+    r.css = format!("{}\n\n{}\n", r.css.trim_end(), cc);
+    let (chars, bytes) = hash::size_info(&r.css);
+    r.chars = chars;
+    r.bytes = bytes;
+    r.md5 = hash::md5_hex(r.css.as_bytes());
+    r.sha1_8 = hash::sha1_8(r.css.as_bytes());
+    r.compat = true;
+    r.compat_version = Some(crate::styles::compat::COMPAT_VERSION);
+    r.compat_chars = cc.chars().count();
+    r.compat_css = cc.to_string();
+    r
 }
 
 #[cfg(test)]
@@ -1704,5 +1738,27 @@ mod tests {
         assert!(normalize(&serde_json::json!({"deleteButtonStyle": "x"})).unwrap_err().contains("不支持的选项"));
         assert!(normalize(&serde_json::json!({"deleteButtonPlacement": "top"})).unwrap_err().contains("不支持的选项"));
         assert!(normalize(&serde_json::json!({"deleteButtonTextColor": "red"})).unwrap_err().contains("#RRGGBB"));
+    }
+
+    #[test]
+    fn render_effective_appends_compat_layer() {
+        let base = crate::styles::assets::base_css("paper-sheet-v2").unwrap();
+        let mut p = TweakParams::default();
+        p.q_font_px = Some(18.0);
+        let plain = render("paper-sheet-v2", base, &p);
+        let eff = render_effective("paper-sheet-v2", base, &p, true);
+        assert!(!plain.compat);
+        assert!(eff.compat);
+        assert_eq!(eff.compat_version, Some(crate::styles::compat::COMPAT_VERSION));
+        // 基础 + 微调部分保持字节不变，兼容层仅追加在末尾
+        assert!(eff.css.starts_with(&plain.css));
+        assert!(eff.css.trim_end().ends_with(crate::styles::compat::compat_css().trim_end()));
+        assert_ne!(eff.md5, plain.md5);
+        assert_eq!(eff.chars, eff.css.chars().count());
+        assert_eq!(eff.bytes, eff.css.len());
+        // 关闭兼容层时与普通 render 完全一致
+        let off = render_effective("paper-sheet-v2", base, &p, false);
+        assert_eq!(off.css, plain.css);
+        assert_eq!(off.md5, plain.md5);
     }
 }

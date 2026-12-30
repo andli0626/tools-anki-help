@@ -389,6 +389,9 @@ pub(crate) struct AppSettings {
     /// 笔记样式：最近一次成功替换（漂移守护：记录当时目标 md5 与时间）
     #[serde(default)]
     pub(crate) last_style_apply: Option<serde_json::Value>,
+    /// 笔记样式：历史兼容层开关（`{ "enabled": bool, "version": u32 }`，缺省开启；结构由 `styles::compat` 解释）
+    #[serde(default)]
+    pub(crate) style_compat_layer: Option<serde_json::Value>,
 }
 
 fn default_style_backup_keep() -> u32 {
@@ -431,7 +434,7 @@ pub(crate) fn load_settings() -> AppSettings {
     let parsed = fs::read_to_string(settings_path())
         .ok()
         .and_then(|s| serde_json::from_str::<AppSettings>(&s).ok());
-    let (days, keep_count, backup_dir, third_party, style_default, style_tweaks, style_keep, builtin_seeded, skill_dir, last_style_apply) =
+    let (days, keep_count, backup_dir, third_party, style_default, style_tweaks, style_keep, builtin_seeded, skill_dir, last_style_apply, style_compat_layer) =
         match parsed {
             Some(s) => (
                 s.retention_days,
@@ -450,6 +453,7 @@ pub(crate) fn load_settings() -> AppSettings {
                     .map(|v| v.trim().to_string())
                     .filter(|v| !v.is_empty()),
                 s.last_style_apply,
+                s.style_compat_layer,
             ),
             None => (
                 DEFAULT_RETENTION_DAYS,
@@ -460,6 +464,7 @@ pub(crate) fn load_settings() -> AppSettings {
                 std::collections::BTreeMap::new(),
                 DEFAULT_STYLE_BACKUP_KEEP,
                 false,
+                None,
                 None,
                 None,
             ),
@@ -475,6 +480,7 @@ pub(crate) fn load_settings() -> AppSettings {
         builtin_sync_defaults_seeded: builtin_seeded,
         skill_dir,
         last_style_apply,
+        style_compat_layer,
     };
     out
 }
@@ -1113,6 +1119,9 @@ pub struct RunResult {
     pub done: usize,
     pub failed: usize,
     pub error: Option<String>,
+    /// 本次因「自动跳过今日已排期卡片」而未纳入处理的卡片数（非今日新增或关闭跳过时恒为 0）。
+    #[serde(default)]
+    pub skipped: usize,
 }
 
 fn emit_progress(app: &AppHandle, done: usize, total: usize, failed: usize) {
@@ -1134,6 +1143,7 @@ pub async fn run_easy(
     reset_interval: Option<bool>,
     spread_mode: Option<String>,
     today_added_scope: Option<String>,
+    skip_today_spread: Option<bool>,
 ) -> Result<RunResult, String> {
     let card_type = card_type.as_deref().unwrap_or("new");
     if !matches!(card_type, "new" | "review" | "review_all" | "mixed" | "today_added") {
@@ -1223,14 +1233,58 @@ pub async fn run_easy(
     let mut progress = |done: usize, total: usize, failed: usize| {
         emit_progress(&app, done, total, failed);
     };
+    // 今日新增随机排期：默认自动跳过本机台账里今日已排期成功的卡片（只跳过，不改其到期日）。
+    let skip_today_done = today_added && spread && skip_today_spread.unwrap_or(true);
+    let spread_day_key = if today_added && spread {
+        current_today_added_day_key().await
+    } else {
+        String::new()
+    };
+    let exclude_done = if skip_today_done {
+        let path = today_added_ledger_path();
+        let key = spread_day_key.clone();
+        Some(
+            tokio::task::spawn_blocking(move || read_spread_ledger_at(&path, &key))
+                .await
+                .unwrap_or_default(),
+        )
+    } else {
+        None
+    };
+    let mut ledger_warn: Option<String> = None;
     let result = if let Some((min, max, reset, mode)) = spread_cfg {
-        run_spread_core(core_decks, batch, filter, min, max, reset, mode, &mut progress).await?
+        let outcome = run_spread_filtered_core(
+            core_decks, batch, filter, min, max, reset, mode, exclude_done.as_ref(), &mut progress,
+        )
+        .await?;
+        // 无论本次是否开启跳过，都把本次成功排期的卡并入今日台账（并集），方便后续开启跳过时不重复。
+        if !outcome.succeeded_ids.is_empty() {
+            let path = today_added_ledger_path();
+            let key = spread_day_key.clone();
+            let ids = outcome.succeeded_ids.clone();
+            match tokio::task::spawn_blocking(move || merge_into_spread_ledger_at(&path, &key, &ids)).await {
+                Ok(Ok(_)) => {}
+                Ok(Err(e)) => ledger_warn = Some(format!("已排期名单写入失败（不影响本次排期结果）：{e}")),
+                Err(e) => ledger_warn = Some(format!("已排期名单写入任务异常：{e}")),
+            }
+        }
+        outcome.result
     } else {
         run_action_core(core_decks, batch, filter, forget, mixed, random, &mut progress).await?
     };
     collection::invalidate_snapshot_cache();
     let _ = app.emit("deck-refresh", json!({}));
     let mut detail = format!("成功 {} / 失败 {}", result.done, result.failed);
+    if today_added && spread {
+        detail.push_str(&format!(
+            " · 本次待排 {} 张 · 跳过今日已排 {} 张",
+            result.matched, result.skipped
+        ));
+    }
+    if let Some(w) = &ledger_warn {
+        detail.push_str(" · ");
+        detail.push_str(w);
+    }
     if let Some(e) = &result.error {
         detail.push_str(" · ");
         detail.push_str(e);
@@ -1256,6 +1310,9 @@ pub async fn run_easy(
         if reset && filter != Filter::New {
             log_scope.push_str(" · 重置间隔");
         }
+    }
+    if today_added && spread && skip_today_done {
+        log_scope.push_str(&format!(" · 自动跳过已排期 {}", result.skipped));
     }
     write_log(action, &log_scope, result.done as i64, &detail);
     Ok(result)
@@ -1305,11 +1362,369 @@ pub async fn find_today_added_count(
     Ok(ids.len())
 }
 
+// ===== 今日新增随机排期：本机「已排期跳过名单」（不写 Anki 标签、不改笔记字段）=====
+
+const TODAY_ADDED_LEDGER_FILE: &str = "today-added-spread-ledger.json";
+
+#[derive(Serialize, Deserialize)]
+struct TodayAddedLedgerFile {
+    #[serde(default)]
+    version: u32,
+    #[serde(default)]
+    day_key: String,
+    #[serde(default)]
+    card_ids: Vec<i64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TodayAddedSpreadPreview {
+    /// 当前范围内全部今日新增（排除暂停/埋藏）的精确张数。
+    pub total: usize,
+    /// 本次会被自动跳过的「今日已排期」卡片张数（关闭跳过时为 0）。
+    pub skipped: usize,
+    /// 本次实际待排期张数。
+    pub remaining: usize,
+    /// 今日已排期跳过名单中累计记录的卡片 ID 总数。
+    pub recorded_total: usize,
+}
+
+fn today_added_ledger_path() -> PathBuf {
+    settings_dir().join(TODAY_ADDED_LEDGER_FILE)
+}
+
+/// 与 Anki `added:1` 对齐的调度日 key：按切日点（默认凌晨 4 点）取当天调度日的本地日期字符串。
+fn compute_today_added_day_key() -> String {
+    if let Ok(snap) = collection::snapshot() {
+        let start_ms = collection::day_start_ms(&snap.conn);
+        if let Some(dt) = chrono::DateTime::from_timestamp_millis(start_ms) {
+            return dt.with_timezone(&chrono::Local).date_naive().to_string();
+        }
+    }
+    chrono::Local::now().date_naive().to_string()
+}
+
+async fn current_today_added_day_key() -> String {
+    tokio::task::spawn_blocking(compute_today_added_day_key)
+        .await
+        .unwrap_or_else(|_| chrono::Local::now().date_naive().to_string())
+}
+
+/// 读取指定调度日的已排期 ID 集合；文件不存在、跨天或内容损坏时安全回退为空集。
+fn read_spread_ledger_at(path: &Path, day_key: &str) -> std::collections::BTreeSet<i64> {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<TodayAddedLedgerFile>(&s).ok())
+        .filter(|f| f.day_key == day_key)
+        .map(|f| f.card_ids.into_iter().collect())
+        .unwrap_or_default()
+}
+
+/// 原子写入指定调度日的已排期 ID 集合（先写临时文件再 rename）；空集合直接删除旧文件避免残留。
+fn write_spread_ledger_at(
+    path: &Path,
+    day_key: &str,
+    ids: &std::collections::BTreeSet<i64>,
+) -> Result<(), String> {
+    if ids.is_empty() {
+        match fs::remove_file(path) {
+            Ok(()) => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(format!("清理已排期名单失败：{e}")),
+        }
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("创建名单目录失败：{e}"))?;
+    }
+    let payload = TodayAddedLedgerFile {
+        version: 1,
+        day_key: day_key.to_string(),
+        card_ids: ids.iter().copied().collect(),
+    };
+    let text = serde_json::to_string(&payload).map_err(|e| e.to_string())?;
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, text).map_err(|e| format!("写入已排期名单失败：{e}"))?;
+    fs::rename(&tmp, path).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("保存已排期名单失败：{e}")
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+    }
+    Ok(())
+}
+
+fn merge_into_spread_ledger_at(
+    path: &Path,
+    day_key: &str,
+    add_ids: &[i64],
+) -> Result<usize, String> {
+    if add_ids.is_empty() {
+        return Ok(read_spread_ledger_at(path, day_key).len());
+    }
+    let mut set = read_spread_ledger_at(path, day_key);
+    for id in add_ids {
+        set.insert(*id);
+    }
+    write_spread_ledger_at(path, day_key, &set)?;
+    Ok(set.len())
+}
+
+fn clean_deck_list(decks: Option<Vec<String>>) -> Vec<String> {
+    decks
+        .unwrap_or_default()
+        .into_iter()
+        .map(|d| d.trim().trim_end_matches("::").to_string())
+        .filter(|d| !d.is_empty())
+        .collect()
+}
+
+async fn compute_spread_preview_at(
+    cleaned: Vec<String>,
+    is_all: bool,
+    skip_done: bool,
+    ledger_file: &Path,
+    day_key: &str,
+) -> Result<TodayAddedSpreadPreview, String> {
+    let ids = if !is_all && cleaned.is_empty() {
+        Vec::new()
+    } else {
+        find_ids(&filter_query(&cleaned, Filter::TodayAdded)).await?
+    };
+    let total = ids.len();
+    let done_set = read_spread_ledger_at(ledger_file, day_key);
+    let skipped = if skip_done {
+        ids.iter().filter(|id| done_set.contains(id)).count()
+    } else {
+        0
+    };
+    Ok(TodayAddedSpreadPreview {
+        total,
+        skipped,
+        remaining: total.saturating_sub(skipped),
+        recorded_total: done_set.len(),
+    })
+}
+
+/// 只读查询「今日新增随机排期」当前范围的待排预估：总今日新增、本次自动跳过、本次实际待排与台账累计记录数。
+#[tauri::command]
+pub async fn find_today_added_spread_preview(
+    decks: Option<Vec<String>>,
+    scope: Option<String>,
+    skip_done: Option<bool>,
+) -> Result<TodayAddedSpreadPreview, String> {
+    let cleaned = clean_deck_list(decks);
+    let custom_empty = scope.as_deref().map(str::trim) == Some("custom") && cleaned.is_empty();
+    let is_all = if custom_empty {
+        false
+    } else {
+        parse_today_added_scope(scope.as_deref(), &cleaned)?
+    };
+    let day_key = current_today_added_day_key().await;
+    let ledger_file = today_added_ledger_path();
+    compute_spread_preview_at(cleaned, is_all, skip_done.unwrap_or(true), &ledger_file, &day_key).await
+}
+
+/// 把当前范围内「已排到未来日期的今日新增复习卡」（即升级前已手动排期过的那批卡）补记进今日跳过名单。
+/// 只写本机名单文件，不修改任何卡片的到期日或标签；返回补记后今日名单累计总数。
+#[tauri::command]
+pub async fn mark_future_today_added_spread(
+    decks: Option<Vec<String>>,
+    scope: Option<String>,
+) -> Result<usize, String> {
+    let cleaned = clean_deck_list(decks);
+    let is_all = parse_today_added_scope(scope.as_deref(), &cleaned)?;
+    let effective_decks = if is_all { Vec::new() } else { cleaned };
+    let query = today_added_draw_pool_query(&effective_decks);
+    let ids = find_ids(&query).await?;
+    let day_key = current_today_added_day_key().await;
+    let ledger_file = today_added_ledger_path();
+    tokio::task::spawn_blocking(move || merge_into_spread_ledger_at(&ledger_file, &day_key, &ids))
+        .await
+        .map_err(|e| format!("写入跳过名单任务失败：{e}"))?
+}
+
+/// 清空本机今日已排期跳过名单（不改动任何卡片到期日）。
+#[tauri::command]
+pub async fn clear_today_added_spread_ledger() -> Result<(), String> {
+    let path = today_added_ledger_path();
+    tokio::task::spawn_blocking(move || write_spread_ledger_at(&path, "", &std::collections::BTreeSet::new()))
+        .await
+        .map_err(|e| format!("清空跳过名单任务失败：{e}"))?
+}
+
 fn validate_draw_today_count(count: u32) -> Result<(), String> {
     if !(1..=1000).contains(&count) {
         return Err("今日抽卡数量需为 1–1000 的整数".into());
     }
     Ok(())
+}
+
+// ===== 生成今日复习卡片：抽中卡片的当前间隔分档规则 =====
+const DRAW_RECENT_NOTE_DAYS: u32 = 30;
+const DRAW_YEAR_NOTE_DAYS: u32 = 365;
+const DRAW_RECENT_MAX_IVL: i64 = 30;
+const DRAW_MID_INTERVAL_DAYS: i64 = 180;
+const DRAW_OLD_IVL_CAP: i64 = 180;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum DrawNoteTier {
+    /// 笔记新增 ≤30 天
+    Recent,
+    /// 笔记新增 31–364 天
+    Mid,
+    /// 笔记新增 ≥365 天
+    Old,
+}
+
+fn draw_note_tier(is_recent: bool, within_year: bool) -> DrawNoteTier {
+    if is_recent {
+        DrawNoteTier::Recent
+    } else if within_year {
+        DrawNoteTier::Mid
+    } else {
+        DrawNoteTier::Old
+    }
+}
+
+/// 纯函数：根据分档查询集合，计算需要对哪些抽中卡设置新 `ivl`。
+/// - Recent：仅当前 `ivl > 30` 的卡改为 1–30 天随机（原间隔已在 1–30 天则保留）
+/// - Mid：全部设为 180 天
+/// - Old：仅当前 `ivl > 180` 的卡压到 180 天（更短的历史周期保留）
+fn plan_draw_interval_changes(
+    live: &[i64],
+    recent: &std::collections::HashSet<i64>,
+    within_year: &std::collections::HashSet<i64>,
+    over30: &std::collections::HashSet<i64>,
+    over180: &std::collections::HashSet<i64>,
+    seed: &mut u64,
+) -> Vec<(i64, i64)> {
+    let mut changes = Vec::new();
+    for &card in live {
+        let tier = draw_note_tier(recent.contains(&card), within_year.contains(&card));
+        let new_ivl = match tier {
+            DrawNoteTier::Recent => {
+                if over30.contains(&card) {
+                    Some(1 + (next_rand(seed) % DRAW_RECENT_MAX_IVL as u64) as i64)
+                } else {
+                    None
+                }
+            }
+            DrawNoteTier::Mid => Some(DRAW_MID_INTERVAL_DAYS),
+            DrawNoteTier::Old => {
+                if over180.contains(&card) {
+                    Some(DRAW_OLD_IVL_CAP)
+                } else {
+                    None
+                }
+            }
+        };
+        if let Some(ivl) = new_ivl {
+            changes.push((card, ivl));
+        }
+    }
+    changes
+}
+
+/// 查询本批卡片的新增时间分档与当前间隔超限集合，生成需要写的 `(card_id, new_ivl)`。
+async fn compute_draw_interval_changes(
+    live: &[i64],
+    seed: &mut u64,
+) -> Result<Vec<(i64, i64)>, String> {
+    if live.is_empty() {
+        return Ok(Vec::new());
+    }
+    let cid = live
+        .iter()
+        .map(|x| x.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let recent: std::collections::HashSet<i64> = find_ids(&format!(
+        "(cid:{cid}) added:{DRAW_RECENT_NOTE_DAYS}"
+    ))
+    .await?
+    .into_iter()
+    .collect();
+    let within_year: std::collections::HashSet<i64> = find_ids(&format!(
+        "(cid:{cid}) added:{DRAW_YEAR_NOTE_DAYS}"
+    ))
+    .await?
+    .into_iter()
+    .collect();
+    let over30: std::collections::HashSet<i64> = find_ids(&format!(
+        "(cid:{cid}) added:{DRAW_RECENT_NOTE_DAYS} prop:ivl>{DRAW_RECENT_MAX_IVL}"
+    ))
+    .await?
+    .into_iter()
+    .collect();
+    let over180: std::collections::HashSet<i64> = find_ids(&format!(
+        "(cid:{cid}) prop:ivl>{DRAW_MID_INTERVAL_DAYS}"
+    ))
+    .await?
+    .into_iter()
+    .collect();
+    Ok(plan_draw_interval_changes(
+        live,
+        &recent,
+        &within_year,
+        &over30,
+        &over180,
+        seed,
+    ))
+}
+
+fn interval_set_ok(v: &Value) -> bool {
+    match v {
+        Value::Array(a) => a.first().map(|x| x.as_bool() == Some(true)).unwrap_or(false),
+        Value::Bool(b) => *b,
+        _ => false,
+    }
+}
+
+/// 批量设置卡片当前间隔：AnkiConnect `setSpecificValueOfCard(card, keys=["ivl"], newValues=[N], warning_check=true)`。
+/// 写操作幂等（同一卡写同一值），通过 `ac_multi_idempotent` 每 20 个打包并在外层失败时逐项回退。
+async fn apply_interval_changes(changes: &[(i64, i64)]) -> (usize, usize, Option<String>) {
+    if changes.is_empty() {
+        return (0, 0, None);
+    }
+    let actions: Vec<(String, Value)> = changes
+        .iter()
+        .map(|(card, ivl)| {
+            (
+                "setSpecificValueOfCard".to_string(),
+                json!({
+                    "card": card,
+                    "keys": ["ivl"],
+                    "newValues": [ivl],
+                    "warning_check": true
+                }),
+            )
+        })
+        .collect();
+    let results = ac_multi_idempotent(&actions).await;
+    let mut ok = 0usize;
+    let mut fail = 0usize;
+    let mut first_err: Option<String> = None;
+    for (res, (card, ivl)) in results.into_iter().zip(changes.iter()) {
+        match res {
+            Ok(v) if interval_set_ok(&v) => ok += 1,
+            Ok(v) => {
+                fail += 1;
+                if first_err.is_none() {
+                    first_err = Some(format!("卡片 {card} 设置间隔 {ivl} 天被 Anki 拒绝：{v}"));
+                }
+            }
+            Err(e) => {
+                fail += 1;
+                if first_err.is_none() {
+                    first_err = Some(format!("卡片 {card} 设置间隔 {ivl} 天失败：{e}"));
+                }
+            }
+        }
+    }
+    (ok, fail, first_err)
 }
 
 /// 从 ids 中随机抽取 n 张（部分 Fisher–Yates，O(n)）；n 大于可用数时返回全部。
@@ -1330,7 +1745,7 @@ fn pick_random_ids(ids: &[i64], n: usize, seed: u64) -> Vec<i64> {
 }
 
 /// 生成今日复习卡片：从目标牌组的未来复习卡中随机抽 count 张，到期日改为今天。
-/// 走 Anki 原生 setDueDate(days="0")，保留原间隔、不写 revlog、不清复习历史。
+/// 走 Anki 原生 setDueDate(days="0")，并按笔记新增时间分档调整当前间隔，不写 revlog、不清复习历史。
 #[tauri::command]
 pub async fn draw_today(
     app: AppHandle,
@@ -1472,12 +1887,13 @@ where
         (pick_random_ids(&ids, count, seed), matched)
     };
     if picked.is_empty() {
-        return Ok(RunResult { matched, done: 0, failed: 0, error: None });
+        return Ok(RunResult { matched, done: 0, failed: 0, error: None, skipped: 0 });
     }
     let total = picked.len();
     let mut done = 0usize;
     let mut failed = 0usize;
     let mut first_err: Option<String> = None;
+    let mut ivl_seed = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(0xD1B5_4A32_D192_ED03);
     progress(0, total, 0);
     for chunk in picked.chunks(500) {
         let live = match still_matching(&query, chunk).await {
@@ -1493,7 +1909,7 @@ where
             progress(done, total, failed);
             continue;
         }
-        let ok = match ac("setDueDate", json!({ "cards": live, "days": "0" })).await {
+        let due_ok = match ac("setDueDate", json!({ "cards": live, "days": "0" })).await {
             Ok(v) if v.as_bool() == Some(true) => live.len(),
             Ok(_) => {
                 if first_err.is_none() {
@@ -1508,13 +1924,41 @@ where
                 0
             }
         };
-        done += ok;
-        failed += chunk.len() - ok;
+        let mut ok = due_ok;
+        if due_ok > 0 {
+            // 设为今日到期后，再按笔记新增时间分档调整「当前间隔」：
+            // ≤30 天：原间隔不在 1–30 天的重置到 1–30 天；31–364 天：统一 180 天；
+            // ≥365 天：历史周期封顶 180 天（当前 ivl > 180 才压到 180，保留更短周期）。
+            match compute_draw_interval_changes(&live, &mut ivl_seed).await {
+                Ok(changes) if !changes.is_empty() => {
+                    let (adj_ok, adj_fail, adj_err) = apply_interval_changes(&changes).await;
+                    if adj_fail > 0 {
+                        ok = ok.saturating_sub(adj_fail);
+                        if first_err.is_none() {
+                            first_err = Some(format!(
+                                "部分卡片间隔调整失败 {adj_fail} 张{}",
+                                adj_err.map(|e| format!("：{e}")).unwrap_or_default()
+                            ));
+                        }
+                    }
+                    let _ = adj_ok;
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    // 分档查询失败时保留 setDueDate 结果，不阻断主流程，但记录错误。
+                    if first_err.is_none() {
+                        first_err = Some(format!("卡片间隔分档查询失败：{e}"));
+                    }
+                }
+            }
+        }
+        done += ok.min(due_ok);
+        failed += chunk.len() - ok.min(due_ok);
         progress(done, total, failed);
         tokio::task::yield_now().await;
     }
     collection::invalidate_snapshot_cache();
-    Ok(RunResult { matched, done, failed, error: first_err })
+    Ok(RunResult { matched, done, failed, error: first_err, skipped: 0 })
 }
 
 fn deck_terms(decks: &[String]) -> String {
@@ -1590,11 +2034,17 @@ async fn still_matching(base_query: &str, chunk: &[i64]) -> Result<Vec<i64>, Str
 }
 
 /// 复习卡随机评分：困难(2) / 良好(3) / 简单(4)，不含「重来」(1)——重来会把卡打回今日队列，等于没清积压。
-fn random_ease(seed: &mut u64) -> u8 {
+/// `allow_easy = false` 用于笔记新增超过 1 年的成熟卡：只在困难/良好中随机，不再随机给简单把间隔继续放大。
+fn random_ease_with(seed: &mut u64, allow_easy: bool) -> u8 {
     *seed = seed
         .wrapping_mul(6364136223846793005)
         .wrapping_add(1442695040888963407);
-    2 + ((*seed >> 33) % 3) as u8
+    let span = if allow_easy { 3 } else { 2 };
+    2 + ((*seed >> 33) % span) as u8
+}
+
+fn random_ease(seed: &mut u64) -> u8 {
+    random_ease_with(seed, true)
 }
 
 // ===== 随机排期（随机学习周期）=====
@@ -1667,6 +2117,7 @@ fn balanced_day_assignments(n: usize, min: u32, max: u32, seed: u64) -> Vec<u32>
 /// 随机排期核心：走 Anki 原生 `setDueDate`（与客户端「更改到期日」同一语义）。
 /// - 新卡（Filter::New）：转为复习卡，初始间隔 = 随机到的天数；不写 revlog。
 /// - 复习卡：默认只改到期日、保留原间隔；reset_interval=true 时末尾追加 `!`，连间隔一起重置为随机天数。
+#[cfg(test)]
 async fn run_spread_core<F>(
     decks: Vec<String>,
     batch: Option<usize>,
@@ -1680,20 +2131,74 @@ async fn run_spread_core<F>(
 where
     F: FnMut(usize, usize, usize) + Send,
 {
+    run_spread_filtered_core(decks, batch, filter, min_days, max_days, reset_interval, mode, None, progress)
+        .await
+        .map(|o| o.result)
+}
+
+struct SpreadFilteredOutcome {
+    result: RunResult,
+    /// 本次 setDueDate 实际成功的卡片 ID（用于写入「今日已排期」跳过台账）。
+    succeeded_ids: Vec<i64>,
+}
+
+/// 从候选 card ID 中剔除已记入台账的 ID；返回（待处理 ID，被跳过张数）。
+fn split_unscheduled_ids(
+    ids: Vec<i64>,
+    exclude_ids: Option<&std::collections::BTreeSet<i64>>,
+) -> (Vec<i64>, usize) {
+    match exclude_ids {
+        None => (ids, 0),
+        Some(ex) => {
+            let mut kept = Vec::with_capacity(ids.len());
+            let mut skipped = 0usize;
+            for id in ids {
+                if ex.contains(&id) {
+                    skipped += 1;
+                } else {
+                    kept.push(id);
+                }
+            }
+            (kept, skipped)
+        }
+    }
+}
+
+/// 带可选「排除已排期卡片 ID 集合」的随机排期内核。
+/// 只把本次 `setDueDate` 确认成功的卡片收进 `succeeded_ids`，失败卡不记台账，方便下次重试。
+async fn run_spread_filtered_core<F>(
+    decks: Vec<String>,
+    batch: Option<usize>,
+    filter: Filter,
+    min_days: u32,
+    max_days: u32,
+    reset_interval: bool,
+    mode: SpreadMode,
+    exclude_ids: Option<&std::collections::BTreeSet<i64>>,
+    progress: &mut F,
+) -> Result<SpreadFilteredOutcome, String>
+where
+    F: FnMut(usize, usize, usize) + Send,
+{
     let batch = batch.unwrap_or(60).clamp(1, 500);
     let query = filter_query(&decks, filter);
     // filter_query 已带 Anki 侧实时条件（今日新增含 `-is:suspended -is:buried`），
     // 不再叠加本地快照过滤，避免快照缓存滞后漏掉刚建/刚解除暂停的卡；写前仍有 still_matching 兜底。
-    let ids = find_ids(&query).await?;
+    let all_ids = find_ids(&query).await?;
+    let (ids, skipped_before) = split_unscheduled_ids(all_ids, exclude_ids);
     let total = ids.len();
     if total == 0 {
-        return Ok(RunResult { matched: 0, done: 0, failed: 0, error: None });
+        return Ok(SpreadFilteredOutcome {
+            result: RunResult { matched: 0, done: 0, failed: 0, error: None, skipped: skipped_before },
+            succeeded_ids: Vec::new(),
+        });
     }
     // 新卡永远不带 `!`：Anki 对「新卡设到期日」本身就会按 delay 设置初始间隔。
     let force_reset = filter != Filter::New && reset_interval;
     let mut done = 0usize;
     let mut failed = 0usize;
     let mut first_err: Option<String> = None;
+    let mut succeeded_ids: Vec<i64> = Vec::with_capacity(total);
     // 均衡铺开：按整批卡预先分好各自的日期（洗牌后均分到每一天）。
     let day_of: Vec<u32> = if mode == SpreadMode::Balanced {
         let seed = std::time::SystemTime::now()
@@ -1732,7 +2237,10 @@ where
                     .get_or_insert_with(|| spread_days_arg(min_days, max_days, force_reset))
                     .clone();
                 match ac("setDueDate", json!({ "cards": live, "days": days_arg })).await {
-                    Ok(v) if v.as_bool() == Some(true) => live.len(),
+                    Ok(v) if v.as_bool() == Some(true) => {
+                        succeeded_ids.extend_from_slice(&live);
+                        live.len()
+                    }
                     Ok(_) => {
                         if first_err.is_none() {
                             first_err =
@@ -1756,19 +2264,32 @@ where
                     let day = day_map.get(cid).copied().unwrap_or(min_days);
                     groups.entry(day).or_default().push(*cid);
                 }
-                let group_lens: Vec<usize> = groups.values().map(|g| g.len()).collect();
-                let calls: Vec<(String, Value)> = groups
+                let group_items: Vec<(Vec<i64>, String)> = groups
                     .into_iter()
                     .map(|(day, group)| {
                         let days_arg = format!("{day}{}", if force_reset { "!" } else { "" });
+                        (group, days_arg)
+                    })
+                    .collect();
+                let group_lens: Vec<usize> = group_items.iter().map(|(g, _)| g.len()).collect();
+                let calls: Vec<(String, Value)> = group_items
+                    .iter()
+                    .map(|(group, days_arg)| {
                         ("setDueDate".to_string(), json!({ "cards": group, "days": days_arg }))
                     })
                     .collect();
                 let results = ac_multi_idempotent(&calls).await;
                 let mut ok = 0usize;
-                for (res, len) in results.into_iter().zip(group_lens.into_iter()) {
+                for ((res, len), (group, _)) in results
+                    .into_iter()
+                    .zip(group_lens.into_iter())
+                    .zip(group_items.iter())
+                {
                     match res {
-                        Ok(v) if v.as_bool() == Some(true) => ok += len,
+                        Ok(v) if v.as_bool() == Some(true) => {
+                            ok += len;
+                            succeeded_ids.extend_from_slice(group);
+                        }
                         Ok(_) => {
                             if first_err.is_none() {
                                 first_err = Some("均衡排期时 Anki 未接受（setDueDate 返回 false）".into());
@@ -1790,7 +2311,10 @@ where
         tokio::task::yield_now().await;
     }
     collection::invalidate_snapshot_cache();
-    Ok(RunResult { matched: total, done, failed, error: first_err })
+    Ok(SpreadFilteredOutcome {
+        result: RunResult { matched: total, done, failed, error: first_err, skipped: skipped_before },
+        succeeded_ids,
+    })
 }
 
 /// 取卡改由 Anki 搜索完成（本地快照仍用于牌组树统计与分组移动等离线操作）。
@@ -1811,7 +2335,7 @@ where
     let ids = find_ids(&query).await?;
     let total = ids.len();
     if total == 0 {
-        return Ok(RunResult { matched: 0, done: 0, failed: 0, error: None });
+        return Ok(RunResult { matched: 0, done: 0, failed: 0, error: None, skipped: 0 });
     }
     let mut done = 0usize;
     let mut failed = 0usize;
@@ -1854,17 +2378,38 @@ where
                 }
             }
         } else {
-            // 混合模式：新卡按 Easy，复习卡随机（困难/良好/简单）。
+            // 混合模式：新卡按 Easy，复习卡随机（困难/良好/简单；笔记新增超过 1 年的成熟卡不含简单）。
+            let mature_ids: std::collections::HashSet<i64> = if !forget && (mixed || random) {
+                let cid = live
+                    .iter()
+                    .map(|x| x.to_string())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                find_ids(&format!("(cid:{cid}) -added:{DRAW_YEAR_NOTE_DAYS}"))
+                    .await
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect()
+            } else {
+                std::collections::HashSet::new()
+            };
             let answers: Vec<Value> = if mixed {
                 live.iter()
                     .map(|id| {
-                        let ease = if new_set.contains(id) { 4 } else { random_ease(&mut seed) };
+                        let ease = if new_set.contains(id) {
+                            4
+                        } else {
+                            random_ease_with(&mut seed, !mature_ids.contains(id))
+                        };
                         json!({ "cardId": id, "ease": ease })
                     })
                     .collect()
             } else if random {
                 live.iter()
-                    .map(|id| json!({ "cardId": id, "ease": random_ease(&mut seed) }))
+                    .map(|id| {
+                        let ease = random_ease_with(&mut seed, !mature_ids.contains(id));
+                        json!({ "cardId": id, "ease": ease })
+                    })
                     .collect()
             } else {
                 live.iter()
@@ -1896,7 +2441,7 @@ where
         tokio::task::yield_now().await;
     }
     collection::invalidate_snapshot_cache();
-    Ok(RunResult { matched: total, done, failed, error: first_err })
+    Ok(RunResult { matched: total, done, failed, error: first_err, skipped: 0 })
 }
 
 #[tauri::command]
@@ -1930,7 +2475,7 @@ pub async fn move_cards(
         .map_err(|e| e.to_string())??;
     let total = ids.len();
     if total == 0 {
-        return Ok(RunResult { matched: 0, done: 0, failed: 0, error: None });
+        return Ok(RunResult { matched: 0, done: 0, failed: 0, error: None, skipped: 0 });
     }
     let backup = make_backup().await?;
     ac("createDeck", json!({ "deck": target })).await?;
@@ -1975,7 +2520,7 @@ pub async fn move_cards(
             backup
         ),
     );
-    Ok(RunResult { matched: total, done, failed, error: first_err })
+    Ok(RunResult { matched: total, done, failed, error: first_err, skipped: 0 })
 }
 
 #[tauri::command]
@@ -2117,7 +2662,7 @@ where
         ac("deleteDecks", json!({ "decks": delete_names, "cardsToo": true })).await?;
     }
     collection::invalidate_snapshot_cache();
-    Ok(RunResult { matched: total, done, failed, error: None })
+    Ok(RunResult { matched: total, done, failed, error: None, skipped: 0 })
 }
 
 #[tauri::command]
@@ -2245,7 +2790,7 @@ where
     }
     let total = ids.len();
     if total == 0 {
-        return Ok(RunResult { matched: 0, done: 0, failed: 0, error: None });
+        return Ok(RunResult { matched: 0, done: 0, failed: 0, error: None, skipped: 0 });
     }
 
     let backup = make_backup().await?;
@@ -2309,7 +2854,7 @@ where
             backup
         ),
     );
-    Ok(RunResult { matched: total, done, failed: 0, error: None })
+    Ok(RunResult { matched: total, done, failed: 0, error: None, skipped: 0 })
 }
 
 #[tauri::command]
@@ -2613,6 +3158,43 @@ mod tests {
         assert_eq!(parse_multi_item(&json!({"result": 5, "error": null})).unwrap(), json!(5));
         let err = parse_multi_item(&json!({"result": null, "error": "bad card"})).unwrap_err();
         assert_eq!(err, "bad card");
+    }
+
+    #[test]
+    fn draw_interval_plan_follows_note_age_tiers() {
+        use std::collections::HashSet;
+        // 1=recent 保留(15)，2=recent 超30→1..30，3=mid→180，4=old 超180→180，5=old 保留(90)
+        let live = vec![1i64, 2, 3, 4, 5];
+        let recent: HashSet<i64> = [1, 2].into_iter().collect();
+        let within_year: HashSet<i64> = [1, 2, 3].into_iter().collect();
+        let over30: HashSet<i64> = [2].into_iter().collect();
+        let over180: HashSet<i64> = [4].into_iter().collect();
+        let mut seed = 12345u64;
+        let changes = plan_draw_interval_changes(
+            &live, &recent, &within_year, &over30, &over180, &mut seed,
+        );
+        assert!(!changes.iter().any(|(c, _)| *c == 1), "recent 1–30 天保留原间隔");
+        let c2 = changes.iter().find(|(c, _)| *c == 2).unwrap().1;
+        assert!((1..=30).contains(&c2), "recent 超 30 天重置到 1–30，实际 {c2}");
+        assert_eq!(changes.iter().find(|(c, _)| *c == 3).unwrap().1, 180);
+        assert_eq!(changes.iter().find(|(c, _)| *c == 4).unwrap().1, 180);
+        assert!(!changes.iter().any(|(c, _)| *c == 5), "old 历史周期 <180 保留");
+    }
+
+    #[test]
+    fn mature_random_ease_never_gives_easy() {
+        let mut seed = 0x1234_5678_9ABC_DEF0u64;
+        for i in 0..3000 {
+            let e = random_ease_with(&mut seed, false);
+            assert!((2..=3).contains(&e), "成熟卡第 {i} 次评分出现非法 ease={e}");
+        }
+        let mut seed2 = 0x1234_5678_9ABC_DEF0u64;
+        let mut seen = [false; 5];
+        for _ in 0..3000 {
+            seen[random_ease_with(&mut seed2, true) as usize] = true;
+        }
+        assert!(seen[2] && seen[3] && seen[4], "普通卡应覆盖困难/良好/简单");
+        assert!(!seen[1], "不应出现重来");
     }
 
     /// 本地最小 HTTP mock：按预设响应依次回包，验证 multi 分批大小与外层失败回退逐项调用。
@@ -3082,9 +3664,12 @@ mod tests {
                     if a["type"].as_i64() != Some(2) || a["queue"].as_i64() != Some(2) {
                         errs.push(format!("抽中卡 {cid}: type/queue 异常 {a}"));
                     }
-                    if a["interval"] != b["interval"] || a["reps"] != b["reps"] {
+                    let bi = b["interval"].as_i64().unwrap_or(0);
+                    let ai = a["interval"].as_i64().unwrap_or(-1);
+                    let ivl_ok = if bi <= 30 { ai == bi } else { (1..=30).contains(&ai) };
+                    if !ivl_ok || a["reps"] != b["reps"] {
                         errs.push(format!(
-                            "抽中卡 {cid}: interval/reps 被改动 {} → {} / {} → {}",
+                            "抽中卡 {cid}: 新笔记间隔规则不符/ reps 被改动 {} → {} / {} → {}",
                             b["interval"], a["interval"], b["reps"], a["reps"]
                         ));
                     }
@@ -3278,10 +3863,11 @@ mod tests {
                     && before_a[cid]["due"].as_i64() != Some(today)
                 {
                     new_a1 += 1;
-                    if after1_a[cid]["interval"] != before_a[cid]["interval"]
-                        || after1_a[cid]["reps"] != before_a[cid]["reps"]
-                    {
-                        errs.push(format!("A 抽中卡 {cid}: interval/reps 被改动"));
+                    let bi = before_a[cid]["interval"].as_i64().unwrap_or(0);
+                    let ai = after1_a[cid]["interval"].as_i64().unwrap_or(-1);
+                    let ivl_ok = if bi <= 30 { ai == bi } else { (1..=30).contains(&ai) };
+                    if !ivl_ok || after1_a[cid]["reps"] != before_a[cid]["reps"] {
+                        errs.push(format!("A 抽中卡 {cid}: 新笔记间隔规则不符 {} → {}", bi, ai));
                     }
                 }
             }
@@ -3290,10 +3876,11 @@ mod tests {
                     && before_b[cid]["due"].as_i64() != Some(today)
                 {
                     new_b1 += 1;
-                    if after1_b[cid]["interval"] != before_b[cid]["interval"]
-                        || after1_b[cid]["reps"] != before_b[cid]["reps"]
-                    {
-                        errs.push(format!("B 抽中卡 {cid}: interval/reps 被改动"));
+                    let bi = before_b[cid]["interval"].as_i64().unwrap_or(0);
+                    let ai = after1_b[cid]["interval"].as_i64().unwrap_or(-1);
+                    let ivl_ok = if bi <= 30 { ai == bi } else { (1..=30).contains(&ai) };
+                    if !ivl_ok || after1_b[cid]["reps"] != before_b[cid]["reps"] {
+                        errs.push(format!("B 抽中卡 {cid}: 新笔记间隔规则不符 {} → {}", bi, ai));
                     }
                 }
             }
@@ -3447,6 +4034,253 @@ mod tests {
             Ok(false)
         );
         assert!(parse_today_added_scope(Some("bogus"), &[]).is_err());
+    }
+
+    #[test]
+    fn spread_ledger_persists_only_same_day_and_merges() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!("ankihub-ta-ledger-test-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("ledger.json");
+        let day = "2026-12-30";
+
+        assert!(read_spread_ledger_at(&file, day).is_empty());
+        let ids: std::collections::BTreeSet<i64> = [10, 20, 30].into_iter().collect();
+        write_spread_ledger_at(&file, day, &ids).unwrap();
+        assert_eq!(read_spread_ledger_at(&file, day), ids);
+        assert!(read_spread_ledger_at(&file, "2026-12-31").is_empty(), "跨调度日不应命中昨日台账");
+        // 跨天写入覆盖旧台账
+        let next_day_ids: std::collections::BTreeSet<i64> = [99].into_iter().collect();
+        write_spread_ledger_at(&file, "2026-12-31", &next_day_ids).unwrap();
+        assert!(read_spread_ledger_at(&file, day).is_empty());
+        assert_eq!(read_spread_ledger_at(&file, "2026-12-31"), next_day_ids);
+        write_spread_ledger_at(&file, day, &ids).unwrap();
+
+        // 合并去重且保留原有记录
+        let total = merge_into_spread_ledger_at(&file, day, &[30, 40, 40]).unwrap();
+        assert_eq!(total, 4);
+        let merged = read_spread_ledger_at(&file, day);
+        assert!(merged.contains(&10) && merged.contains(&40) && merged.len() == 4);
+
+        // 损坏 JSON 安全回退为空集，不 panic
+        fs::write(&file, "{not-valid-json").unwrap();
+        assert!(read_spread_ledger_at(&file, day).is_empty());
+
+        // 空集写入删除文件
+        write_spread_ledger_at(&file, day, &ids).unwrap();
+        write_spread_ledger_at(&file, day, &std::collections::BTreeSet::new()).unwrap();
+        assert!(!file.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn split_unscheduled_ids_respects_exclude_and_none() {
+        let ex: std::collections::BTreeSet<i64> = [2, 4, 99].into_iter().collect();
+        let (kept, skipped) = split_unscheduled_ids(vec![1, 2, 3, 4, 5], Some(&ex));
+        assert_eq!(kept, vec![1, 3, 5]);
+        assert_eq!(skipped, 2);
+        let (kept_all, skipped_none) = split_unscheduled_ids(vec![1, 2, 3], None);
+        assert_eq!(kept_all, vec![1, 2, 3]);
+        assert_eq!(skipped_none, 0);
+        let (empty_kept, all_skipped) = split_unscheduled_ids(vec![7, 8], Some(&[7, 8].into_iter().collect()));
+        assert!(empty_kept.is_empty());
+        assert_eq!(all_skipped, 2);
+    }
+
+    /// 真机端到端（需本机 Anki + AnkiConnect 8765，手动触发）：
+    /// `cargo test e2e_today_added_skip_spread_live_ankiconnect -- --ignored --nocapture`
+    /// 只在 `_AI测试::今日新增跳过排期E2E*` 临时牌组内建卡并删除；台账使用系统临时目录的独立文件，
+    /// 绝不触碰用户真实台账文件，也不执行全库写入。
+    #[test]
+    #[ignore = "需要本机 Anki + AnkiConnect；使用临时牌组"]
+    fn e2e_today_added_skip_spread_live_ankiconnect() {
+        tauri::async_runtime::block_on(async {
+            let base = "_AI测试::今日新增跳过排期E2E";
+            let d1 = format!("{base}-a");
+            let d_other = format!("{base}-b");
+            let all_decks = vec![d1.clone(), d_other.clone()];
+            let _ = ac("deleteDecks", json!({"decks": [base], "cardsToo": true})).await;
+            for d in &all_decks {
+                ac("createDeck", json!({"deck": d})).await.unwrap();
+            }
+            let ledger_path = std::env::temp_dir().join(format!("ankihub-ta-skip-e2e-{}.json", std::process::id()));
+            let _ = fs::remove_file(&ledger_path);
+
+            async fn add_cards(deck: &str, prefix: &str, n: usize) -> Vec<i64> {
+                let nanos = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos() % 1_000_000)
+                    .unwrap_or(0);
+                let tag = format!("e2e_taskip_{prefix}_{nanos}");
+                let notes: Vec<Value> = (0..n)
+                    .map(|i| {
+                        json!({
+                            "deckName": deck, "modelName": "Basic",
+                            "fields": {"Front": format!("taskip-{prefix}-{i}"), "Back": "e2e"}, "tags": [tag.clone()]
+                        })
+                    })
+                    .collect();
+                let r = ac("addNotes", json!({"notes": notes})).await.unwrap();
+                assert_eq!(r.as_array().map(|a| a.len()).unwrap_or(0), n, "addNotes 失败: {r}");
+                find_ids(&format!("tag:{tag}")).await.unwrap()
+            }
+            async fn set_due(cards: &[i64], days: &str) {
+                let ok = ac("setDueDate", json!({"cards": cards, "days": days})).await.unwrap();
+                assert_eq!(ok.as_bool(), Some(true), "setDueDate({days}) 失败");
+            }
+            async fn infos(cids: &[i64]) -> std::collections::BTreeMap<i64, Value> {
+                let v = ac("cardsInfo", json!({"cards": cids})).await.unwrap();
+                v.as_array().unwrap().iter().map(|c| (c["cardId"].as_i64().unwrap(), c.clone())).collect()
+            }
+
+            let mut errs: Vec<String> = Vec::new();
+            let mut p = |_: usize, _: usize, _: usize| {};
+            let day_key = compute_today_added_day_key();
+            let rev0 = ac("getNumCardsReviewedToday", json!({})).await.ok().and_then(|v| v.as_i64());
+
+            // 探针拿 Anki 今日序号
+            let probe = format!("{base}-probe");
+            let _ = ac("createDeck", json!({"deck": probe})).await;
+            let pids = add_cards(&probe, "probe", 1).await;
+            set_due(&pids, "0").await;
+            let today = infos(&pids).await.values().next().unwrap()["due"].as_i64().unwrap();
+            let _ = ac("deleteDecks", json!({"decks": [probe], "cardsToo": true})).await;
+
+            // d1 先建 8 张已学复习卡（模拟早上新增并学习过的卡，原间隔 40）
+            let first8 = add_cards(&d1, "first8", 8).await;
+            set_due(&first8, "40!").await;
+            // 非目标牌组 4 张对照卡（验证 custom 范围跳过互不干扰）
+            let other4 = add_cards(&d_other, "other4", 4).await;
+            set_due(&other4, "60!").await;
+
+            let prev0 = compute_spread_preview_at(vec![d1.clone()], false, true, &ledger_path, &day_key).await.unwrap();
+            if prev0.total != 8 || prev0.skipped != 0 || prev0.remaining != 8 {
+                errs.push(format!("初始预览异常: total={} skipped={} remaining={}", prev0.total, prev0.skipped, prev0.remaining));
+            }
+
+            // 第一次排期 2–10 天（均匀随机），并把成功卡 ID 写入临时台账
+            let o1 = run_spread_filtered_core(
+                vec![d1.clone()], Some(4), Filter::TodayAdded, 2, 10, false, SpreadMode::Random, None, &mut p,
+            ).await.unwrap();
+            if o1.result.matched != 8 || o1.result.done != 8 || o1.result.skipped != 0 || o1.succeeded_ids.len() != 8 {
+                errs.push(format!("第一次排期结果异常: matched={} done={} skipped={} ids={}", o1.result.matched, o1.result.done, o1.result.skipped, o1.succeeded_ids.len()));
+            }
+            merge_into_spread_ledger_at(&ledger_path, &day_key, &o1.succeeded_ids).unwrap();
+            let after1 = infos(&first8).await;
+
+            // 模拟下午又有新增：同牌组再建 5 张未来复习卡（间隔 50）+ 1 张今日到期复习卡，另 2 张非目标牌组未来复习卡
+            let later5 = add_cards(&d1, "later5", 5).await;
+            set_due(&later5, "50!").await;
+            let due_today1 = add_cards(&d1, "duetoday1", 1).await;
+            set_due(&due_today1, "5!").await;
+            set_due(&due_today1, "0").await;
+            let later_other2 = add_cards(&d_other, "laterother2", 2).await;
+            set_due(&later_other2, "70!").await;
+
+            let prev1 = compute_spread_preview_at(vec![d1.clone()], false, true, &ledger_path, &day_key).await.unwrap();
+            if prev1.total != 14 || prev1.skipped != 8 || prev1.remaining != 6 || prev1.recorded_total != 8 {
+                errs.push(format!("增量预览异常: total={} skipped={} remaining={} recorded={}", prev1.total, prev1.skipped, prev1.remaining, prev1.recorded_total));
+            }
+            let prev_off = compute_spread_preview_at(vec![d1.clone()], false, false, &ledger_path, &day_key).await.unwrap();
+            if prev_off.skipped != 0 || prev_off.remaining != 14 {
+                errs.push(format!("关闭跳过时预览异常: skipped={} remaining={}", prev_off.skipped, prev_off.remaining));
+            }
+
+            // 第二次排期 15–25 天（均衡铺开 + 跳过已排期）：只动新加的 6 张，早上的 8 张保持不动
+            let done_set1 = read_spread_ledger_at(&ledger_path, &day_key);
+            let o2 = run_spread_filtered_core(
+                vec![d1.clone()], Some(4), Filter::TodayAdded, 15, 25, false, SpreadMode::Balanced, Some(&done_set1), &mut p,
+            ).await.unwrap();
+            if o2.result.matched != 6 || o2.result.done != 6 || o2.result.failed != 0 || o2.result.skipped != 8 || o2.succeeded_ids.len() != 6 {
+                errs.push(format!("第二次增量排期结果异常: matched={} done={} failed={} skipped={} ids={}", o2.result.matched, o2.result.done, o2.result.failed, o2.result.skipped, o2.succeeded_ids.len()));
+            }
+            merge_into_spread_ledger_at(&ledger_path, &day_key, &o2.succeeded_ids).unwrap();
+
+            let after2_first8 = infos(&first8).await;
+            for cid in &first8 {
+                if after2_first8[cid]["due"] != after1[cid]["due"] || after2_first8[cid]["interval"] != after1[cid]["interval"] {
+                    errs.push(format!("第一次已排期的卡 {cid} 被重复改期！due {} -> {}", after1[cid]["due"], after2_first8[cid]["due"]));
+                }
+            }
+            let new6: Vec<i64> = later5.iter().chain(due_today1.iter()).copied().collect();
+            let after2_new6 = infos(&new6).await;
+            for cid in &new6 {
+                let rel = after2_new6[cid]["due"].as_i64().unwrap() - today;
+                if !(15..=25).contains(&rel) {
+                    errs.push(format!("下午新增卡 {cid} 未落入 15–25 天区间: rel={rel}"));
+                }
+            }
+            let other_check = infos(&other4.iter().chain(later_other2.iter()).copied().collect::<Vec<_>>()).await;
+            for cid in &other4 {
+                if other_check[cid]["due"].as_i64().unwrap() - today != 60 {
+                    errs.push(format!("非目标牌组原对照卡 {cid} 被误改: due_rel={}", other_check[cid]["due"].as_i64().unwrap() - today));
+                }
+            }
+            for cid in &later_other2 {
+                if other_check[cid]["due"].as_i64().unwrap() - today != 70 {
+                    errs.push(format!("非目标牌组后增卡 {cid} 被误改"));
+                }
+            }
+
+            // 第三次排期（已无可排卡）：matched=0、done=0、skipped=14，全部到期日保持不变
+            let before_third = infos(&[first8.clone(), later5.clone(), due_today1.clone()].concat()).await;
+            let done_set2 = read_spread_ledger_at(&ledger_path, &day_key);
+            let o3 = run_spread_filtered_core(
+                vec![d1.clone()], Some(4), Filter::TodayAdded, 3, 7, false, SpreadMode::Random, Some(&done_set2), &mut p,
+            ).await.unwrap();
+            if o3.result.matched != 0 || o3.result.done != 0 || o3.result.skipped != 14 || !o3.succeeded_ids.is_empty() {
+                errs.push(format!("第三次无增量排期异常: matched={} done={} skipped={}", o3.result.matched, o3.result.done, o3.result.skipped));
+            }
+            let after_third = infos(&[first8.clone(), later5.clone(), due_today1.clone()].concat()).await;
+            for (cid, v) in &before_third {
+                if after_third[cid]["due"] != v["due"] {
+                    errs.push(format!("无可排时卡 {cid} 到期日被改动"));
+                }
+            }
+
+            // 验证「补记当前未来到期卡」口径：只收未来复习卡，不收今日已到期复习卡
+            let manual1 = add_cards(&d1, "manual1", 1).await;
+            set_due(&manual1, "33!").await;
+            let due_now2 = add_cards(&d1, "duenow2", 1).await;
+            set_due(&due_now2, "6!").await;
+            set_due(&due_now2, "0").await;
+            let future_q_ids = find_ids(&today_added_draw_pool_query(&[d1.clone()])).await.unwrap();
+            if !future_q_ids.contains(&manual1[0]) || future_q_ids.contains(&due_now2[0]) {
+                errs.push("补记口径应包含未来到期复习卡、排除今日已到期复习卡".into());
+            }
+            let before_recorded = read_spread_ledger_at(&ledger_path, &day_key);
+            merge_into_spread_ledger_at(&ledger_path, &day_key, &future_q_ids).unwrap();
+            let after_mark = read_spread_ledger_at(&ledger_path, &day_key);
+            if after_mark.len() != before_recorded.len() + 1 || !after_mark.contains(&manual1[0]) || after_mark.contains(&due_now2[0]) {
+                errs.push(format!("补记台账结果异常: before={} after={}", before_recorded.len(), after_mark.len()));
+            }
+
+            // 关闭跳过（exclude=None）时，当日到期卡等仍会被纳入候选（total 为全量 16 张）
+            let prev_final_off = compute_spread_preview_at(vec![d1.clone()], false, false, &ledger_path, &day_key).await.unwrap();
+            if prev_final_off.total != 16 || prev_final_off.remaining != 16 || prev_final_off.skipped != 0 {
+                errs.push(format!("最终关闭跳过预览异常: total={} skipped={} remaining={}", prev_final_off.total, prev_final_off.skipped, prev_final_off.remaining));
+            }
+
+            // 清理临时牌组与临时台账文件
+            let _ = ac("deleteDecks", json!({"decks": [base], "cardsToo": true})).await;
+            for d in &all_decks {
+                let _ = ac("deleteDecks", json!({"decks": [d], "cardsToo": true})).await;
+            }
+            let names = ac("deckNames", json!({})).await.unwrap();
+            if names.as_array().map(|a| a.iter().any(|n| n.as_str().unwrap_or("").starts_with(base))).unwrap_or(true) {
+                errs.push(format!("临时牌组未清理干净: {names}"));
+            }
+            let _ = fs::remove_file(&ledger_path);
+            if ac("getNumCardsReviewedToday", json!({})).await.ok().and_then(|v| v.as_i64()) != rev0 {
+                errs.push("全过程 getNumCardsReviewedToday 发生变化（不应写 revlog）".into());
+            }
+
+            assert!(errs.is_empty(), "今日新增跳过重复排期 E2E 失败项：\n{}", errs.join("\n"));
+            println!("e2e_today_added_skip_spread_live_ankiconnect 全部通过，临时牌组与临时台账已清理");
+        });
     }
 
     /// 真机端到端（需本机 Anki + AnkiConnect 8765，手动触发）：

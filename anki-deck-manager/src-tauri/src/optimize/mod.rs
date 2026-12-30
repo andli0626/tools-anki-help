@@ -23,7 +23,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
 const LOG_ACTION: &str = "笔记体检压缩";
@@ -31,8 +31,21 @@ const LOG_ACTION: &str = "笔记体检压缩";
 static OPT_LOCK: Mutex<()> = Mutex::new(());
 static OPT_CANCEL: AtomicBool = AtomicBool::new(false);
 
-fn lock() -> MutexGuard<'static, ()> {
+pub(crate) fn lock() -> MutexGuard<'static, ()> {
     OPT_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// 体检 / 预估共享的有界 I/O 线程池（用于附件元数据、图片头读取与文件哈希并行化），
+/// 避免每次预估临时创建 rayon 线程池，也不挤占全局 CPU 池做重编码。
+pub(crate) fn io_pool() -> &'static rayon::ThreadPool {
+    static POOL: std::sync::OnceLock<rayon::ThreadPool> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(12)
+            .thread_name(|i| format!("opt-io-{i}"))
+            .build()
+            .expect("create optimize io pool")
+    })
 }
 
 // ---------------------------------------------------------------- 基础
@@ -861,8 +874,8 @@ pub fn media_dedupe_impl(
 // ---------------------------------------------------------------- 命令
 
 #[tauri::command]
-pub async fn optimize_report() -> Result<report::OptimizeReport, String> {
-    tauri::async_runtime::spawn_blocking(report::build_report)
+pub async fn optimize_report(force: Option<bool>) -> Result<report::OptimizeReport, String> {
+    tauri::async_runtime::spawn_blocking(move || report::build_report_cached(force.unwrap_or(false)))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -876,13 +889,22 @@ pub struct AnkiStatus {
 }
 
 #[tauri::command]
-pub fn optimize_anki_status() -> AnkiStatus {
-    let pids = anki_pids();
-    AnkiStatus {
-        running: !pids.is_empty() || port_open(),
-        pids,
+pub async fn optimize_anki_status() -> AnkiStatus {
+    // `ps` 子进程与 TCP 端口探测（最长 400ms）放到阻塞线程池，避免阻塞主线程 IPC。
+    tauri::async_runtime::spawn_blocking(|| {
+        let pids = anki_pids();
+        AnkiStatus {
+            running: !pids.is_empty() || port_open(),
+            pids,
+            can_close: cfg!(target_os = "macos"),
+        }
+    })
+    .await
+    .unwrap_or(AnkiStatus {
+        running: false,
+        pids: Vec::new(),
         can_close: cfg!(target_os = "macos"),
-    }
+    })
 }
 
 #[tauri::command]
@@ -892,7 +914,9 @@ pub async fn optimize_close_anki() -> Result<bool, String> {
         if !is_anki_running() {
             return Ok(false);
         }
-        close_anki()
+        let r = close_anki();
+        invalidate_opt_caches();
+        r
     })
     .await
     .map_err(|e| e.to_string())?
@@ -905,6 +929,7 @@ pub async fn optimize_fold_wal(app: AppHandle) -> Result<FoldResult, String> {
         let db = collection::collection_path()?;
         let was_running = ensure_closed_for_write()?;
         let r = fold_wal_impl(&db);
+        invalidate_opt_caches();
         let reopened = if was_running { reopen_anki() } else { false };
         r.map(|mut x| {
             x.reopened = reopened;
@@ -996,6 +1021,7 @@ pub async fn optimize_compress(
                 }),
             );
         });
+        invalidate_opt_caches();
         let reopened = if was_running { reopen_anki() } else { false };
         r.map(|mut x| {
             x.reopened = reopened;
@@ -1072,6 +1098,58 @@ pub struct CompressPreview {
 
 /// 只读预估：笔记内容压缩收益 + 附件图片抽样重编码估算 + 清理可回收 + 内联附件外置
 /// （不写集合、不改附件）。
+fn open_snapshot_reader(db_file: &Path) -> Result<Connection, String> {
+    let conn = Connection::open_with_flags(
+        db_file,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| format!("打开快照只读连接失败：{e}"))?;
+    register_collations(&conn)?;
+    let _ = conn.busy_timeout(Duration::from_millis(1500));
+    let _ = conn.execute_batch(
+        "PRAGMA query_only = ON;
+         PRAGMA temp_store = MEMORY;
+         PRAGMA cache_size = -16384;
+         PRAGMA mmap_size = 268435456;",
+    );
+    Ok(conn)
+}
+
+/// 在多个独立只读连接上并行执行预估的四个互不依赖子项，结果与串行执行完全一致。
+pub(crate) fn preview_compress_parallel(
+    db_file: &Path,
+    media_dir: &Path,
+    quality: Option<u8>,
+    max_edge: Option<u32>,
+) -> Result<CompressPreview, String> {
+    let c_cleanup = open_snapshot_reader(db_file)?;
+    let c_content = open_snapshot_reader(db_file)?;
+    let c_inline = open_snapshot_reader(db_file)?;
+    let opts = media_compress::MediaCompressOptions::sanitized(quality, max_edge, None);
+    std::thread::scope(|s| {
+        let h_cleanup = s.spawn(move || cleanup::scan_cleanup_preview(&c_cleanup, media_dir));
+        let h_content = s.spawn(move || content::preview_content_in(&c_content));
+        let h_inline = s.spawn(move || inline_media::preview_inline_media(&c_inline, media_dir));
+        // 媒体候选扫描 / 尺寸读取 / 抽样重编码在当前线程执行（内部另有 I/O 线程池并行尺寸读取）
+        let mp = media_compress::preview_media(media_dir, &opts);
+        let cp = h_cleanup
+            .join()
+            .map_err(|_| "清理预估线程异常退出".to_string())?;
+        let cst = h_content
+            .join()
+            .map_err(|_| "内容压缩预估线程异常退出".to_string())?;
+        let ip = h_inline
+            .join()
+            .map_err(|_| "内联附件预估线程异常退出".to_string())?;
+        Ok(CompressPreview {
+            content: cst?,
+            media: mp?,
+            cleanup: cp?,
+            inline_media: ip?,
+        })
+    })
+}
+
 pub fn preview_compress_impl(quality: Option<u8>, max_edge: Option<u32>) -> Result<CompressPreview, String> {
     let db = collection::collection_path()?;
     let media_dir = db
@@ -1080,6 +1158,12 @@ pub fn preview_compress_impl(quality: Option<u8>, max_edge: Option<u32>) -> Resu
         .join("collection.media");
     let snap = collection::snapshot()?;
     register_collations(&snap.conn)?;
+    if let Some(db_file) = snap.conn.path().map(|p| PathBuf::from(p)) {
+        if let Ok(out) = preview_compress_parallel(&db_file, &media_dir, quality, max_edge) {
+            return Ok(out);
+        }
+    }
+    // 兜底：无法打开额外只读连接时在原快照连接上串行执行（结果口径相同）
     let cst = content::preview_content_in(&snap.conn)?;
     let opts = media_compress::MediaCompressOptions::sanitized(quality, max_edge, None);
     let mp = media_compress::preview_media(&media_dir, &opts)?;
@@ -1088,14 +1172,74 @@ pub fn preview_compress_impl(quality: Option<u8>, max_edge: Option<u32>) -> Resu
     Ok(CompressPreview { content: cst, media: mp, cleanup: cp, inline_media: ip })
 }
 
+// ---------------------------------------------------------------- 预估结果缓存
+
+type PreviewSig = (u64, u128, u64, u128, u128);
+
+fn file_len_mtime(p: &Path) -> (u64, u128) {
+    let Ok(m) = fs::metadata(p) else { return (0, 0) };
+    let ns = m
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    (m.len(), ns)
+}
+
+fn preview_cache() -> &'static Mutex<std::collections::HashMap<(u8, u32), (PreviewSig, Instant, CompressPreview)>> {
+    static CACHE: std::sync::OnceLock<Mutex<std::collections::HashMap<(u8, u32), (PreviewSig, Instant, CompressPreview)>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+fn current_preview_sig(db: &Path, media_dir: &Path) -> PreviewSig {
+    let (ml, mn) = file_len_mtime(db);
+    let (wl, wn) = file_len_mtime(&PathBuf::from(format!("{}-wal", db.display())));
+    let ( _ , media_ns) = file_len_mtime(media_dir);
+    (ml, mn, wl, wn, media_ns)
+}
+
+pub fn invalidate_opt_caches() {
+    collection::invalidate_snapshot_cache();
+    report::invalidate_report_cache();
+    preview_cache().lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
 #[tauri::command]
 pub async fn optimize_preview_compress(
     quality: Option<u8>,
     max_edge: Option<u32>,
 ) -> Result<CompressPreview, String> {
-    tauri::async_runtime::spawn_blocking(move || preview_compress_impl(quality, max_edge))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        let db = collection::collection_path()?;
+        let media_dir = db
+            .parent()
+            .ok_or_else(|| "无法定位集合目录".to_string())?
+            .join("collection.media");
+        let opts = media_compress::MediaCompressOptions::sanitized(quality, max_edge, None);
+        let key = (opts.quality, opts.max_edge);
+        let sig = current_preview_sig(&db, &media_dir);
+        {
+            let map = preview_cache().lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((cached_sig, born, cached)) = map.get(&key) {
+                if *cached_sig == sig && born.elapsed() < Duration::from_secs(45) {
+                    return Ok(cached.clone());
+                }
+            }
+        }
+        let res = preview_compress_impl(Some(opts.quality), Some(opts.max_edge))?;
+        {
+            let mut map = preview_cache().lock().unwrap_or_else(|e| e.into_inner());
+            if map.len() >= 8 {
+                map.clear();
+            }
+            map.insert(key, (sig, Instant::now(), res.clone()));
+        }
+        Ok(res)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1117,6 +1261,7 @@ pub async fn optimize_dedupe_styles(app: AppHandle) -> Result<StyleMergeResult, 
         let root = anki::backup_root();
         let was_running = ensure_closed_for_write()?;
         let r = style_merge_impl(&db, &root);
+        invalidate_opt_caches();
         let reopened = if was_running { reopen_anki() } else { false };
         r.map(|mut x| {
             x.reopened = reopened;
@@ -1210,6 +1355,7 @@ pub async fn optimize_dedupe_media(app: AppHandle) -> Result<MediaDedupeOutcome,
         let root = anki::backup_root();
         let was_running = ensure_closed_for_write()?;
         let r = media_dedupe_impl(&db, &media_dir, &root);
+        invalidate_opt_caches();
         let reopened = if was_running { reopen_anki() } else { false };
         r.map(|mut x| {
             x.reopened = reopened;

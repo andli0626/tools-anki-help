@@ -566,3 +566,33 @@ fn full_pipeline_cleanup_and_inline_extract() {
     assert_eq!(gone, 0);
     drop(conn);
 }
+
+#[test]
+fn preview_compress_parallel_matches_serial_on_fixture() {
+    let fx = build_fixture("parallel-preview");
+    let conn = Connection::open(&fx.db).unwrap();
+    register_collations(&conn).unwrap();
+    let serial_content = content::preview_content_in(&conn).unwrap();
+    let opts = media_compress::MediaCompressOptions::sanitized(Some(78), Some(1600), None);
+    let serial_media = media_compress::preview_media(&fx.media, &opts).unwrap();
+    let serial_cleanup = cleanup::scan_cleanup_preview(&conn, &fx.media).unwrap();
+    let serial_inline = inline_media::preview_inline_media(&conn, &fx.media).unwrap();
+
+    let par = preview_compress_parallel(&fx.db, &fx.media, Some(78), Some(1600)).unwrap();
+    assert_eq!(par.content, serial_content);
+    assert_eq!(par.media.candidates, serial_media.candidates);
+    assert_eq!(par.media.estimated_saved_bytes, serial_media.estimated_saved_bytes);
+    assert_eq!(par.cleanup.estimated_reclaim_bytes, serial_cleanup.estimated_reclaim_bytes);
+    assert_eq!(par.cleanup.unused_media.count, serial_cleanup.unused_media.count);
+    assert_eq!(par.cleanup.duplicate_notes.groups, serial_cleanup.duplicate_notes.groups);
+    assert_eq!(par.inline_media.items, serial_inline.items);
+    assert_eq!(par.inline_media.notes, serial_inline.notes);
+    assert_eq!(par.inline_media.db_shrink_estimate, serial_inline.db_shrink_estimate);
+
+    // collect_report 在合并 dbstat/notes 后字段仍与旧口径一致
+    let st = report::collect_report(&conn, &fx.db, &fx.media).unwrap();
+    assert_eq!(st.notes, 5);
+    assert_eq!(st.media_files, 3);
+    assert!(!st.tables.is_empty(), "dbstat 表占用应非空");
+    assert!(st.text_raw_bytes > st.text_plain_bytes);
+}

@@ -1,0 +1,77 @@
+{
+ "summary": {
+  "round": 0,
+  "seed": 20261230,
+  "total": 3,
+  "pass": 3,
+  "targetCssMd5": "780decd7d6df0b019c603a69080cb977",
+  "liveCommonMd5": "9e169e57eeb1d13be9ce8d57c2a4edda",
+  "poolCounts": {
+   "S2": 52606,
+   "S1": 86944,
+   "S4": 124664,
+   "S3": 5543
+  },
+  "alloc": {
+   "S1": 32,
+   "S2": 20,
+   "S3": 2,
+   "S4": 46
+  },
+  "byStratum": {
+   "S1": {
+    "total": 3,
+    "pass": 3
+   }
+  },
+  "failByAssert": {},
+  "topFailKinds": [],
+  "elapsedSec": 2.8
+ },
+ "sample": [
+  {
+   "nid": 1797235787073,
+   "stratum": "S1"
+  },
+  {
+   "nid": 1798457331434,
+   "stratum": "S1"
+  },
+  {
+   "nid": 1798445138021,
+   "stratum": "S1"
+  }
+ ],
+ "notes": [
+  {
+   "nid": 1797235787073,
+   "type": "h5-host-app-integration技能解读·问答",
+   "stratum": "S1",
+   "seedIndex": 1,
+   "fails": [],
+   "pass": true,
+   "hasClozeMarkup": false,
+   "failCount": 0
+  },
+  {
+   "nid": 1798457331434,
+   "type": "h5-host-app-integration技能解读·问答",
+   "stratum": "S1",
+   "seedIndex": 2,
+   "fails": [],
+   "pass": true,
+   "hasClozeMarkup": false,
+   "failCount": 0
+  },
+  {
+   "nid": 1798445138021,
+   "type": "h5-host-app-integration技能解读·问答",
+   "stratum": "S1",
+   "seedIndex": 3,
+   "fails": [],
+   "pass": true,
+   "hasClozeMarkup": false,
+   "failCount": 0
+  }
+ ]
+}

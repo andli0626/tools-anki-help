@@ -6,6 +6,9 @@ use crate::styles::detect::{self, TypeInfo};
 use crate::styles::scope::{self, ScopeData, ScopeReq};
 use crate::styles::tweak::{self, RenderedCss};
 use crate::styles::assets;
+use crate::styles::compat;
+use crate::styles::template_ops;
+use crate::styles::template_fix::AdaptedTemplate;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -32,6 +35,12 @@ pub struct ApplyReq {
     pub sync_after: bool,
     #[serde(default)]
     pub allow_template_risk: bool,
+    /// 是否追加历史兼容层；None = 按设置的默认（仅当前默认资产生效）
+    #[serde(default)]
+    pub compat_layer: Option<bool>,
+    /// 是否同时统一可自动适配的历史模板（空历史类型 + 有笔记 B 桶）；None/false = 不联动
+    #[serde(default)]
+    pub unify_historical_templates: Option<bool>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -93,6 +102,17 @@ pub struct ApplyResult {
     pub sync_skipped_reason: Option<String>,
     pub duration_ms: u64,
     pub applied_at: String,
+    // ---- 一键替换增强：历史兼容层 + 历史模板联动 + 历史笔记修复报告 ----
+    /// 本次写入的 CSS 是否包含历史兼容层
+    pub compat_enabled: bool,
+    pub compat_version: Option<u32>,
+    pub compat_chars: usize,
+    /// 本次联动统一的历史模板类型数（空历史类型 + 有笔记 B 桶）
+    pub unified_template_types: usize,
+    /// 其中无笔记的历史类型数
+    pub unified_empty_types: usize,
+    /// 历史笔记扫描结果（修复范围报告；扫描失败为 None）
+    pub legacy: Option<crate::styles::legacy::LegacyScan>,
 }
 
 /// 单个类型的替换计划项。
@@ -244,7 +264,11 @@ pub async fn execute(app: Option<&AppHandle>, req: &ApplyReq) -> Result<ApplyRes
     let asset = assets::get(&req.asset_id)?;
     let base = assets::base_css(&asset.id)?;
     let params = tweak::normalize(&req.tweak)?;
-    let rendered: RenderedCss = tweak::render(&asset.id, base, &params);
+    let settings0 = anki::load_settings();
+    let compat_enabled = req
+        .compat_layer
+        .unwrap_or_else(|| compat::applies_to(&settings0, &asset.id));
+    let rendered: RenderedCss = tweak::render_effective(&asset.id, base, &params, compat_enabled);
     let target_css = rendered.css.clone();
     let target_md5 = rendered.md5.clone();
     let target_sha1_8 = rendered.sha1_8.clone();
@@ -256,6 +280,16 @@ pub async fn execute(app: Option<&AppHandle>, req: &ApplyReq) -> Result<ApplyRes
     let types = scope::load_type_infos(&snap.conn)?;
     let sc = scope::compute_scope(&snap.conn, &scope_req)?;
     let (scm_before, notes_before, cards_before) = read_col_stats(&snap.conn);
+    // 历史模板联动（可选）：只纳入可自动适配（无需人工确认）且有模板变化的类型
+    let hist_tpl: Vec<template_ops::TypeTemplatePlan> = if req.unify_historical_templates == Some(true) {
+        let plans = template_ops::build_plan_ext(&snap.conn, &types, &sc.totals_by_mid, &target_css, sc.is_all)?;
+        plans
+            .into_iter()
+            .filter(|p| template_ops::plan_is_auto_eligible(p) && (p.note_count > 0 || sc.is_all))
+            .collect()
+    } else {
+        Vec::new()
+    };
     drop(snap);
 
     let delete_button_on = params.show_delete_button == Some(true);
@@ -332,10 +366,16 @@ pub async fn execute(app: Option<&AppHandle>, req: &ApplyReq) -> Result<ApplyRes
         sync_skipped_reason: None,
         duration_ms: 0,
         applied_at: applied_at.clone(),
+        compat_enabled: rendered.compat,
+        compat_version: rendered.compat_version,
+        compat_chars: rendered.compat_chars,
+        unified_template_types: 0,
+        unified_empty_types: 0,
+        legacy: None,
     };
 
     // ---------- 3) 无需变更：只收敛默认样式与微调 ----------
-    if changed.is_empty() {
+    if changed.is_empty() && hist_tpl.is_empty() {
         let mut settings = anki::load_settings();
         settings.default_style_asset_id = Some(asset.id.clone());
         let doc = tweak::TweakDoc {
@@ -351,6 +391,9 @@ pub async fn execute(app: Option<&AppHandle>, req: &ApplyReq) -> Result<ApplyRes
             "appliedAt": applied_at,
             "changedTypes": 0,
             "scopeLabel": scope_label(&sc),
+            "compatVersion": rendered.compat_version,
+            "compatEnabled": rendered.compat,
+            "unifiedTemplateTypes": 0,
         }));
         anki::save_settings(&settings)?;
         result.default_set = true;
@@ -372,10 +415,16 @@ pub async fn execute(app: Option<&AppHandle>, req: &ApplyReq) -> Result<ApplyRes
     let registry = live_registry()
         .await
         .map_err(|e| format!("无法连接运行中的 Anki（AnkiConnect）：{e}。请确认 Anki 已启动并安装 AnkiConnect"))?;
-    let missing: Vec<String> = changed
+    let mut live_names: Vec<String> = changed.iter().map(|p| p.name.clone()).collect();
+    for hp in &hist_tpl {
+        if !live_names.contains(&hp.name) {
+            live_names.push(hp.name.clone());
+        }
+    }
+    let missing: Vec<String> = live_names
         .iter()
-        .filter(|p| !registry.contains_key(&p.name))
-        .map(|p| p.name.clone())
+        .filter(|n| !registry.contains_key(n.as_str()))
+        .cloned()
         .collect();
     if !missing.is_empty() {
         return Err(format!(
@@ -406,43 +455,58 @@ pub async fn execute(app: Option<&AppHandle>, req: &ApplyReq) -> Result<ApplyRes
     )?;
     result.backup_id = Some(meta.id.clone());
     result.backup_dir = Some(meta.dir.clone());
+    let _ = backup::set_compat_info(&meta.id, rendered.compat_version, rendered.compat);
     let keep = settings.style_backup_keep_count.max(1) as usize;
     result.pruned = backup::prune_backups(keep);
 
-    // 模板变更（删除按钮注入/清理）单独存一份模板备份（复用模板统一备份目录，支持回滚）
+    // 模板变更单独存一份模板备份（删除按钮注入/清理 + 可选的历史模板联动），支持回滚
     let template_changed: Vec<&PlannedType> = changed
         .iter()
         .filter(|p| p.template_changed && p.desired_templates.is_some())
         .collect();
-    if !template_changed.is_empty() {
-        let mut items: Vec<crate::styles::template_ops::TplBackupItem> = Vec::new();
-        for p in &template_changed {
-            let Some(desired) = &p.desired_templates else { continue };
-            let Some(t) = types.iter().find(|t| t.name == p.name) else { continue };
-            let mut tpls: Vec<crate::styles::template_fix::AdaptedTemplate> = Vec::new();
-            for (ord, (_tord, name, q, a)) in t.templates.iter().enumerate() {
-                let (after_q, after_a) = desired
-                    .iter()
-                    .find(|(n, _, _)| n == name)
-                    .map(|(_, dq, da)| (dq.clone(), da.clone()))
-                    .unwrap_or((q.clone(), a.clone()));
-                tpls.push(crate::styles::template_fix::AdaptedTemplate {
-                    ord: ord as i64,
-                    name: name.clone(),
-                    before_qfmt: q.clone(),
-                    before_afmt: a.clone(),
-                    after_qfmt: after_q,
-                    after_afmt: after_a,
-                    changed: true,
-                });
-            }
-            items.push(crate::styles::template_ops::TplBackupItem {
-                name: p.name.clone(),
-                templates: tpls,
+    let mut tpl_backup_items: Vec<crate::styles::template_ops::TplBackupItem> = Vec::new();
+    for p in &template_changed {
+        let Some(desired) = &p.desired_templates else { continue };
+        let Some(t) = types.iter().find(|t| t.name == p.name) else { continue };
+        let mut tpls: Vec<AdaptedTemplate> = Vec::new();
+        for (ord, (_tord, name, q, a)) in t.templates.iter().enumerate() {
+            let (after_q, after_a) = desired
+                .iter()
+                .find(|(n, _, _)| n == name)
+                .map(|(_, dq, da)| (dq.clone(), da.clone()))
+                .unwrap_or((q.clone(), a.clone()));
+            tpls.push(AdaptedTemplate {
+                ord: ord as i64,
+                name: name.clone(),
+                before_qfmt: q.clone(),
+                before_afmt: a.clone(),
+                after_qfmt: after_q,
+                after_afmt: after_a,
+                changed: true,
             });
         }
-        let tpl_notes: i64 = template_changed.iter().map(|p| p.scope_notes.max(0)).sum();
-        if let Ok(meta) = crate::styles::template_ops::create_template_backup(items, tpl_notes) {
+        tpl_backup_items.push(crate::styles::template_ops::TplBackupItem {
+            name: p.name.clone(),
+            templates: tpls,
+        });
+    }
+    for hp in &hist_tpl {
+        if tpl_backup_items.iter().any(|x| x.name == hp.name) {
+            continue;
+        }
+        tpl_backup_items.push(crate::styles::template_ops::TplBackupItem {
+            name: hp.name.clone(),
+            templates: hp.templates.clone(),
+        });
+    }
+    if !tpl_backup_items.is_empty() {
+        let tpl_notes: i64 = template_changed.iter().map(|p| p.scope_notes.max(0)).sum::<i64>()
+            + hist_tpl
+                .iter()
+                .filter(|hp| !template_changed.iter().any(|p| p.name == hp.name))
+                .map(|hp| hp.note_count.max(0))
+                .sum::<i64>();
+        if let Ok(meta) = crate::styles::template_ops::create_template_backup(tpl_backup_items, tpl_notes) {
             if let Some(style_backup_id) = &result.backup_id {
                 let _ = backup::attach_template_backup(style_backup_id, &meta.id);
             }
@@ -466,7 +530,11 @@ pub async fn execute(app: Option<&AppHandle>, req: &ApplyReq) -> Result<ApplyRes
     }
 
     // ---------- 6) 写入（AnkiConnect multi 批量发送 + 失败逐项重试与自动修复） ----------
-    let total = changed.len();
+    let hist_only: Vec<&template_ops::TypeTemplatePlan> = hist_tpl
+        .iter()
+        .filter(|hp| !changed.iter().any(|p| p.name == hp.name))
+        .collect();
+    let total = changed.len() + hist_only.len();
     let css_items: Vec<(String, String)> = changed
         .iter()
         .filter(|p| p.css_changed)
@@ -480,11 +548,25 @@ pub async fn execute(app: Option<&AppHandle>, req: &ApplyReq) -> Result<ApplyRes
     emit_progress(app, "write", 0, total, &format!("批量写入 CSS（{} 个类型）…", css_items.len()));
     let css_errs = crate::styles::template_ops::write_css_batch(&css_items, &repair_empty_names).await;
 
-    let tpl_items: Vec<(String, Vec<(String, String, String)>)> = changed
+    let mut tpl_items: Vec<(String, Vec<(String, String, String)>)> = changed
         .iter()
         .filter(|p| p.template_changed)
         .filter_map(|p| p.desired_templates.as_ref().map(|d| (p.name.clone(), d.clone())))
         .collect();
+    if !hist_tpl.is_empty() {
+        emit_progress(app, "templates", 0, hist_tpl.len(), &format!("统一历史模板（{} 个类型）…", hist_tpl.len()));
+    }
+    for hp in &hist_tpl {
+        if tpl_items.iter().any(|(n, _)| n == &hp.name) {
+            continue;
+        }
+        let list: Vec<(String, String, String)> = hp
+            .templates
+            .iter()
+            .map(|t| (t.name.clone(), t.after_qfmt.clone(), t.after_afmt.clone()))
+            .collect();
+        tpl_items.push((hp.name.clone(), list));
+    }
     emit_progress(app, "write", 0, total, &format!("批量写入模板（{} 个类型）…", tpl_items.len()));
     let tpl_errs = crate::styles::template_ops::write_templates_batch(&tpl_items).await;
 
@@ -509,6 +591,20 @@ pub async fn execute(app: Option<&AppHandle>, req: &ApplyReq) -> Result<ApplyRes
                 name: p.name.clone(),
                 error: last_err,
             });
+        }
+    }
+    // 仅模板联动（不在 changed 里）的历史类型
+    for hp in &hist_tpl {
+        if !hist_only.iter().any(|x| x.name == hp.name) {
+            continue;
+        }
+        if let Some(te) = tpl_errs.get(&hp.name) {
+            failed.push(FailedType {
+                name: hp.name.clone(),
+                error: format!("模板写入失败：{te}"),
+            });
+        } else {
+            written += 1;
         }
     }
     emit_progress(app, "write", total, total, "写入完成，回读校验中…");
@@ -550,6 +646,31 @@ pub async fn execute(app: Option<&AppHandle>, req: &ApplyReq) -> Result<ApplyRes
             mismatched.push(p.name.clone());
         }
     }
+    for hp in &hist_tpl {
+        if changed.iter().any(|p| p.name == hp.name) {
+            continue;
+        }
+        let Some(t) = after_map.get(hp.name.as_str()) else {
+            mismatched.push(hp.name.clone());
+            continue;
+        };
+        let mut ok = true;
+        for at in &hp.templates {
+            if !at.changed {
+                continue;
+            }
+            match t.templates.iter().find(|(_, tn, _, _)| tn == &at.name) {
+                Some((_, _, q, a)) if q == &at.after_qfmt && a == &at.after_afmt => {}
+                _ => {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if !ok {
+            mismatched.push(hp.name.clone());
+        }
+    }
     result.verify_ok = total.saturating_sub(mismatched.len());
     result.verify_mismatch = mismatched.clone();
     result.scm_after = scm_after;
@@ -573,6 +694,21 @@ pub async fn execute(app: Option<&AppHandle>, req: &ApplyReq) -> Result<ApplyRes
 
     // ---------- 8) 全部成功才更新默认样式 ----------
     let all_ok = result.failed.is_empty() && result.verify_mismatch.is_empty();
+    let unified_ok: Vec<&template_ops::TypeTemplatePlan> = hist_tpl
+        .iter()
+        .filter(|hp| !result.failed.iter().any(|f| f.name == hp.name) && !result.verify_mismatch.iter().any(|m| m == &hp.name))
+        .collect();
+    result.unified_template_types = unified_ok.len();
+    result.unified_empty_types = unified_ok.iter().filter(|hp| hp.note_count <= 0).count();
+    // 历史模板联动成功但不在「已有模板变更」计数内的类型（典型：与 CSS 变更重叠的空历史类型）补计入 template_written
+    for hp in &unified_ok {
+        let counted = changed
+            .iter()
+            .any(|p| p.name == hp.name && p.template_changed && p.desired_templates.is_some());
+        if !counted {
+            result.template_written += 1;
+        }
+    }
     emit_progress(app, "finalize", total, total, "更新默认样式与微调参数…");
     if all_ok {
         settings.default_style_asset_id = Some(asset.id.clone());
@@ -590,6 +726,9 @@ pub async fn execute(app: Option<&AppHandle>, req: &ApplyReq) -> Result<ApplyRes
             "changedTypes": result.changed,
             "changedNotes": result.changed_notes,
             "scopeLabel": scope_label(&sc),
+            "compatVersion": rendered.compat_version,
+            "compatEnabled": rendered.compat,
+            "unifiedTemplateTypes": result.unified_template_types,
         }));
         anki::save_settings(&settings)?;
         result.default_set = true;
@@ -643,6 +782,8 @@ pub async fn execute(app: Option<&AppHandle>, req: &ApplyReq) -> Result<ApplyRes
         result.sync_skipped_reason = Some("已按设置跳过自动同步（可稍后手动点击 Anki 同步）".into());
     }
 
+    // 历史笔记修复报告（只读扫描，带缓存；失败不影响替换结果）
+    result.legacy = crate::styles::legacy::scan_cached(compat::is_enabled(&settings)).ok();
     result.duration_ms = t0.elapsed().as_millis() as u64;
     write_apply_log(&result);
     emit_progress(app, "done", total, total, "样式替换流程结束");

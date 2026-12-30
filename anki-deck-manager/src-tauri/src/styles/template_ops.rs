@@ -88,10 +88,21 @@ pub fn build_plan(
     totals: &HashMap<i64, i64>,
     target_css: &str,
 ) -> Result<Vec<TypeTemplatePlan>, String> {
+    build_plan_ext(conn, types, totals, target_css, false)
+}
+
+/// 同 [`build_plan`]，但 `include_empty=true` 时也纳入「无笔记的历史类型」（一键替换可选联动统一空历史类型模板）。
+pub fn build_plan_ext(
+    conn: &rusqlite::Connection,
+    types: &[TypeInfo],
+    totals: &HashMap<i64, i64>,
+    target_css: &str,
+    include_empty: bool,
+) -> Result<Vec<TypeTemplatePlan>, String> {
     let mut out = Vec::new();
     for t in types {
         let notes = totals.get(&t.id).copied().unwrap_or(0);
-        if notes <= 0 {
+        if notes <= 0 && !include_empty {
             continue;
         }
         let missing = t.missing_template_fields();
@@ -101,15 +112,18 @@ pub fn build_plan(
         }
         let plan: TemplatePlan =
             template_fix::adapt_templates(&t.name, &t.fields, &t.templates);
-        // 取一条样本笔记字段值
-        let sample: Vec<String> = conn
-            .query_row(
+        // 取一条样本笔记字段值（空历史类型没有样本）
+        let sample: Vec<String> = if notes > 0 {
+            conn.query_row(
                 "SELECT flds FROM notes WHERE mid = ?1 LIMIT 1",
                 rusqlite::params![t.id],
                 |r| r.get::<_, String>(0),
             )
             .map(|s| s.split('\u{1f}').map(|x| x.to_string()).collect())
-            .unwrap_or_default();
+            .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let (bq, ba, aq, aa) = if let Some(first) = t.templates.first() {
             let (bq, ba) = template_fix::preview_render(&first.2, &first.3, &t.fields, &sample);
             let (aq, aa) = template_fix::preview_render(
@@ -157,6 +171,65 @@ pub fn build_plan(
     Ok(out)
 }
 
+/// 一键替换「同时统一历史模板」的只读预览摘要。
+#[derive(Clone, Debug, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct HistTplSummary {
+    /// 无笔记且模板不含 sheet 的历史类型总数
+    pub empty_types: usize,
+    /// 其中可自动适配（无需人工确认）的空历史类型数
+    pub eligible_empty: usize,
+    pub eligible_empty_names: Vec<String>,
+    /// 需人工确认、不随一键替换改动的空历史类型数
+    pub needs_confirm_empty: usize,
+    /// 有笔记且模板不含 sheet、可自动适配的类型数（B 桶）
+    pub with_notes_eligible: usize,
+    pub with_notes_names: Vec<String>,
+    pub with_notes_notes: i64,
+}
+
+impl HistTplSummary {
+    pub fn total_eligible(&self) -> usize {
+        self.eligible_empty + self.with_notes_eligible
+    }
+}
+
+/// 判断一个模板方案是否可随一键替换自动执行：adapt-template 且无需人工确认且有模板变化。
+pub fn plan_is_auto_eligible(p: &TypeTemplatePlan) -> bool {
+    p.action == "adapt-template" && !p.needs_confirm && p.templates.iter().any(|t| t.changed)
+}
+
+/// 汇总「一键替换可联动统一的历史模板」（含空历史类型，只读）。
+pub fn hist_template_summary(
+    conn: &rusqlite::Connection,
+    types: &[TypeInfo],
+    totals: &HashMap<i64, i64>,
+    target_css: &str,
+) -> Result<HistTplSummary, String> {
+    let plans = build_plan_ext(conn, types, totals, target_css, true)?;
+    let mut out = HistTplSummary::default();
+    for p in &plans {
+        if p.note_count <= 0 {
+            out.empty_types += 1;
+            if plan_is_auto_eligible(p) {
+                out.eligible_empty += 1;
+                if out.eligible_empty_names.len() < 12 {
+                    out.eligible_empty_names.push(p.name.clone());
+                }
+            } else {
+                out.needs_confirm_empty += 1;
+            }
+        } else if plan_is_auto_eligible(p) {
+            out.with_notes_eligible += 1;
+            out.with_notes_notes += p.note_count;
+            if out.with_notes_names.len() < 12 {
+                out.with_notes_names.push(p.name.clone());
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// 当前「配置后的默认样式」目标（默认资产 + 已保存微调）。
 pub fn current_target() -> Result<(String, String, String), String> {
     let settings = anki::load_settings();
@@ -173,7 +246,8 @@ pub fn current_target() -> Result<(String, String, String), String> {
         .map(tweak::doc_from_value)
         .map(|d| d.params)
         .unwrap_or_default();
-    let rendered = tweak::render(&asset_id, base, &params);
+    let compat_on = crate::styles::compat::applies_to(&settings, &asset_id);
+    let rendered = tweak::render_effective(&asset_id, base, &params, compat_on);
     Ok((asset_id, rendered.css, rendered.md5))
 }
 
@@ -794,6 +868,8 @@ mod tests {
             scope: None,
             sync_after: true,
             allow_template_risk: false,
+            compat_layer: None,
+            unify_historical_templates: None,
         };
         let r1 = rt.block_on(crate::styles::apply::execute(None, &req)).expect("style apply");
         let _ = std::fs::write("/tmp/style-apply-real.json", serde_json::to_string_pretty(&r1).unwrap());

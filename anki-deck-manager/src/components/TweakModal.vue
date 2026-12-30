@@ -450,6 +450,26 @@ function doResetSaved() {
   resetSaved()
 }
 
+// ---------------- 历史兼容层开关（全局设置，随一键替换写入） ----------------
+const compat = ref(null)
+const compatBusy = ref(false)
+async function loadCompatInfo() {
+  try { compat.value = await invoke('style_compat_get') } catch (_) { compat.value = null }
+}
+async function toggleCompat(ev) {
+  const enabled = ev.target.checked
+  compatBusy.value = true
+  try {
+    compat.value = await invoke('style_compat_set', { enabled })
+    emit('compat-changed', compat.value)
+    await loadBaseCss()
+    await doRender()
+  } catch (e) {
+    ev.target.checked = !enabled
+    err.value = String(e)
+  } finally { compatBusy.value = false }
+}
+
 // ---------------- 预览 CSS（基准 / 当前） ----------------
 
 let baseSeq = 0
@@ -538,6 +558,7 @@ onMounted(async () => {
     docMo = new MutationObserver(syncNarrow)
     docMo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-font-scale'] })
   }
+  await loadCompatInfo()
   await loadBaseCss()
   await doRender()
   await nextTick()
@@ -891,8 +912,12 @@ onUnmounted(() => {
             </ul>
             <div v-else class="diff-empty">还没有改动 —— 拖动左侧滑杆，或点上方预设试试</div>
             <div class="diff-foot">
-              有效 CSS：{{ rendered ? `${rendered.chars.toLocaleString()} 字符 · md5 ${rendered.md5.slice(0, 8)}` : '—' }}{{ rendered?.overridden ? ' · 含微调覆盖层' : '' }}
+              有效 CSS：{{ rendered ? `${rendered.chars.toLocaleString()} 字符 · md5 ${rendered.md5.slice(0, 8)}` : '—' }}{{ rendered?.overridden ? ' · 含微调覆盖层' : '' }}{{ rendered?.compat ? ` · 含历史兼容层 v${rendered.compatVersion}（+${rendered.compatChars} 字符）` : '' }}
             </div>
+            <label class="chk-inline compat-row" style="margin-top:6px">
+              <input type="checkbox" :checked="compat?.enabled !== false" :disabled="compatBusy" @change="toggleCompat" />
+              <span>历史兼容层 v{{ compat?.version || 1 }}（追加在有效样式末尾，修复历史笔记 .b 冲突 / 来源链接 / 内联样式；仅对当前默认资产生效）</span>
+            </label>
           </div>
         </div>
       </div>

@@ -21,7 +21,43 @@ pub struct ContentStats {
 }
 
 const RAW_TAGS: [&str; 5] = ["pre", "code", "textarea", "script", "style"];
-const EMPTY_ATTRS: [&str; 3] = ["class", "id", "style"];
+
+/// 快速判定字段是否**绝不可能**被 `minify_field` 改短：
+/// 不含 `<`（注释、标签清理、raw 标签块都需要 `<`），首尾无 HTML 空白，内部也没有
+/// 连续空白或非普通空格（Tab/换行/回车/换页）的空白。
+/// 满足上述条件时 tokenize/collapse_ws/trim 均为恒等变换，跳过全部字符串分配。
+fn field_may_change(text: &str) -> bool {
+    let b = text.as_bytes();
+    if b.is_empty() {
+        return false;
+    }
+    // 1) 空白折叠或首尾 trim 的必要条件（str::contains 使用 SIMD 子串查找，零分配）
+    if is_html_ws(b[0])
+        || is_html_ws(b[b.len() - 1])
+        || text.contains("  ")
+        || text.contains('\t')
+        || text.contains('\n')
+        || text.contains('\r')
+        || b.contains(&0x0c)
+    {
+        return true;
+    }
+    // 2) 闭合注释删除的必要条件（未闭合注释不走删除分支）
+    if let Some(open) = text.find("<!--") {
+        if text[open + 4..].contains("-->") {
+            return true;
+        }
+    }
+    // 3) 空属性清理的必要条件：属性值为空字符串或纯空白（单空格/其它空白已由上方覆盖或显式检查）
+    if text.contains("\"\"")
+        || text.contains("''")
+        || text.contains("=\" ")
+        || text.contains("=' ")
+    {
+        return true;
+    }
+    false
+}
 
 fn is_html_ws(b: u8) -> bool {
     matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0c)
@@ -31,8 +67,8 @@ fn is_ascii_alpha(b: u8) -> bool {
     b.is_ascii_alphabetic()
 }
 
-/// 解析 `<` 之后紧跟的标签名（返回 (小写标签名, 标签名结束位置相对 `<`+1 的偏移)）
-fn tag_name_after(text: &str, start: usize) -> Option<(String, usize)> {
+/// 解析 `<` 之后紧跟的标签名（返回小写比较用切片，避免每次分配 String）
+fn tag_name_after(text: &str, start: usize) -> Option<(&str, usize)> {
     let bytes = text.as_bytes();
     let mut i = start;
     while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-') {
@@ -41,7 +77,7 @@ fn tag_name_after(text: &str, start: usize) -> Option<(String, usize)> {
     if i == start {
         return None;
     }
-    Some((text[start..i].to_ascii_lowercase(), i))
+    Some((&text[start..i], i))
 }
 
 /// 从 `from` 开始找不区分大小写的 `needle`（needle 必须是小写 ASCII）
@@ -108,6 +144,10 @@ fn clean_tag(tag: &str) -> String {
     let Some((_name, name_end)) = tag_name_after(tag, 1) else {
         return tag.to_string();
     };
+    // 没有 '=' 就不可能出现空属性，直接零拷贝返回（避免给每个标签分配 String）
+    if !bytes.contains(&b'=') {
+        return tag.to_string();
+    }
     let mut out = String::with_capacity(tag.len());
     out.push_str(&tag[..name_end]);
     let mut i = name_end;
@@ -130,16 +170,19 @@ fn clean_tag(tag: &str) -> String {
             out.push_str(&tag[ws_start..i]);
             break;
         }
-        // 属性名
+        // 属性名（借用切片比较，不分配小写 String）
         let attr_start = i;
         while i < bytes.len()
             && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'-' || bytes[i] == b'_' || bytes[i] == b':')
         {
             i += 1;
         }
-        let attr_name = tag[attr_start..i].to_ascii_lowercase();
+        let attr_name = &tag[attr_start..i];
+        let is_target_attr = attr_name.eq_ignore_ascii_case("class")
+            || attr_name.eq_ignore_ascii_case("id")
+            || attr_name.eq_ignore_ascii_case("style");
         let mut matched_empty = false;
-        if EMPTY_ATTRS.contains(&attr_name.as_str()) {
+        if is_target_attr {
             let mut j = i;
             while j < bytes.len() && is_html_ws(bytes[j]) {
                 j += 1;
@@ -276,8 +319,9 @@ fn tokenize(text: &str) -> Vec<Seg> {
         // 原始内容块：<pre> / <code> / <textarea> / <script> / <style>
         if !is_close && is_ascii_alpha(next.unwrap()) {
             if let Some((name, _)) = tag_name_after(tag, 1) {
-                if RAW_TAGS.contains(&name.as_str()) && !tag.trim_end().ends_with("/>") {
-                    let close_pat = format!("</{}", name);
+                if let Some(raw_tag) = RAW_TAGS.iter().find(|rt| name.eq_ignore_ascii_case(rt)).copied() {
+                    if !tag.trim_end().ends_with("/>") {
+                    let close_pat = format!("</{}", raw_tag);
                     let body_from = end + 1;
                     if let Some(c_rel) = find_ci_lower(text, body_from, &close_pat) {
                         let after_name = c_rel + close_pat.len();
@@ -299,6 +343,7 @@ fn tokenize(text: &str) -> Vec<Seg> {
                     flush_text(&mut buf, &mut segs);
                     segs.push(Seg::Raw(text[lt..].to_string()));
                     break;
+                    }
                 }
             }
         }
@@ -336,7 +381,7 @@ fn collapse_ws(s: &str) -> String {
 /// 文本节点只折叠连续空白、不删除标签间仅有的那个空格：`</b> <i>` 的空格有语义，
 /// 只有字段首尾的纯空白才会被去掉。
 pub fn minify_field(text: &str) -> Option<String> {
-    if text.is_empty() {
+    if !field_may_change(text) {
         return None;
     }
     // 去掉注释后合并相邻文本
@@ -358,17 +403,10 @@ pub fn minify_field(text: &str) -> Option<String> {
     for (idx, seg) in merged.into_iter().enumerate() {
         match seg {
             Seg::Text(t) => {
-                let mut c = collapse_ws(&t);
-                if idx == 0 {
-                    c = c.trim_start_matches(' ').to_string();
-                }
-                if idx + 1 == n {
-                    c = c.trim_end_matches(' ').to_string();
-                }
-                if c.is_empty() {
-                    continue;
-                }
-                out.push_str(&c);
+                let c = collapse_ws(&t);
+                let s1 = if idx == 0 { c.trim_start_matches(' ') } else { c.as_str() };
+                let s2 = if idx + 1 == n { s1.trim_end_matches(' ') } else { s1 };
+                out.push_str(s2);
             }
             Seg::Tag(t) => out.push_str(&t),
             Seg::Raw(r) => out.push_str(&r),
@@ -383,19 +421,23 @@ pub fn minify_field(text: &str) -> Option<String> {
 
 /// 压缩整条 `notes.flds`（保留 `\x1f` 字段分隔符）。
 pub fn minify_flds(flds: &str) -> Option<String> {
-    let mut changed = false;
-    let parts: Vec<String> = flds
-        .split('\x1f')
-        .map(|field| match minify_field(field) {
-            Some(new) => {
-                changed = true;
-                new
-            }
-            None => field.to_string(),
-        })
-        .collect();
-    if changed {
-        Some(parts.join("\x1f"))
+    // 懒构建输出缓冲：未改动的字段只拷贝切片，不逐字段分配 String / Vec。
+    let mut out: Option<String> = None;
+    let mut copied_until = 0usize;
+    let mut pos = 0usize;
+    for field in flds.split('\x1f') {
+        let end = pos + field.len();
+        if let Some(new_field) = minify_field(field) {
+            let buf = out.get_or_insert_with(|| String::with_capacity(flds.len()));
+            buf.push_str(&flds[copied_until..pos]);
+            buf.push_str(&new_field);
+            copied_until = end;
+        }
+        pos = end + 1; // 跳过 \x1f 分隔符字节
+    }
+    if let Some(mut out) = out {
+        out.push_str(&flds[copied_until..]);
+        Some(out)
     } else {
         None
     }
@@ -407,17 +449,16 @@ fn scan_notes(conn: &Connection) -> Result<(ContentStats, Vec<(i64, String)>), S
         .map_err(|e| format!("读取笔记失败：{e}"))?;
     let mut stats = ContentStats::default();
     let mut updates: Vec<(i64, String)> = Vec::new();
-    let rows = stmt
-        .query_map([], |r| {
-            let id: i64 = r.get(0)?;
-            let flds: String = r.get(1)?;
-            Ok((id, flds))
-        })
-        .map_err(|e| format!("查询笔记失败：{e}"))?;
-    for row in rows {
-        let (id, flds) = row.map_err(|e| format!("读取笔记行失败：{e}"))?;
+    let mut rows = stmt.query([]).map_err(|e| format!("查询笔记失败：{e}"))?;
+    while let Some(row) = rows.next().map_err(|e| format!("读取笔记行失败：{e}"))? {
+        let id: i64 = row.get(0).map_err(|e| format!("读取笔记 id 失败：{e}"))?;
+        let flds = row
+            .get_ref(1)
+            .ok()
+            .and_then(|v| v.as_str().ok())
+            .unwrap_or("");
         stats.total_notes += 1;
-        if let Some(new_flds) = minify_flds(&flds) {
+        if let Some(new_flds) = minify_flds(flds) {
             stats.raw_before += flds.len() as u64;
             stats.raw_after += new_flds.len() as u64;
             stats.changed_notes += 1;
@@ -573,4 +614,62 @@ mod tests {
         let st2 = compress_notes_in(&conn, 1000).unwrap();
         assert_eq!(st2.changed_notes, 0);
     }
+
+
+    #[test]
+    fn field_may_change_fast_path_never_skips_shrinkable_input() {
+            fn reference_minify(text: &str) -> Option<String> {
+                // 不走 field_may_change 快路径的原始完整流程副本，用来验证快路径零漏判
+                let mut merged: Vec<Seg> = Vec::new();
+                for seg in tokenize(text) {
+                    match seg {
+                        Seg::Text(t) => {
+                            if let Some(Seg::Text(prev)) = merged.last_mut() {
+                                prev.push_str(&t);
+                            } else {
+                                merged.push(Seg::Text(t));
+                            }
+                        }
+                        other => merged.push(other),
+                    }
+                }
+                let n = merged.len();
+                let mut out = String::with_capacity(text.len());
+                for (idx, seg) in merged.into_iter().enumerate() {
+                    match seg {
+                        Seg::Text(t) => {
+                            let mut c = collapse_ws(&t);
+                            if idx == 0 { c = c.trim_start_matches(' ').to_string(); }
+                            if idx + 1 == n { c = c.trim_end_matches(' ').to_string(); }
+                            if c.is_empty() { continue; }
+                            out.push_str(&c);
+                        }
+                        Seg::Tag(t) => out.push_str(&t),
+                        Seg::Raw(r) => out.push_str(&r),
+                    }
+                }
+                if out.len() < text.len() { Some(out) } else { None }
+            }
+            let mut seed: u64 = 987654321;
+            let pieces = [
+                "<b>", "</b>", "<div class=\"\">", "<span class=' '>", "<img src='a.png'>",
+                "<!-- c -->", "<!-- unclosed", " text ", "  ", "\t", "\n", "\r", "\x0c", "你", " ", "a",
+                "<pre>a  b</pre>", "<script>x  = 1</script>", "''", "\"\"", "={{c1::x}}", "\\(a\\)",
+            ];
+            let mut checked_some = 0usize;
+            for _ in 0..10_000 {
+                let mut s = String::new();
+                for _ in 0..6 {
+                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    s.push_str(pieces[((seed >> 33) as usize) % pieces.len()]);
+                }
+                let expected = reference_minify(&s);
+                if expected.is_some() {
+                    checked_some += 1;
+                    assert!(field_may_change(&s), "fast path missed shrinkable input: {:?}", s);
+                }
+                assert_eq!(minify_field(&s), expected, "minify mismatch on {:?}", s);
+            }
+            assert!(checked_some > 3000, "expected diverse shrinkable samples, got {checked_some}");
+        }
 }

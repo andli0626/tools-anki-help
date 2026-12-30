@@ -20,12 +20,32 @@ pub mod hash;
 pub mod assets;
 #[path = "../styles/tweak.rs"]
 pub mod tweak;
+#[path = "../styles/compat.rs"]
+pub mod compat;
+
+/// 兼容层设置读取所需的最小 `AppSettings` 桩（导出器不读写设置、不追加兼容层）。
+#[allow(dead_code)]
+mod anki {
+    #[derive(Clone, Default)]
+    pub struct AppSettings {
+        #[allow(dead_code)]
+        pub(crate) style_compat_layer: Option<serde_json::Value>,
+    }
+}
 
 /// `tweak.rs` 里写的是 `use crate::styles::hash;`：在 bin crate 根下补一个同名的
 /// 转发模块，让它原样编译（不修改 AnkiHub 任何现有源文件）。
 #[allow(unused_imports)]
 mod styles {
-    pub use super::{assets, hash, tweak};
+    pub use super::{assets, compat, hash, tweak};
+
+    /// 导出器不涉及「当前默认资产」，预览时按无兼容层处理。
+    #[allow(dead_code)]
+    pub mod commands {
+        pub(crate) fn effective_default(_s: &crate::anki::AppSettings) -> (String, &'static str) {
+            (String::new(), super::assets::manifest().default_asset_id.as_str())
+        }
+    }
 }
 
 use serde::Serialize;
@@ -186,7 +206,7 @@ fn resolve_asset_id(cli_asset: Option<&str>, settings: &LoadedSettings) -> (Stri
     (assets::default_id().to_string(), "manifest")
 }
 
-fn build_bundle(asset_id: &str, settings: &mut LoadedSettings, no_tweak: bool) -> Result<BundleOut, String> {
+fn build_bundle(asset_id: &str, settings: &mut LoadedSettings, no_tweak: bool, compat: bool) -> Result<BundleOut, String> {
     assets::verify_manifest()?;
     let a = assets::get(asset_id)?;
     let base_css = assets::base_css(asset_id)?;
@@ -198,7 +218,8 @@ fn build_bundle(asset_id: &str, settings: &mut LoadedSettings, no_tweak: bool) -
             .unwrap_or_else(|_| tweak::doc_from_value(v).params),
         _ => tweak::TweakParams::default(),
     };
-    let rendered = tweak::render(asset_id, base_css, &params);
+    // `--compat`：追加历史兼容层（有效样式 = 基础 + 微调 + 历史兼容层），供历史笔记回归脚本取“一键替换将写入的 CSS”
+    let rendered = tweak::render_effective(asset_id, base_css, &params, compat);
     let (base_chars, base_bytes) = hash::size_info(base_css);
     let tweak_customized = !no_tweak && params != tweak::TweakParams::default();
     Ok(BundleOut {
@@ -258,6 +279,7 @@ struct Args {
     asset: Option<String>,
     settings: Option<String>,
     no_tweak: bool,
+    compat: bool,
     out: Option<String>,
     css_out: Option<String>,
     print_md5: bool,
@@ -268,6 +290,7 @@ fn parse_args() -> Result<Args, String> {
         asset: None,
         settings: None,
         no_tweak: false,
+        compat: false,
         out: None,
         css_out: None,
         print_md5: false,
@@ -280,6 +303,7 @@ fn parse_args() -> Result<Args, String> {
             "--out" => a.out = Some(it.next().ok_or("--out 需要参数")?),
             "--css-out" => a.css_out = Some(it.next().ok_or("--css-out 需要参数")?),
             "--no-tweak" => a.no_tweak = true,
+            "--compat" => a.compat = true,
             "--print-md5" => a.print_md5 = true,
             "-h" | "--help" => {
                 println!(
@@ -312,7 +336,7 @@ fn run() -> Result<(), String> {
     let args = parse_args()?;
     let mut settings = load_settings(args.settings.as_deref())?;
     let (asset_id, asset_source) = resolve_asset_id(args.asset.as_deref(), &settings);
-    let mut bundle = build_bundle(&asset_id, &mut settings, args.no_tweak)?;
+    let mut bundle = build_bundle(&asset_id, &mut settings, args.no_tweak, args.compat)?;
     bundle.asset_source = asset_source.to_string();
 
     let json_text = serde_json::to_string_pretty(&bundle)
@@ -367,7 +391,7 @@ mod tests {
     fn default_export_equals_base_css() {
         let p = tmp_settings("{}", "empty");
         let mut s = load_settings(Some(p.to_str().unwrap())).unwrap();
-        let b = build_bundle("paper-sheet-v2", &mut s, false).unwrap();
+        let b = build_bundle("paper-sheet-v2", &mut s, false, false).unwrap();
         assert_eq!(b.effective.css, assets::base_css("paper-sheet-v2").unwrap());
         assert!(!b.effective.overridden);
         assert_eq!(b.effective.md5, b.base.md5);
@@ -382,7 +406,7 @@ mod tests {
         );
         let mut s = load_settings(Some(p.to_str().unwrap())).unwrap();
         assert_eq!(resolve_asset_id(None, &s), ("paper-sheet-v2".to_string(), "settings"));
-        let b = build_bundle("paper-sheet-v2", &mut s, false).unwrap();
+        let b = build_bundle("paper-sheet-v2", &mut s, false, false).unwrap();
         let params = tweak::normalize(&s.tweak_params.clone().unwrap()).unwrap();
         let r = tweak::render("paper-sheet-v2", assets::base_css("paper-sheet-v2").unwrap(), &params);
         assert_eq!(b.effective.css, r.css);
@@ -395,13 +419,23 @@ mod tests {
     }
 
     #[test]
+    fn compat_flag_appends_history_compat_layer() {
+        let p = tmp_settings("{}", "compat");
+        let mut s = load_settings(Some(p.to_str().unwrap())).unwrap();
+        let b = build_bundle("paper-sheet-v2", &mut s, false, true).unwrap();
+        assert!(b.effective.css.contains("AnkiHub 历史兼容层"));
+        assert_ne!(b.effective.md5, b.base.md5);
+        let _ = fs::remove_file(p);
+    }
+
+    #[test]
     fn no_tweak_ignores_saved_params() {
         let p = tmp_settings(
             r#"{"style_tweaks":{"paper-sheet-v2":{"params":{"aLineHeight":1.64}}}}"#,
             "notweak",
         );
         let mut s = load_settings(Some(p.to_str().unwrap())).unwrap();
-        let b = build_bundle("paper-sheet-v2", &mut s, true).unwrap();
+        let b = build_bundle("paper-sheet-v2", &mut s, true, false).unwrap();
         assert_eq!(b.effective.css, assets::base_css("paper-sheet-v2").unwrap());
         assert!(!b.tweak_customized);
         assert_eq!(b.tweak_params, tweak::TweakParams::default());
@@ -417,7 +451,7 @@ mod tests {
             tweak_params: None,
             tweak_updated_at: None,
         });
-        assert!(build_bundle("no-such-asset", &mut s, false).is_err());
+        assert!(build_bundle("no-such-asset", &mut s, false, false).is_err());
         assert!(load_settings(Some("/tmp/ankihub-definitely-missing-settings.json")).is_err());
     }
 }

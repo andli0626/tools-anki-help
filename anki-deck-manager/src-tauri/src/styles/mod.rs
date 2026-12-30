@@ -10,14 +10,18 @@
 //! - `rollback` 备份回滚
 //! - `skill_publish` 技能同步发布（仅用户手动触发）
 //! - `template_fix` 历史类型模板统一（B 桶：不含 sheet 容器的模板适配为 paper-sheet 双卡结构）
+//! - `compat`   历史兼容层（有效样式追加段，版本化 + 可开关，随一键替换写入）
+//! - `legacy`   历史笔记只读扫描（统计兼容层要修复的历史形态命中）
 //! - `commands` 对外 Tauri 命令
 
 pub mod apply;
 pub mod assets;
 pub mod backup;
 pub mod commands;
+pub mod compat;
 pub mod detect;
 pub mod hash;
+pub mod legacy;
 pub mod quick_delete;
 pub mod skill_publish;
 pub mod rollback;

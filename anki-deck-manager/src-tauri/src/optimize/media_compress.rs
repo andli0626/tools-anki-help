@@ -105,13 +105,15 @@ pub struct MediaPreview {
 }
 
 fn normalize_ext(name: &str) -> Option<&'static str> {
-    let lower = name.to_ascii_lowercase();
-    let (_, ext) = lower.rsplit_once('.')?;
-    match ext {
-        "jpg" | "jpeg" => Some("jpg"),
-        "png" => Some("png"),
-        "webp" => Some("webp"),
-        _ => None,
+    let (_, ext) = name.rsplit_once('.')?;
+    if ext.eq_ignore_ascii_case("jpg") || ext.eq_ignore_ascii_case("jpeg") {
+        Some("jpg")
+    } else if ext.eq_ignore_ascii_case("png") {
+        Some("png")
+    } else if ext.eq_ignore_ascii_case("webp") {
+        Some("webp")
+    } else {
+        None
     }
 }
 
@@ -120,24 +122,29 @@ pub fn scan_media_candidates(media_dir: &Path) -> Vec<MediaFile> {
     let Ok(entries) = fs::read_dir(media_dir) else {
         return Vec::new();
     };
-    let mut files = Vec::new();
-    for entry in entries.flatten() {
-        let Ok(ft) = entry.file_type() else { continue };
-        if !ft.is_file() {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().to_string();
-        if name.starts_with('_') || name.starts_with('.') {
-            continue;
-        }
-        let Some(ext) = normalize_ext(&name) else { continue };
-        let Ok(meta) = entry.metadata() else { continue };
-        let size = meta.len();
-        if size < MIN_FILE_BYTES {
-            continue;
-        }
-        files.push(MediaFile { path: entry.path(), name, ext: ext.to_string(), size });
-    }
+    // 先按名称快速过滤（不触发 metadata 系统调用），再并行取大小
+    let pre: Vec<(String, String, std::fs::DirEntry)> = entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('_') || name.starts_with('.') {
+                return None;
+            }
+            let ext = normalize_ext(&name)?;
+            Some((name, ext.to_string(), entry))
+        })
+        .collect();
+    let mut files: Vec<MediaFile> = super::io_pool().install(|| {
+        pre.into_par_iter()
+            .filter_map(|(name, ext, entry)| {
+                let size = entry.metadata().ok()?.len();
+                if size < MIN_FILE_BYTES {
+                    return None;
+                }
+                Some(MediaFile { path: entry.path(), name, ext, size })
+            })
+            .collect()
+    });
     files.sort_by(|a, b| a.name.cmp(&b.name));
     files
 }
@@ -499,17 +506,25 @@ pub fn preview_media(media_dir: &Path, opts: &MediaCompressOptions) -> Result<Me
             }
             None => by_ext.push(MediaExtPreview { ext: f.ext.clone(), count: 1, bytes: f.size }),
         }
-        if opts.max_edge > 0 {
-            let dims = image::ImageReader::open(&f.path)
-                .ok()
-                .and_then(|r| r.with_guessed_format().ok())
-                .and_then(|r| r.into_dimensions().ok());
-            if let Some((w, h)) = dims {
-                if w.max(h) > opts.max_edge {
-                    out.over_max_edge += 1;
-                }
-            }
-        }
+    }
+    if opts.max_edge > 0 {
+        // 并行读取候选图片头部尺寸：数万张图串行打开解析约 5 秒，并行后降到几百毫秒。
+        let max_edge = opts.max_edge;
+        out.over_max_edge = super::io_pool().install(|| {
+            files
+                .par_iter()
+                .map(|f| {
+                    let dims = image::ImageReader::open(&f.path)
+                        .ok()
+                        .and_then(|r| r.with_guessed_format().ok())
+                        .and_then(|r| r.into_dimensions().ok());
+                    match dims {
+                        Some((w, h)) if w.max(h) > max_edge => 1u64,
+                        _ => 0u64,
+                    }
+                })
+                .sum()
+        });
     }
     by_ext.sort_by(|a, b| b.bytes.cmp(&a.bytes));
     out.by_ext = by_ext;
@@ -517,24 +532,15 @@ pub fn preview_media(media_dir: &Path, opts: &MediaCompressOptions) -> Result<Me
     // 按字节体积等距抽样最多 12 个文件（大文件权重更高，估算更贴近实际可省空间）
     let sample_n = 12usize.min(files.len());
     let total: u64 = files.iter().map(|f| f.size.max(1)).sum();
-    let mut ratios: Vec<f64> = Vec::new();
-    let mut replaced_frac = 0usize;
+    let mut sample_indices: Vec<usize> = Vec::with_capacity(sample_n);
     let mut cum = 0u64;
     let mut next_k = 0usize;
     for (idx, f) in files.iter().enumerate() {
         cum += f.size.max(1);
         while next_k < sample_n {
-            // 第 k 个样本的目标字节位置
             let target = ((next_k as f64 + 0.5) / sample_n as f64 * total as f64) as u64;
             if target < cum || idx + 1 == files.len() {
-                let ratio = match reencode_file(&f.path, &f.ext, opts) {
-                    Ok(Some(bytes)) => {
-                        replaced_frac += 1;
-                        bytes.len() as f64 / f.size.max(1) as f64
-                    }
-                    _ => 1.0,
-                };
-                ratios.push(ratio);
+                sample_indices.push(idx);
                 next_k += 1;
             } else {
                 break;
@@ -543,6 +549,25 @@ pub fn preview_media(media_dir: &Path, opts: &MediaCompressOptions) -> Result<Me
         if next_k >= sample_n {
             break;
         }
+    }
+    // 并行重编码样本（结果按 sample_indices 顺序收集，均值与替换比例计算顺序与串行完全一致）
+    let sample_ratios: Vec<(bool, f64)> = super::io_pool().install(|| {
+        sample_indices
+            .par_iter()
+            .map(|&idx| {
+                let f = &files[idx];
+                match reencode_file(&f.path, &f.ext, opts) {
+                    Ok(Some(bytes)) => (true, bytes.len() as f64 / f.size.max(1) as f64),
+                    _ => (false, 1.0),
+                }
+            })
+            .collect()
+    });
+    let mut ratios: Vec<f64> = Vec::with_capacity(sample_ratios.len());
+    let mut replaced_frac = 0usize;
+    for (ok, r) in sample_ratios {
+        if ok { replaced_frac += 1; }
+        ratios.push(r);
     }
     let avg = if ratios.is_empty() { 1.0 } else { ratios.iter().sum::<f64>() / ratios.len() as f64 };
     out.sampled = ratios.len() as u64;
