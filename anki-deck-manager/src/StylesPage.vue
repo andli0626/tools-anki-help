@@ -55,6 +55,8 @@ const quickSim = ref(null)
 const quickSimLoading = ref(false)
 const quickSimErr = ref('')
 let quickSimSeq = 0
+let simSeq = 0
+let sampleSeq = 0
 const applyCtx = ref(null) // { assetId, asset, sim, scope, quick }
 
 const tweak = ref({ open: false, assetId: '', asset: null, view: null })
@@ -169,11 +171,15 @@ async function init(silent = false) {
     deckTree.value = tree || []
     deckList.value = flatten(tree || [])
     if (!activeAssetId.value) activeAssetId.value = effectiveDefault.value
-    await loadInventory()
-    await loadAltBase()
-    await Promise.all([refreshSim(), refreshQuickSim()])
-    await refreshSample()
-    await loadTemplateData()
+    // 各面板数据彼此独立，并发请求共享后端单飞快照缓存，避免串行等待与重复整库复制。
+    await Promise.all([
+      loadInventory(),
+      loadAltBase(),
+      refreshSim(),
+      refreshQuickSim(),
+      refreshSample(),
+      loadTemplateData(),
+    ])
   } catch (e) {
     err.value = String(e)
   } finally {
@@ -256,39 +262,52 @@ function scheduleSim() {
 
 async function refreshSim() {
   if (!activeAssetId.value) return
+  // 立即执行时清掉尚未触发的防抖定时器，防止紧接着再发一次重复请求
+  if (simTimer) {
+    clearTimeout(simTimer)
+    simTimer = null
+  }
+  const seq = ++simSeq
   simLoading.value = true
   simErr.value = ''
   try {
-    sim.value = await invoke('style_simulate', {
+    const r = await invoke('style_simulate', {
       assetId: activeAssetId.value,
       params: null,
       scope: scopePayload.value,
     })
+    if (seq !== simSeq) return
+    sim.value = r
   } catch (e) {
+    if (seq !== simSeq) return
     simErr.value = String(e)
     sim.value = null
   } finally {
-    simLoading.value = false
+    if (seq === simSeq) simLoading.value = false
   }
 }
 
 async function refreshSample() {
   if (!activeAssetId.value) return
+  const seq = ++sampleSeq
   sampleLoading.value = true
   sampleErr.value = ''
   try {
-    sample.value = await invoke('style_real_card_sample', {
+    const r = await invoke('style_real_card_sample', {
       assetId: activeAssetId.value,
       params: null,
       notetype: null,
     })
+    if (seq !== sampleSeq) return
+    sample.value = r
     if (!sample.value) previewTab.value = 'mock'
   } catch (e) {
+    if (seq !== sampleSeq) return
     sample.value = null
     sampleErr.value = String(e)
     previewTab.value = 'mock'
   } finally {
-    sampleLoading.value = false
+    if (seq === sampleSeq) sampleLoading.value = false
   }
 }
 

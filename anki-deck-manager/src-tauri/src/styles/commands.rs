@@ -175,7 +175,13 @@ pub fn style_reset_tweak(asset_id: String) -> Result<TweakView, String> {
 // ---------------------------------------------------------------- 库内盘点
 
 #[tauri::command]
-pub fn style_inventory() -> Result<Value, String> {
+pub async fn style_inventory() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(inventory_inner)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+pub(crate) fn inventory_inner() -> Result<Value, String> {
     let settings = anki::load_settings();
     let (eff, src) = effective_default(&settings);
     let base = assets::base_css(&eff)?;
@@ -397,7 +403,13 @@ fn preview_of(p: &PlannedType) -> PreviewType {
 }
 
 #[tauri::command]
-pub fn style_simulate(asset_id: String, params: Option<Value>, scope: Option<ScopeReq>) -> Result<Value, String> {
+pub async fn style_simulate(asset_id: String, params: Option<Value>, scope: Option<ScopeReq>) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || simulate_inner(asset_id, params, scope))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+pub(crate) fn simulate_inner(asset_id: String, params: Option<Value>, scope: Option<ScopeReq>) -> Result<Value, String> {
     let asset = assets::get(&asset_id)?;
     let base = assets::base_css(&asset_id)?;
     let (tparams, _src) = resolve_params(&asset_id, params.as_ref())?;
@@ -588,40 +600,47 @@ pub async fn style_real_card_sample(
     let (tp, _s) = resolve_params(&asset_id, params.as_ref())?;
     let rendered = tweak::render(&asset_id, base, &tp);
 
-    // 1) 快照里找一个有卡片的 paper-sheet 类型作为默认抽样对象
-    let snap = collection::snapshot()?;
-    let types = scope::load_type_infos(&snap.conn)?;
-    let sc_all = scope::compute_scope(&snap.conn, &ScopeReq::all())?;
-    let pick_type: Option<TypeInfo> = match &notetype {
-        Some(n) if !n.trim().is_empty() => types.iter().find(|t| t.name == n.trim()).cloned(),
-        _ => {
-            let mut cands: Vec<&TypeInfo> = types
-                .iter()
-                .filter(|t| {
-                    t.has_sheet_template
-                        && sc_all.totals_by_mid.get(&t.id).copied().unwrap_or(0) > 0
-                })
-                .collect();
-            cands.sort_by_key(|t| if t.name.contains("问答") { 0 } else { 1 });
-            cands.first().cloned().cloned()
-        }
-    };
-    drop(snap);
-    let Some(t) = pick_type else {
-        return Err("没有找到可用于抽样的 paper-sheet 笔记类型（库为空或尚未统一样式）".into());
-    };
+    // 1) 快照里找一个有卡片的 paper-sheet 类型作为默认抽样对象，并用 SQL 直接 LIMIT 1 抽一张样卡 ID
+    //    （旧实现用 findCards 把该类型全部卡片 ID 拉回来再取第一张，大类型会传输数万 ID）。
+    let notetype_clone = notetype.clone();
+    let (t, sample_cid) = tauri::async_runtime::spawn_blocking(move || -> Result<(TypeInfo, i64), String> {
+        let snap = collection::snapshot()?;
+        let types = scope::load_type_infos(&snap.conn)?;
+        let sc_all = scope::compute_scope(&snap.conn, &ScopeReq::all())?;
+        let pick_type: Option<TypeInfo> = match &notetype_clone {
+            Some(n) if !n.trim().is_empty() => types.iter().find(|t| t.name == n.trim()).cloned(),
+            _ => {
+                let mut cands: Vec<&TypeInfo> = types
+                    .iter()
+                    .filter(|t| {
+                        t.has_sheet_template
+                            && sc_all.totals_by_mid.get(&t.id).copied().unwrap_or(0) > 0
+                    })
+                    .collect();
+                cands.sort_by_key(|t| if t.name.contains("问答") { 0 } else { 1 });
+                cands.first().cloned().cloned()
+            }
+        };
+        let Some(t) = pick_type else {
+            return Err("没有找到可用于抽样的 paper-sheet 笔记类型（库为空或尚未统一样式）".into());
+        };
+        let cid: Option<i64> = snap
+            .conn
+            .query_row(
+                "SELECT c.id FROM cards c JOIN notes n ON n.id = c.nid WHERE n.mid = ?1 ORDER BY c.id LIMIT 1",
+                rusqlite::params![t.id],
+                |r| r.get(0),
+            )
+            .ok();
+        let cid = cid.ok_or_else(|| format!("类型「{}」当前没有卡片可供抽样", t.name))?;
+        Ok((t, cid))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
 
-    // 2) 用 AnkiConnect 找一张真实卡片并取渲染后的题面/答案
-    let cards: Vec<i64> = anki::ac("findCards", json!({ "query": format!("mid:{}", t.id) }))
-        .await
-        .map_err(|e| format!("AnkiConnect 查询失败（请确认 Anki 正在运行）：{e}"))?
-        .as_array()
-        .map(|a| a.iter().filter_map(|v| v.as_i64()).collect())
-        .unwrap_or_default();
-    if cards.is_empty() {
-        return Err(format!("类型「{}」当前没有卡片可供抽样", t.name));
-    }
-    let info = anki::ac("cardsInfo", json!({ "cards": [cards[0]] })).await?;
+    // 2) 用 AnkiConnect 取这张真实卡片渲染后的题面/答案
+    let cards: Vec<i64> = vec![sample_cid];
+    let info = anki::ac("cardsInfo", json!({ "cards": [sample_cid] })).await?;
     let card = info
         .as_array()
         .and_then(|a| a.first())
@@ -664,9 +683,8 @@ pub async fn style_real_card_sample(
 /// 把 HTML 中引用的本地媒体（Anki 媒体库文件名）通过 AnkiConnect 取回并内联为 data URI。
 /// 最多处理 6 张、单张 base64 不超过约 2MB；取不到或超限的原样保留（预览中显示为裂图）。
 async fn inline_media(html: &str) -> String {
-    let Ok(re) = regex::Regex::new(r#"<img[^>]+src="([^"]+)""#) else {
-        return html.to_string();
-    };
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| regex::Regex::new(r#"<img[^>]+src="([^"]+)""#).unwrap());
     let mut out = html.to_string();
     let mut seen: Vec<String> = Vec::new();
     for cap in re.captures_iter(html) {
@@ -677,11 +695,19 @@ async fn inline_media(html: &str) -> String {
         if seen.len() >= 6 {
             break;
         }
-        seen.push(src.clone());
-        let v = match anki::ac("retrieveMediaFile", json!({ "filename": src })).await {
-            Ok(v) => v,
-            Err(_) => continue,
-        };
+        seen.push(src);
+    }
+    if seen.is_empty() {
+        return out;
+    }
+    // retrieveMediaFile 为只读幂等接口：一次 multi 批量取回全部图片，避免最多 12 次串行 HTTP 往返。
+    let calls: Vec<(String, Value)> = seen
+        .iter()
+        .map(|src| ("retrieveMediaFile".to_string(), json!({ "filename": src })))
+        .collect();
+    let results = anki::ac_multi_idempotent(&calls).await;
+    for (src, res) in seen.iter().zip(results.into_iter()) {
+        let Ok(v) = res else { continue };
         let Some(b64) = v.as_str() else { continue };
         if b64.len() > 2_000_000 {
             continue;
@@ -721,8 +747,10 @@ pub fn style_backups() -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub fn style_rollback_preview(backup_id: String) -> Result<Value, String> {
-    rollback::preview(&backup_id)
+pub async fn style_rollback_preview(backup_id: String) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || rollback::preview(&backup_id))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -755,18 +783,34 @@ pub fn style_tweak_fingerprint(asset_id: String, params: Option<Value>) -> Resul
 
 /// 只读审计：A/B/C/D/E 五桶 + 模板未统一的类型逐条清单（干跑方案，含样卡预览，不写入）。
 #[tauri::command]
-pub fn style_audit() -> Result<Value, String> {
+pub async fn style_audit() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(audit_inner)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+pub(crate) fn audit_inner() -> Result<Value, String> {
     let settings = anki::load_settings();
     let (eff, _src) = effective_default(&settings);
     let base = assets::base_css(&eff)?;
     let tparams = saved_params(&settings, &eff);
     let rendered = tweak::render(&eff, base, &tparams);
     let target_css = rendered.css.as_str();
-    let mut out = template_ops::dry_run()?;
+    // 只开一次快照：干跑 plans 与五桶统计共用同一份 types / scope / scm（旧实现各开一次快照重复加载）。
     let snap = collection::snapshot()?;
     let types = scope::load_type_infos(&snap.conn)?;
     let sc = scope::compute_scope(&snap.conn, &ScopeReq::all())?;
+    let plans = template_ops::build_plan(&snap.conn, &types, &sc.totals_by_mid, target_css)?;
+    let scm: i64 = snap.conn.query_row("SELECT scm FROM col", [], |r| r.get(0)).unwrap_or_default();
     drop(snap);
+    let mut out = template_ops::dry_run_json(
+        &eff,
+        target_css,
+        &rendered.md5,
+        scm,
+        plans,
+        types.len(),
+    );
 
     let (mut a_t, mut a_n) = (0usize, 0i64);
     let (mut b_t, mut b_n) = (0usize, 0i64);
@@ -830,8 +874,10 @@ pub fn style_audit() -> Result<Value, String> {
 
 /// 历史模板统一：干跑方案（逐类型适配后模板 + 样卡简化预览），不写入。
 #[tauri::command]
-pub fn style_template_plan() -> Result<Value, String> {
-    template_ops::dry_run()
+pub async fn style_template_plan() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(template_ops::dry_run)
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// 历史模板统一：执行（备份 → updateModelTemplates → 回读校验 → 同步）。
@@ -879,7 +925,7 @@ mod tests {
     #[test]
     #[ignore = "读取本机真实 Anki 集合，仅手动烟测"]
     fn real_collection_smoke() {
-        let inv = super::style_inventory().expect("inventory");
+        let inv = super::inventory_inner().expect("inventory");
         println!(
             "INVENTORY types={} withNotes={} notes={} cards={} decks={} paperTypes={} paperNotes={} cssV2={} cssV1={} cssStd={} cssOther={}",
             inv["totalTypes"], inv["typesWithNotes"], inv["totalNotes"], inv["totalCards"], inv["deckCount"],
@@ -887,7 +933,7 @@ mod tests {
             inv["css"]["paper-sheet-v2"]["typeCount"], inv["css"]["paper-sheet-compact-v1"]["typeCount"],
             inv["css"]["paper-sheet-standard"]["typeCount"], inv["css"]["other"]["typeCount"]
         );
-        let sim = super::style_simulate("paper-sheet-v2".into(), None, None).expect("simulate");
+        let sim = super::simulate_inner("paper-sheet-v2".into(), None, None).expect("simulate");
         println!(
             "SIMULATE(v2, all) selectedTypes={} selectedNotes={} changeTypes={} changeNotes={} alreadyTypes={} alreadyNotes={} nonPaperTypes={} nonPaperNotes={} riskTypes={} crossDeckTypes={} scopeLabel={}",
             sim["selectedTypes"], sim["selectedNotes"], sim["changeTypes"], sim["changeNotes"],
@@ -895,12 +941,12 @@ mod tests {
             sim["templateRisk"]["typeCount"], sim["crossDeck"]["typeCount"], sim["scopeLabel"]
         );
         println!("GROUPS={}", sim["groups"]);
-        let sim_v1 = super::style_simulate("paper-sheet-compact-v1".into(), None, None).expect("simulate v1");
+        let sim_v1 = super::simulate_inner("paper-sheet-compact-v1".into(), None, None).expect("simulate v1");
         println!(
             "SIMULATE(compact-v1, all) changeTypes={} changeNotes={} alreadyTypes={}",
             sim_v1["changeTypes"], sim_v1["changeNotes"], sim_v1["alreadyTypes"]
         );
-        let sim_std = super::style_simulate("paper-sheet-standard".into(), None, None).expect("simulate std");
+        let sim_std = super::simulate_inner("paper-sheet-standard".into(), None, None).expect("simulate std");
         println!(
             "SIMULATE(standard, all) changeTypes={} changeNotes={} alreadyTypes={}",
             sim_std["changeTypes"], sim_std["changeNotes"], sim_std["alreadyTypes"]
@@ -942,7 +988,7 @@ mod tests {
             Some(ScopeReq { mode: Some("decks".into()), deck_ids: vec![], deck_names: decks, include_empty_types: true })
         };
         let asset = "paper-sheet-v2".to_string();
-        let sim = super::style_simulate(asset.clone(), None, scope.clone()).expect("simulate");
+        let sim = super::simulate_inner(asset.clone(), None, scope.clone()).expect("simulate");
         println!(
             "E2E_SIMULATE selectedTypes={} selectedNotes={} changeTypes={} changeNotes={} alreadyTypes={} riskTypes={} riskNotes={} crossDeckTypes={} scope={}",
             sim["selectedTypes"], sim["selectedNotes"], sim["changeTypes"], sim["changeNotes"],
@@ -973,7 +1019,7 @@ mod tests {
         assert!(r1.scm_unchanged && r1.notes_count_unchanged && r1.cards_count_unchanged);
         assert!(r1.default_set);
 
-        let sim_after = super::style_simulate(asset.clone(), None, scope.clone()).expect("simulate after apply");
+        let sim_after = super::simulate_inner(asset.clone(), None, scope.clone()).expect("simulate after apply");
         println!(
             "E2E_SIMULATE_AFTER_APPLY changeTypes={} alreadyTypes={} alreadyNotes={}",
             sim_after["changeTypes"], sim_after["alreadyTypes"], sim_after["alreadyNotes"]
@@ -981,7 +1027,7 @@ mod tests {
         assert_eq!(sim_after["changeTypes"].as_u64().unwrap_or(99), 0, "应用后应无待替换类型");
 
         let backup_id = r1.backup_id.clone().expect("backup id");
-        let pv = super::style_rollback_preview(backup_id.clone()).expect("rollback preview");
+        let pv = rollback::preview(&backup_id).expect("rollback preview");
         println!("E2E_ROLLBACK_PREVIEW {}", pv);
 
         let rb = tauri::async_runtime::block_on(rollback::execute(
@@ -998,7 +1044,7 @@ mod tests {
         assert!(rb.verify_mismatch.is_empty());
         assert!(rb.scm_unchanged && rb.notes_count_unchanged && rb.cards_count_unchanged);
 
-        let sim_rb = super::style_simulate(asset.clone(), None, scope.clone()).expect("simulate after rollback");
+        let sim_rb = super::simulate_inner(asset.clone(), None, scope.clone()).expect("simulate after rollback");
         println!(
             "E2E_SIMULATE_AFTER_ROLLBACK changeTypes={} changeNotes={} alreadyTypes={}",
             sim_rb["changeTypes"], sim_rb["changeNotes"], sim_rb["alreadyTypes"]
@@ -1014,7 +1060,7 @@ mod tests {
         );
         assert!(r2.failed.is_empty() && r2.verify_mismatch.is_empty());
         assert!(r2.scm_unchanged && r2.notes_count_unchanged && r2.cards_count_unchanged);
-        let sim_final = super::style_simulate(asset, None, scope).expect("simulate final");
+        let sim_final = super::simulate_inner(asset, None, scope).expect("simulate final");
         println!("E2E_SIMULATE_FINAL changeTypes={} alreadyTypes={}", sim_final["changeTypes"], sim_final["alreadyTypes"]);
         assert_eq!(sim_final["changeTypes"].as_u64().unwrap_or(99), 0, "最终应无待替换类型");
     }

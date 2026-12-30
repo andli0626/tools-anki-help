@@ -368,6 +368,18 @@ body{
   .today-deck-tools .btn{margin-left:0}
 }
 .ops.single{grid-template-columns:1fr}
+.sb-tip{font-size:calc(10.5px * var(--fs-scale, 1));color:var(--text-3);white-space:nowrap}
+.ta-scope-box{margin:8px 10px 4px;padding:10px 11px;border:1px solid rgba(10,132,255,.2);border-radius:11px;background:rgba(10,132,255,.045);display:flex;flex-direction:column;gap:8px;font-size:calc(11.5px * var(--fs-scale, 1))}
+.ta-scope-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ta-scope-row .lb{font-size:calc(11px * var(--fs-scale, 1));color:var(--text-3)}
+.ta-scope-row .seg button{padding:3px 9px;font-size:calc(11px * var(--fs-scale, 1));border-radius:6px}
+.ta-scope-info{color:var(--text-2);line-height:1.5}
+.ta-scope-info b{color:#0b4f9e;font-variant-numeric:tabular-nums}
+.ta-scope-custom{display:flex;flex-direction:column;gap:7px}
+.ta-exact{font-size:calc(11px * var(--fs-scale, 1));color:var(--text-2);font-variant-numeric:tabular-nums}
+.ta-exact b{color:#0b4f9e}
+.ta-scope-empty-hint{font-size:calc(10.5px * var(--fs-scale, 1));color:var(--text-3)}
+.ta-scope-box .sf-chips{max-height:72px;overflow-y:auto}
 .status-side .op .s{line-height:1.45}
 /* 状态设置信息密度收紧（随机排期展开后同样生效），保证 1280×860 一屏不滚动 */
 .status-page .page-hd{margin-bottom:10px}

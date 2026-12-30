@@ -9,7 +9,7 @@ use crate::styles::tweak;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use tauri::{AppHandle, Emitter};
 
 fn default_true() -> bool {
@@ -58,19 +58,6 @@ fn emit_progress(app: Option<&AppHandle>, phase: &str, done: usize, total: usize
             serde_json::json!({ "phase": phase, "done": done, "total": total, "message": message }),
         );
     }
-}
-
-async fn live_call(action: &str, params: Value) -> Result<Value, String> {
-    anki::ac(action, params).await
-}
-
-async fn update_model_css(name: &str, css: &str) -> Result<(), String> {
-    live_call(
-        "updateModelStyling",
-        serde_json::json!({ "model": { "name": name, "css": css } }),
-    )
-    .await
-    .map(|_| ())
 }
 
 fn read_col_stats(conn: &rusqlite::Connection) -> (i64, i64, i64) {
@@ -223,48 +210,27 @@ pub async fn execute(app: Option<&AppHandle>, req: &RollbackReq) -> Result<Rollb
         return Ok(result);
     }
 
-    // 写入
-    for (i, it) in to_restore.iter().enumerate() {
-        emit_progress(
-            app,
-            "write",
-            i,
-            planned,
-            &format!("正在恢复 {} / {}：{}", i + 1, planned, it.name),
-        );
-        let mut last_err = String::new();
-        let mut ok = false;
-        for attempt in 0..2 {
-            match update_model_css(&it.name, &it.css).await {
-                Ok(()) => {
-                    ok = true;
-                    break;
-                }
-                Err(e) => {
-                    last_err = e;
-                    if attempt == 0 {
-                        tokio::time::sleep(Duration::from_millis(250)).await;
-                    }
-                }
-            }
-        }
-        if !ok {
-            result.failed.push(FailedType {
-                name: it.name.clone(),
-                error: last_err,
-            });
-        }
-        if (i + 1) % 15 == 0 {
-            tokio::time::sleep(Duration::from_millis(40)).await;
-        }
+    // 写入（multi 批量恢复各类型原 CSS + 失败逐项重试）
+    let css_items: Vec<(String, String)> =
+        to_restore.iter().map(|it| (it.name.clone(), it.css.clone())).collect();
+    emit_progress(app, "write", 0, planned, &format!("批量恢复 {} 个类型样式…", css_items.len()));
+    let errs = crate::styles::template_ops::write_css_batch(&css_items, &std::collections::HashSet::new()).await;
+    for (name, e) in errs {
+        result.failed.push(FailedType { name, error: e });
     }
 
-    // 回读校验
+    // 回读校验（强制全新快照，避免命中写前缓存）
     emit_progress(app, "verify", planned, planned, "回读校验恢复结果…");
-    let snap2 = collection::snapshot()?;
-    let after = scope::load_type_infos(&snap2.conn)?;
-    let (scm_after, notes_after, cards_after) = read_col_stats(&snap2.conn);
-    drop(snap2);
+    let (after, (scm_after, notes_after, cards_after)) =
+        tauri::async_runtime::spawn_blocking(|| -> Result<_, String> {
+            crate::collection::invalidate_snapshot_cache();
+            let snap2 = crate::collection::snapshot_fresh()?;
+            let a = scope::load_type_infos(&snap2.conn)?;
+            let s = read_col_stats(&snap2.conn);
+            Ok((a, s))
+        })
+        .await
+        .map_err(|e| e.to_string())??;
     let after_map: HashMap<&str, &str> = after.iter().map(|t| (t.name.as_str(), t.css.as_str())).collect();
     let mut mismatched: Vec<String> = Vec::new();
     let mut restored = 0usize;

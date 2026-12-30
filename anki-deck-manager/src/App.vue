@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { PhysicalPosition } from '@tauri-apps/api/dpi'
@@ -155,6 +155,21 @@ const todayDeckSearch = ref('')
 const todayDeckDraft = ref(new Set())
 // 全部一级牌组被选中时，默认按每个一级牌组分别抽 N 张（可取消改为合并抽取）
 const todayPerDeck = ref(true)
+// 今日新增卡片随机排期：默认全部今日卡片（全库 added:1），也可切到指定目标牌组（独立于左侧随机排期勾选）
+const todayAddedScopeMode = ref('all') // 'all' | 'custom'
+const todayAddedDecks = ref(new Set())
+const todayAddedTotalAll = ref(0)
+const todayAddedCustomCount = ref(0)
+const todayAddedAllReady = ref(false)
+const todayAddedCustomReady = ref(false)
+const todayAddedAllLoading = ref(false)
+const todayAddedCustomLoading = ref(false)
+const taDeckOpen = ref(false)
+const taDeckSearch = ref('')
+const taDeckDraft = ref(new Set())
+let taAllSeq = 0
+let taCustomSeq = 0
+let taCountTimer = null
 
 const groupMode = ref('cards')
 const moveSel = ref(new Set())
@@ -282,7 +297,7 @@ const statusRows = computed(() => {
   const rows = statusFlatRows.value
   const matched = rows.filter(r =>
     (!k || r.full.toLocaleLowerCase('zh-CN').includes(k)) &&
-    (!only || (r.new + r.due_today) > 0 || (cardKind.value === 'review_all' && r.due > 0))
+    (!only || (cardKind.value === 'today_added' ? (r.today_added || 0) > 0 : ((r.new + r.due_today) > 0 || (cardKind.value === 'review_all' && r.due > 0))))
   )
   const matchedSet = new Set(matched.map(r => r.full))
   const keep = new Set(matchedSet)
@@ -340,15 +355,29 @@ const pickedNew = computed(() => selectedRoots.value.reduce((a, d) => a + d.new,
 const pickedDueToday = computed(() => selectedRoots.value.reduce((a, d) => a + d.due_today, 0))
 // 全部复习卡：queue=2 的全部复习卡（含未来到期，不含学习中/重学中）
 const pickedReviewAll = computed(() => selectedRoots.value.reduce((a, d) => a + d.due, 0))
+const isTodayAdded = computed(() => cardKind.value === 'today_added')
+const todayAddedCustomRoots = computed(() => {
+  const fullSet = new Set(flatAll.value.map(d => d.full))
+  const s = dedupeSelection(new Set([...todayAddedDecks.value].filter(f => fullSet.has(f))))
+  return flatAll.value.filter(d => s.has(d.full))
+})
+const todayAddedCustomNames = computed(() => todayAddedCustomRoots.value.map(d => d.full))
+const todayAddedCoveredSet = computed(() => coveredBySet(todayAddedDecks.value))
 const pickedCount = computed(() => {
+  if (cardKind.value === 'today_added') return todayAddedScopeMode.value === 'all' ? todayAddedTotalAll.value : todayAddedCustomCount.value
   if (cardKind.value === 'new') return pickedNew.value
   if (cardKind.value === 'review') return pickedDueToday.value
   if (cardKind.value === 'review_all') return pickedReviewAll.value
   return pickedNew.value + pickedDueToday.value
 })
-const kindLabel = computed(() => cardKind.value === 'new' ? '新卡' : cardKind.value === 'review' ? '今日到期复习卡' : cardKind.value === 'review_all' ? '全部复习卡' : '新卡 + 复习卡')
-const kindShort = computed(() => cardKind.value === 'new' ? '新卡' : cardKind.value === 'mixed' ? '张' : '复习卡')
+const kindLabel = computed(() => cardKind.value === 'today_added' ? '今日新增卡片' : cardKind.value === 'new' ? '新卡' : cardKind.value === 'review' ? '今日到期复习卡' : cardKind.value === 'review_all' ? '全部复习卡' : '新卡 + 复习卡')
+const kindShort = computed(() => cardKind.value === 'new' ? '新卡' : (cardKind.value === 'mixed' || cardKind.value === 'today_added') ? '张' : '复习卡')
 const selectedLabel = computed(() => {
+  if (cardKind.value === 'today_added') {
+    if (todayAddedScopeMode.value === 'all') return '全库全部牌组'
+    if (!todayAddedCustomRoots.value.length) return '未选择目标牌组'
+    return todayAddedCustomRoots.value.length === 1 ? todayAddedCustomRoots.value[0].full : `${todayAddedCustomRoots.value.length} 个目标牌组`
+  }
   if (selectedRoots.value.length === 0) return '未选择'
   if (selectedRoots.value.length === 1) return selectedRoots.value[0].full
   return `${selectedRoots.value.length} 个牌组`
@@ -366,7 +395,7 @@ const spreadValid = computed(() => !spreadErr.value)
 const spreadSpan = computed(() => spreadValid.value ? (spreadMax.value - spreadMin.value + 1) : 0)
 const spreadPerDay = computed(() => spreadValid.value ? pickedCount.value / Math.max(1, spreadSpan.value) : 0)
 // 复习卡（今日到期 / 全部复习卡）可勾选 `!` 连间隔一起重置；新卡不需要，Anki 会自动按随机天数设初始间隔
-const spreadHasReset = computed(() => cardKind.value === 'review' || cardKind.value === 'review_all')
+const spreadHasReset = computed(() => cardKind.value === 'review' || cardKind.value === 'review_all' || cardKind.value === 'today_added')
 
 // —— 今日复习卡片：目标牌组解析与校验 ——
 const todayCustomRoots = computed(() => {
@@ -463,11 +492,15 @@ const opStep = computed(() => {
   return op.value === 'forget' ? '重置为新卡（forgetCards）' : op.value === 'mix' ? '新卡 Easy · 复习卡随机' : op.value === 'random' ? '随机评分（困难 / 良好 / 简单）' : '简单 Easy（ease=4）'
 })
 const opDoneStep = computed(() => {
-  if (op.value === 'spread') return cardKind.value === 'new' ? '转为复习卡' : (spreadReset.value ? '重排到期日 + 重置间隔' : '重排到期日')
+  if (op.value === 'spread') return cardKind.value === 'new' ? '转为复习卡' : ((spreadReset.value && spreadHasReset.value) ? '重排到期日 + 重置间隔' : '重排到期日')
   return op.value === 'forget' ? '回到未学习队列' : op.value === 'mix' ? '写入 revlog（混合评分）' : op.value === 'random' ? '写入 revlog（随机评分）' : '排入复习队列'
 })
 const opReason = computed(() => {
   if (op.value === 'spread') {
+    if (cardKind.value === 'today_added') {
+      if (spreadReset.value) return '已勾选重置间隔（!）：这批今日新增卡多为已学复习卡，到期日与间隔会一起改成随机天数，可能偏离原记忆曲线；不写 revlog、排除暂停与埋藏卡。'
+      return '今日新增按创建时间（Anki added:1）匹配，含已学成复习卡的今日新增（不叠加 is:new）；默认保留原间隔、只改到期日，不写 revlog，自动排除暂停与埋藏卡。'
+    }
     if (cardKind.value === 'new') return '新卡会转为复习卡：初始间隔=随机天数，不写 revlog；之后占「每日复习上限」，建议同步调低牌组每日复习上限。'
     if (spreadReset.value) return '间隔也重置为随机天数（!），更接近重新洗牌、会偏离原记忆曲线；建议只用于积压 / 低间隔卡。'
     return '只改到期日、不改间隔；不写 revlog、复习历史保留。勾选「同时重置间隔（!）」才会连间隔一起改写。'
@@ -489,9 +522,181 @@ function clearRun () {
 function setKind (k) {
   if (cardKind.value === k) return
   cardKind.value = k
-  // 「全部复习卡」只开放随机排期，避免误把未来复习计划评分 / 重置
-  op.value = k === 'mixed' ? 'mix' : k === 'review_all' ? 'spread' : k === 'review' ? 'random' : 'easy'
+  // 「全部复习卡」与「今日新增卡片」只开放随机排期，避免误评分 / 误重置
+  op.value = k === 'mixed' ? 'mix' : k === 'review_all' || k === 'today_added' ? 'spread' : k === 'review' ? 'random' : 'easy'
+  if (k === 'today_added') spreadReset.value = false // 推荐默认：保留原间隔
   clearRun()
+  if (k === 'today_added') scheduleTodayAddedCounts(true)
+}
+
+// —— 今日新增卡片：精确计数（AnkiConnect findCards 只读）与目标牌组选择 ——
+function coveredBySet(set) {
+  const s = new Set(set)
+  for (const d of flatAll.value) {
+    if (s.has(d.full)) continue
+    const parts = d.full.split('::')
+    let prefix = ''
+    for (let i = 0; i < parts.length - 1; i++) {
+      prefix = prefix ? `${prefix}::${parts[i]}` : parts[i]
+      if (s.has(prefix)) { s.add(d.full); break }
+    }
+  }
+  return s
+}
+async function fetchTodayAddedAllCount() {
+  const seq = ++taAllSeq
+  todayAddedAllLoading.value = true
+  try {
+    const n = await invoke('find_today_added_count', { decks: null })
+    if (seq === taAllSeq) { todayAddedTotalAll.value = Number(n || 0); todayAddedAllReady.value = true }
+  } catch (_) { /* 未连接 AnkiConnect 时保留上次值 */ }
+  finally { if (seq === taAllSeq) todayAddedAllLoading.value = false }
+}
+async function fetchTodayAddedCustomCount() {
+  const seq = ++taCustomSeq
+  const names = [...todayAddedCustomNames.value]
+  if (!names.length) {
+    todayAddedCustomCount.value = 0
+    todayAddedCustomReady.value = false
+    todayAddedCustomLoading.value = false
+    return
+  }
+  todayAddedCustomLoading.value = true
+  todayAddedCustomReady.value = false
+  try {
+    const n = await invoke('find_today_added_count', { decks: names })
+    if (seq === taCustomSeq) { todayAddedCustomCount.value = Number(n || 0); todayAddedCustomReady.value = true }
+  } catch (_) {
+    if (seq === taCustomSeq) { todayAddedCustomCount.value = 0; todayAddedCustomReady.value = false }
+  } finally { if (seq === taCustomSeq) todayAddedCustomLoading.value = false }
+}
+function scheduleTodayAddedCounts(immediate = false) {
+  if (taCountTimer) { clearTimeout(taCountTimer); taCountTimer = null }
+  const runQ = () => {
+    taCountTimer = null
+    fetchTodayAddedAllCount()
+    if (cardKind.value === 'today_added' && todayAddedScopeMode.value === 'custom') fetchTodayAddedCustomCount()
+  }
+  if (immediate) runQ()
+  else taCountTimer = setTimeout(runQ, 200)
+}
+watch([todayAddedScopeMode, todayAddedDecks], () => {
+  if (cardKind.value === 'today_added') scheduleTodayAddedCounts(false)
+})
+
+function setTodayAddedScopeMode(mode) {
+  if (mode !== 'all' && mode !== 'custom') return
+  todayAddedScopeMode.value = mode
+  clearRun()
+  scheduleTodayAddedCounts(false)
+}
+function toggleTodayAddedTarget(full) {
+  const s = new Set(todayAddedDecks.value)
+  if (s.has(full)) {
+    s.delete(full)
+  } else {
+    for (const f of [...s]) if (f.startsWith(full + '::')) s.delete(f)
+    const parts = full.split('::')
+    let prefix = ''
+    for (let i = 0; i < parts.length - 1; i++) {
+      prefix = prefix ? `${prefix}::${parts[i]}` : parts[i]
+      s.delete(prefix)
+    }
+    s.add(full)
+  }
+  todayAddedDecks.value = s
+  todayAddedScopeMode.value = 'custom'
+  clearRun()
+}
+// 左侧范围树行点击：今日新增模式下直接点选/取消目标牌组（切换为指定目标牌组）
+function onScopeRowClick(full) {
+  if (cardKind.value === 'today_added') toggleTodayAddedTarget(full)
+  else toggleSelect(full)
+}
+function taSelectAllVisible() {
+  const names = statusPickRows.value.filter(d => !d.ctx && (d.today_added || 0) > 0).map(d => d.full)
+  todayAddedDecks.value = dedupeSelection(new Set(names))
+  todayAddedScopeMode.value = 'custom'
+  clearRun()
+}
+function taSelectInvertVisible() {
+  const s = new Set(todayAddedDecks.value)
+  for (const d of statusPickRows.value.filter(r => !r.ctx)) {
+    if (s.has(d.full)) { s.delete(d.full); continue }
+    for (const f of [...s]) if (f.startsWith(d.full + '::')) s.delete(f)
+    s.add(d.full)
+  }
+  todayAddedDecks.value = dedupeSelection(new Set(s))
+  todayAddedScopeMode.value = 'custom'
+  clearRun()
+}
+function taSelectNone() {
+  todayAddedDecks.value = new Set()
+  todayAddedScopeMode.value = 'custom'
+  clearRun()
+}
+
+// 目标牌组弹层（草稿独立于正式已选）
+const taDraftRoots = computed(() => {
+  const fullSet = new Set(flatAll.value.map(d => d.full))
+  const s = dedupeSelection(new Set([...taDeckDraft.value].filter(f => fullSet.has(f))))
+  return flatAll.value.filter(d => s.has(d.full))
+})
+const taDraftCoveredSet = computed(() => coveredBySet(taDeckDraft.value))
+const taDeckRows = computed(() => {
+  const k = taDeckSearch.value.trim().toLocaleLowerCase('zh-CN')
+  if (!k) return statusFlatRows.value
+  return statusFlatRows.value.filter(d => d.full.toLocaleLowerCase('zh-CN').includes(k))
+})
+function openTaDeckPicker() {
+  const fullSet = new Set(flatAll.value.map(d => d.full))
+  taDeckDraft.value = dedupeSelection(new Set([...todayAddedDecks.value].filter(f => fullSet.has(f))))
+  taDeckSearch.value = ''
+  taDeckOpen.value = true
+}
+function taDeckToggle(full) {
+  const node = flatAll.value.find(d => d.full === full)
+  if (!node || (node.today_added || 0) <= 0) return
+  const s = new Set(taDeckDraft.value)
+  if (s.has(full)) s.delete(full)
+  else {
+    for (const f of [...s]) if (f.startsWith(full + '::')) s.delete(f)
+    const parts = full.split('::')
+    let prefix = ''
+    for (let i = 0; i < parts.length - 1; i++) {
+      prefix = prefix ? `${prefix}::${parts[i]}` : parts[i]
+      s.delete(prefix)
+    }
+    s.add(full)
+  }
+  taDeckDraft.value = s
+}
+function applyTodayAddedCustom(names) {
+  const fullSet = new Set(flatAll.value.map(d => d.full))
+  const s = dedupeSelection(new Set(names.filter(f => fullSet.has(f))))
+  if (!s.size) return false
+  todayAddedDecks.value = s
+  todayAddedScopeMode.value = 'custom'
+  clearRun()
+  return true
+}
+function taDeckUseLeft() {
+  if (!applyTodayAddedCustom([...selected.value])) message.warning('左侧尚未勾选牌组')
+  else taDeckOpen.value = false
+}
+function taDeckAll() {
+  taDeckDraft.value = dedupeSelection(new Set(taDeckRows.value.filter(d => (d.today_added || 0) > 0).map(d => d.full)))
+}
+function taDeckClear() {
+  taDeckDraft.value = new Set()
+}
+function taDeckConfirm() {
+  if (!applyTodayAddedCustom([...taDeckDraft.value])) return message.warning('请至少选择 1 个今日有新增的牌组')
+  taDeckOpen.value = false
+}
+async function refreshTaCountsAndTree() {
+  await refreshDecks()
+  scheduleTodayAddedCounts(true)
 }
 
 // —— 今日复习卡片：目标牌组选择弹层与执行 ——
@@ -788,6 +993,8 @@ async function doRefreshDecks() {
     if (!selected.value.size && best) selected.value = new Set([best.full])
     todayDecks.value = new Set([...todayDecks.value].filter(f => fullSet.has(f)))
     todayDeckDraft.value = new Set([...todayDeckDraft.value].filter(f => fullSet.has(f)))
+    todayAddedDecks.value = new Set([...todayAddedDecks.value].filter(f => fullSet.has(f)))
+    taDeckDraft.value = new Set([...taDeckDraft.value].filter(f => fullSet.has(f)))
     delSel.value = new Set([...prevDel].filter(f => fullSet.has(f)))
 
     moveSel.value = new Set([...moveSel.value].filter(f => fullSet.has(f)))
@@ -856,6 +1063,7 @@ async function syncDecks() {
 }
 
 function onKeydown(e) {
+  if (e.key === 'Escape' && taDeckOpen.value) { taDeckOpen.value = false; return }
   if (e.key === 'Escape' && todayDeckOpen.value) { todayDeckOpen.value = false; return }
   if (e.key === 'Escape' && showAa.value) { showAa.value = false; return }
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'r') {
@@ -1288,7 +1496,67 @@ function confirm(title, content, danger = false) {
   })
 }
 
+const execDisabled = computed(() => {
+  if (run.value && run.value.active) return true
+  if (op.value === 'spread' && !spreadValid.value) return true
+  if (cardKind.value === 'today_added') {
+    if (todayAddedScopeMode.value === 'custom') {
+      return !todayAddedDecks.value.size || todayAddedCustomLoading.value || !todayAddedCustomReady.value || todayAddedCustomCount.value === 0
+    }
+    return todayAddedAllLoading.value || !todayAddedAllReady.value || todayAddedTotalAll.value === 0
+  }
+  return pickedCount.value === 0
+})
+
+async function doRunTodayAddedSpread() {
+  if (execDisabled.value) {
+    if (!spreadValid.value) return message.warning(spreadErr.value || '请检查随机区间')
+    if (todayAddedScopeMode.value === 'custom' && !todayAddedDecks.value.size) return message.warning('请选择目标牌组，或切回「全部今日卡片」')
+    if (todayAddedCustomLoading.value || todayAddedAllLoading.value) return message.warning('正在查询今日新增精确张数，请稍候')
+    return message.warning('当前范围没有可排期的今日新增卡片（或已排除暂停/埋藏卡）')
+  }
+  const isCustom = todayAddedScopeMode.value === 'custom'
+  const count = isCustom ? todayAddedCustomCount.value : todayAddedTotalAll.value
+  const names = todayAddedCustomNames.value
+  const preview = names.slice(0, 3).join('、')
+  const scopeDesc = isCustom
+    ? `目标牌组 ${names.length} 个（共 ${fmt(count)} 张今日新增：${preview}${names.length > 3 ? ' 等' : ''}）`
+    : `全部今日卡片（全库 ${fmt(count)} 张今日新增）`
+  const modeTxt = spreadMode.value === 'balanced' ? '均衡铺开（每天最多差 1 张）' : '均匀随机'
+  const resetTxt = spreadReset.value && spreadHasReset.value ? '，同时重置当前间隔为随机天数（!）' : '，保留原复习间隔'
+  const tail = `在 ${spreadMin.value}–${spreadMax.value} 天内重排到期日（${modeTxt}${resetTxt}）`
+  const ok = await confirm(
+    '随机排期 · 今日新增卡片',
+    `范围：${scopeDesc}。${tail}；按 Anki added:1 匹配今日新增（含已学复习卡，不含 is:new 限制），已排除暂停与埋藏卡，不写 revlog、复习历史保留，分 ${Math.ceil(count / Math.max(1, batch.value || 0))} 批执行，执行前自动整库备份。`,
+    false
+  )
+  if (!ok) return
+  run.value = { active: true, done: 0, total: count, failed: 0, title: '随机排期 · 今日新增卡片' }
+  try {
+    const args = {
+      decks: isCustom ? names : [],
+      batch: batch.value,
+      cardType: 'today_added',
+      op: 'spread',
+      minDays: spreadMin.value,
+      maxDays: spreadMax.value,
+      resetInterval: spreadReset.value && spreadHasReset.value,
+      spreadMode: spreadMode.value,
+      todayAddedScope: todayAddedScopeMode.value,
+    }
+    const r = await invoke('run_easy', args)
+    run.value.active = false
+    message.success(`完成：成功 ${fmt(r.done)} 张${r.failed ? `，失败 ${fmt(r.failed)} 张` : ''}`)
+    await refreshDecks()
+    scheduleTodayAddedCounts(true)
+  } catch (e) {
+    run.value.active = false
+    message.error(String(e))
+  }
+}
+
 async function doRunAction() {
+  if (cardKind.value === 'today_added') return doRunTodayAddedSpread()
   if (pickedCount.value === 0) return message.warning(`所选牌组没有${kindLabel.value}`)
   const act = cardKind.value === 'mixed' ? 'mix' : op.value
   if (act === 'spread' && !spreadValid.value) return message.warning(spreadErr.value || '请检查随机区间')
@@ -1674,6 +1942,7 @@ onMounted(async () => {
   unlisten.push(await listen('op-progress', e => { if (run.value) Object.assign(run.value, e.payload) }))
   unlisten.push(await listen('deck-refresh', () => {
     refreshDecks()
+    if (cardKind.value === 'today_added') scheduleTodayAddedCounts(true)
     if (autoSyncTimer) { clearTimeout(autoSyncTimer); autoSyncTimer = null }
     if (autoSyncAfterManage.value && ['ankiweb', 'local', 'third_party'].includes(targetKind.value)) {
       autoSyncTimer = setTimeout(() => {
@@ -1686,9 +1955,11 @@ onMounted(async () => {
   document.addEventListener('visibilitychange', onVisibilityChange)
   scheduleHealthPoll()
   await Promise.all([refreshDecks(), refreshHealth(), loadSelfSync(), loadLogs(), loadBackups(), loadRetention()])
+  fetchTodayAddedAllCount()
   initUpdater()
 })
 onUnmounted(() => {
+  if (taCountTimer) clearTimeout(taCountTimer)
   if (autoSyncTimer) clearTimeout(autoSyncTimer)
   if (healthPollTimer) clearTimeout(healthPollTimer)
   document.removeEventListener('visibilitychange', onVisibilityChange)
@@ -1856,7 +2127,7 @@ onUnmounted(() => {
       <template v-else-if="view === 'status'">
         <div class="status-page">
           <div class="page-hd">
-            <div><h1>状态设置</h1><div class="desc">选中牌组的新卡 / 今日到期复习卡 / 全部复习卡（含未来到期）→ 标记简单、随机评分、重置为新卡、随机排期、生成今日复习卡片或混合处理，写操作前自动整库备份</div></div>
+            <div><h1>状态设置</h1><div class="desc">选中牌组的新卡 / 今日到期复习卡 / 全部复习卡（含未来到期）/ 今日新增卡片（支持全库或指定目标牌组）→ 标记简单、随机评分、重置为新卡、随机排期、生成今日复习卡片或混合处理，写操作前自动整库备份</div></div>
             <div class="right"><button class="btn" @click="go('settings', 'backup')">操作日志</button></div>
           </div>
 
@@ -1867,8 +2138,9 @@ onUnmounted(() => {
               <button :class="{ on: cardKind === 'review' }" @click="setKind('review')">今日到期复习卡 <b>{{ fmt(pickedDueToday) }}</b></button>
               <button :class="{ on: cardKind === 'review_all' }" @click="setKind('review_all')">全部复习卡 <b>{{ fmt(pickedReviewAll) }}</b></button>
               <button :class="{ on: cardKind === 'mixed' }" @click="setKind('mixed')">新卡 + 复习卡 <b>{{ fmt(pickedNew + pickedDueToday) }}</b></button>
+              <button :class="{ on: cardKind === 'today_added' }" title="今日按调度日历新增的卡片（Anki added:1，含已学成复习卡的），排除暂停与埋藏" @click="setKind('today_added')">今日新增卡片 <b>{{ todayAddedAllLoading && !todayAddedAllReady ? '…' : fmt(todayAddedTotalAll) }}</b></button>
             </div>
-            <span class="hint">{{ cardKind === 'new' ? '未学习卡（queue=0，is:new）' : cardKind === 'review' ? 'queue=2 且到期日 ≤ 今天（Anki is:due，不含学习中卡），未来到期卡不受影响' : cardKind === 'review_all' ? '全部复习卡（queue=2，is:review -is:learn，含未来到期）；仅开放随机排期 / 生成今日复习卡片，不评分、不重置' : '新卡与今日到期复习卡一起处理：新卡按 Easy，复习卡随机困难/良好/简单' }}</span>
+            <span class="hint">{{ cardKind === 'new' ? '未学习卡（queue=0，is:new）' : cardKind === 'review' ? 'queue=2 且到期日 ≤ 今天（Anki is:due，不含学习中卡），未来到期卡不受影响' : cardKind === 'review_all' ? '全部复习卡（queue=2，is:review -is:learn，含未来到期）；仅开放随机排期 / 生成今日复习卡片，不评分、不重置' : cardKind === 'today_added' ? '今日新增（Anki added:1 调度日历口径，含已学复习卡，不叠加 is:new；排除暂停/埋藏）；默认全部今日卡片，也可指定目标牌组，仅支持随机排期' : '新卡与今日到期复习卡一起处理：新卡按 Easy，复习卡随机困难/良好/简单' }}</span>
           </div>
 
           <div class="glass preset">
@@ -1898,7 +2170,8 @@ onUnmounted(() => {
                 <button :class="{ on: spreadMode === 'balanced' }" @click="spreadMode = 'balanced'" title="后端洗牌后均分到每一天，每天张数最多差 1">均衡铺开</button>
               </div>
             </span>
-            <label v-if="spreadHasReset" class="sb-check" title="复习卡默认只改到期日、不改间隔；勾选后追加 !，到期日与间隔一起改为随机天数，会偏离原记忆曲线"><input type="checkbox" v-model="spreadReset" />同时重置间隔（!）</label>
+            <label v-if="spreadHasReset" class="sb-check" :title="cardKind === 'today_added' ? '今日新增卡多为已学复习卡：不勾保留原间隔；勾选后追加 !，到期日与间隔一起改为随机天数' : '复习卡默认只改到期日、不改间隔；勾选后追加 !，到期日与间隔一起改为随机天数，会偏离原记忆曲线'"><input type="checkbox" v-model="spreadReset" />同时重置间隔（!）</label>
+            <span v-if="cardKind === 'today_added'" class="sb-tip">这批卡当前多为已学复习卡，不勾则保留原间隔</span>
             <span v-if="spreadValid" class="sb-est" :title="`${fmt(pickedCount)} 张 ÷ ${spreadSpan} 天`">预计日均 ≈ <b>{{ spreadPerDay.toFixed(1) }}</b> 张</span>
             <span v-else class="sb-err">{{ spreadErr }}</span>
           </div>
@@ -1910,40 +2183,98 @@ onUnmounted(() => {
 
           <div class="status-grid">
             <div class="glass card scope-card">
-              <div class="card-head"><h3>1 · 选择范围</h3><span class="desc">支持子分组 · 勾选父级即包含其全部子牌组</span>
-                <div class="right"><span class="tag" :class="selectedRoots.length ? 'blue' : 'outline'">已选 {{ selectedRoots.length }} / {{ deckCount }}</span></div></div>
+              <div class="card-head"><h3>1 · 选择范围</h3><span class="desc">{{ cardKind === 'today_added' ? '今日新增专属范围 · 点击树行也可直接选目标牌组' : '支持子分组 · 勾选父级即包含其全部子牌组' }}</span>
+                <div class="right">
+                  <span v-if="cardKind === 'today_added'" class="tag blue">{{ todayAddedScopeMode === 'all' ? '全部今日卡片（全库）' : `目标牌组 ${todayAddedCustomRoots.length} 个` }}</span>
+                  <span v-else class="tag" :class="selectedRoots.length ? 'blue' : 'outline'">已选 {{ selectedRoots.length }} / {{ deckCount }}</span>
+                </div></div>
+
+              <div v-if="cardKind === 'today_added'" class="ta-scope-box">
+                <div class="ta-scope-row">
+                  <span class="lb">目标范围</span>
+                  <div class="seg">
+                    <button type="button" :class="{ on: todayAddedScopeMode === 'all' }" @click="setTodayAddedScopeMode('all')">全部今日卡片（默认）</button>
+                    <button type="button" :class="{ on: todayAddedScopeMode === 'custom' }" @click="setTodayAddedScopeMode('custom')">指定目标牌组</button>
+                  </div>
+                  <button type="button" class="btn mini" title="重新查询左侧牌组树与 Anki 今日新增精确张数" :disabled="todayAddedAllLoading" @click="refreshTaCountsAndTree">刷新计数</button>
+                </div>
+                <div v-if="todayAddedScopeMode === 'all'" class="ta-scope-info">
+                  将处理全库所有牌组的今日新增卡片，共 <b>{{ todayAddedAllLoading ? '…' : fmt(todayAddedTotalAll) }}</b> 张（已排除暂停与埋藏卡，无需勾选左侧牌组）。
+                </div>
+                <div v-else class="ta-scope-custom">
+                  <div class="ta-scope-row">
+                    <button type="button" class="btn small primary-soft" @click="openTaDeckPicker">选择目标牌组（已选 {{ todayAddedCustomRoots.length }}）</button>
+                    <button type="button" class="btn small" :disabled="!selectedRoots.length" title="把左侧已勾选的牌组复制为今日新增目标牌组" @click="taDeckUseLeft">沿用左侧已选</button>
+                    <span class="ta-exact">
+                      <template v-if="todayAddedCustomLoading">精确张数查询中…</template>
+                      <template v-else-if="todayAddedCustomRoots.length">精确命中 <b>{{ todayAddedCustomReady ? fmt(todayAddedCustomCount) : '—' }}</b> 张</template>
+                      <template v-else>尚未选择目标牌组</template>
+                    </span>
+                  </div>
+                  <div v-if="todayAddedCustomRoots.length" class="sf-chips">
+                    <span v-for="d in todayAddedCustomRoots" :key="d.full" class="sel-chip" :title="`${d.full} · 点击移除`" @click="toggleTodayAddedTarget(d.full)">
+                      <span class="chip-nm">{{ d.full }}</span><i>×</i>
+                    </span>
+                  </div>
+                  <div v-else class="ta-scope-empty-hint">点击下方「选择目标牌组」弹层挑选，或直接点击下面牌组树中的牌组</div>
+                </div>
+              </div>
 
               <div class="scope-tools">
                 <div class="filter-row">
                   <input class="input filter" v-model="statusQuery" placeholder="筛选牌组，支持完整路径，如 AI全栈交付::04…" />
                   <button v-if="statusQuery || statusOnlyCards" class="btn mini" @click="clearStatusQuery">清除筛选</button>
-                  <button class="btn small chip" :class="{ on: statusOnlyCards }" :title="cardKind === 'review_all' ? '只显示有新卡或复习卡（含未来到期）的牌组' : '只显示有新卡或今日到期复习卡的牌组'" @click="statusOnlyCards = !statusOnlyCards">仅看有卡牌</button>
+                  <button class="btn small chip" :class="{ on: statusOnlyCards }" :title="cardKind === 'today_added' ? '只显示今日有新增卡的牌组' : cardKind === 'review_all' ? '只显示有新卡或复习卡（含未来到期）的牌组' : '只显示有新卡或今日到期复习卡的牌组'" @click="statusOnlyCards = !statusOnlyCards">{{ cardKind === 'today_added' ? '仅看今日有新增' : '仅看有卡牌' }}</button>
                   <span class="filter-count">{{ statusPickCount }} / {{ deckCount }}</span>
                 </div>
               </div>
 
-              <div class="sel-bar">
+              <div class="sel-bar" v-if="cardKind !== 'today_added'">
                 <button class="btn small" :disabled="!statusPickRows.length" @click="setRootsSelection('all')">全选 {{ statusPickCount }}</button>
                 <button class="btn small" :disabled="!selectedRoots.length" @click="setRootsSelection('invert')">反选</button>
                 <button class="btn small" :disabled="!selectedRoots.length" @click="setRootsSelection('none')">全不选</button>
                 <button v-if="!statusFiltering" class="btn small" @click="expandStatusAll(!statusOpen.size)">{{ statusOpen.size ? '收起全部' : '展开全部' }}</button>
                 <span class="sel-hint">{{ statusFiltering ? '已自动展开匹配分支 · 仅作用于筛选结果' : `共 ${deckCount} 个牌组 · 默认折叠 · 父级与子级不重复计数` }}</span>
               </div>
+              <div class="sel-bar" v-else>
+                <button class="btn small" :disabled="!statusPickRows.some(r => !r.ctx && (r.today_added || 0) > 0)" @click="taSelectAllVisible">全选今日有新增</button>
+                <button class="btn small" @click="taSelectInvertVisible">反选</button>
+                <button class="btn small" :disabled="!todayAddedDecks.size" @click="taSelectNone">清空目标</button>
+                <button v-if="!statusFiltering" class="btn small" @click="expandStatusAll(!statusOpen.size)">{{ statusOpen.size ? '收起全部' : '展开全部' }}</button>
+                <span class="sel-hint">树计数来自本地快照（父级含子树），命中以 Anki 精确查询为准</span>
+              </div>
 
               <div class="scope-list scope-xl">
                 <div v-for="d in statusRows" :key="d.id" class="scope-row"
-                  :class="{ on: selected.has(d.full), covered: !selected.has(d.full) && coveredSet.has(d.full), sub: d.depth > 0, ctx: d.ctx }"
-                  :style="{ paddingLeft: (14 + d.depth * 18) + 'px' }" :title="d.full" @click="toggleSelect(d.full)">
+                  :class="{ on: cardKind === 'today_added' ? todayAddedDecks.has(d.full) : selected.has(d.full), covered: cardKind === 'today_added' ? (!todayAddedDecks.has(d.full) && todayAddedCoveredSet.has(d.full)) : (!selected.has(d.full) && coveredSet.has(d.full)), sub: d.depth > 0, ctx: d.ctx }"
+                  :style="{ paddingLeft: (14 + d.depth * 18) + 'px' }" :title="cardKind === 'today_added' ? `${d.full}（点击设为今日新增目标牌组）` : d.full" @click="onScopeRowClick(d.full)">
                   <span class="caret" :class="{ open: statusOpen.has(d.id) || statusFiltering, blank: !d.children.length }" @click.stop="toggleStatusOpen(d.id)">{{ d.children.length ? '›' : '' }}</span>
-                  <span class="chk" :class="{ on: selected.has(d.full) || coveredSet.has(d.full) }"></span>
+                  <span class="chk" :class="{ on: cardKind === 'today_added' ? (todayAddedDecks.has(d.full) || todayAddedCoveredSet.has(d.full)) : (selected.has(d.full) || coveredSet.has(d.full)) }"></span>
                   <span class="nm">{{ d.name }}</span>
                   <span v-if="d.children.length && !d.ctx" class="mini-tag">含 {{ subtreeCount(d.full) - 1 }} 组</span>
-                  <span class="meta"><b class="m-new">{{ fmt(d.new) }}</b> 新 · <b class="m-due">{{ fmt(cardKind === 'review_all' ? d.due : d.due_today) }}</b> 到期 / {{ fmt(d.total) }}</span>
+                  <span class="meta" v-if="cardKind === 'today_added'"><b class="m-due">{{ fmt(d.today_added || 0) }}</b> 今日新增 / {{ fmt(d.total) }}</span>
+                  <span class="meta" v-else><b class="m-new">{{ fmt(d.new) }}</b> 新 · <b class="m-due">{{ fmt(cardKind === 'review_all' ? d.due : d.due_today) }}</b> 到期 / {{ fmt(d.total) }}</span>
                 </div>
                 <div v-if="!statusRows.length" class="scope-empty">没有匹配的牌组，试试换个关键词或关闭「仅看有卡牌」</div>
               </div>
 
-              <div class="scope-foot">
+              <div class="scope-foot" v-if="cardKind === 'today_added'">
+                <template v-if="todayAddedScopeMode === 'all'">
+                  <div class="sf-empty">当前为「全部今日卡片」模式 · 上方点选的牌组会切换到「指定目标牌组」并仅作用于所选范围</div>
+                </template>
+                <template v-else-if="todayAddedCustomRoots.length">
+                  <span class="sf-title">已选目标 <b>{{ todayAddedCustomRoots.length }}</b> 个</span>
+                  <span class="sf-num">今日新增 <b>{{ todayAddedCustomLoading ? '…' : fmt(todayAddedCustomCount) }}</b></span>
+                  <div class="sf-chips">
+                    <span v-for="d in todayAddedCustomRoots" :key="d.full" class="sel-chip" :title="`${d.full} · 点击移除`" @click="toggleTodayAddedTarget(d.full)">
+                      <span class="chip-nm">{{ d.full }}</span><i>×</i>
+                    </span>
+                  </div>
+                  <button class="btn mini sf-clear" @click="taSelectNone">清空</button>
+                </template>
+                <div v-else class="sf-empty">尚未选择目标牌组 · 选择上方「全部今日卡片」可恢复全库今日新增</div>
+              </div>
+              <div class="scope-foot" v-else>
                 <template v-if="selectedRoots.length">
                   <span class="sf-title">已选 <b>{{ selectedRoots.length }}</b> 个</span>
                   <span class="sf-num">新卡 <b>{{ fmt(pickedNew) }}</b> · 到期 <b>{{ fmt(pickedDueToday) }}</b></span>
@@ -1961,9 +2292,12 @@ onUnmounted(() => {
             <div class="status-side">
               <div class="glass card">
                 <div class="card-head"><h3>2 · 选择操作</h3><span class="desc">{{ op === 'spread' ? '与 Anki 更改到期日同语义' : '评分会写入 revlog，等同一次真实作答' }}</span></div>
-                <div class="ops" :class="{ single: cardKind === 'review_all' }">
+                <div class="ops" :class="{ single: cardKind === 'review_all' || cardKind === 'today_added' }">
                   <template v-if="cardKind === 'mixed'">
                     <div class="op on"><div class="t"><span class="chk on"></span><span>混合随机</span></div><div class="s">新卡 Easy（ease=4）· 复习卡随机困难 / 良好 / 简单</div></div>
+                  </template>
+                  <template v-else-if="cardKind === 'today_added'">
+                    <div class="op on"><div class="t"><span class="chk on"></span><span>随机排期</span></div><div class="s">随机改到期日 · 默认保留原间隔（可切均衡铺开 / 勾选重置间隔），不写 revlog</div></div>
                   </template>
                   <template v-else-if="cardKind === 'review_all'">
                     <div class="op" :class="{ on: op === 'spread' }" @click="op = 'spread'"><div class="t"><span class="chk" :class="{ on: op === 'spread' }"></span><span>随机排期</span></div><div class="s">随机改到期日 · 默认保留原间隔，复习历史保留</div></div>
@@ -2001,7 +2335,8 @@ onUnmounted(() => {
                   <div v-if="todayErr" class="today-err">{{ todayErr }}</div>
                   <button class="btn primary today-btn" type="button" :disabled="!!(run && run.active) || !todayValid" @click="doDrawToday">{{ todayBtnText }}</button>
                 </div>
-                <div class="note warn" style="margin-top:12px" :class="{ tight: cardKind === 'review_all' }"><span>⚠</span><span>{{ opReason }}</span></div>
+                <div v-if="cardKind === 'today_added'" class="note info" style="margin-top:8px"><span>ⓘ</span><span>今日新增卡片仅开放「随机排期」，不开放评分 / 重置为新卡，避免改动学习记录或清空间隔；如需评分请先切到「今日到期复习卡」等处理对象。</span></div>
+                <div class="note warn" style="margin-top:12px" :class="{ tight: cardKind === 'review_all' || cardKind === 'today_added' }"><span>⚠</span><span>{{ opReason }}</span></div>
               </div>
             </div>
           </div>
@@ -2009,14 +2344,24 @@ onUnmounted(() => {
           <div class="exec-dock">
             <div class="exec-dock-info">
               <b>
-                {{ selectedRoots.length ? `已选 ${selectedRoots.length} 个牌组` : '尚未选择牌组' }}
+                <template v-if="cardKind === 'today_added'">{{ todayAddedScopeMode === 'all' ? '全部今日卡片（全库）' : (todayAddedCustomRoots.length ? `目标牌组 ${todayAddedCustomRoots.length} 个` : '尚未选择目标牌组') }}</template>
+                <template v-else>{{ selectedRoots.length ? `已选 ${selectedRoots.length} 个牌组` : '尚未选择牌组' }}</template>
                 <span class="dock-arrow">→</span>{{ opStep }}<span class="dock-arrow">→</span>命中 {{ fmt(pickedCount) }} 张
               </b>
               <span class="exec-dock-sub">
-                <template v-if="!(run && run.active) && !selectedRoots.length">先在上方列表勾选牌组，勾选父级即包含其全部子牌组</template>
-                <template v-else-if="!(run && run.active) && op === 'spread' && !spreadValid">{{ spreadErr }}</template>
-                <template v-else-if="!(run && run.active) && pickedCount === 0">所选牌组没有符合条件{{ kindLabel }}</template>
-                <template v-else>执行前自动整库备份 · 每批 {{ batch }} 张 · 约 {{ Math.ceil(pickedCount / Math.max(1, batch)) }} 批</template>
+                <template v-if="cardKind === 'today_added'">
+                  <template v-if="!(run && run.active) && op === 'spread' && !spreadValid">{{ spreadErr }}</template>
+                  <template v-else-if="!(run && run.active) && todayAddedScopeMode === 'custom' && !todayAddedDecks.size">请在上方选择目标牌组，或切回「全部今日卡片（默认）」</template>
+                  <template v-else-if="!(run && run.active) && (todayAddedCustomLoading || todayAddedAllLoading)">正在向 Anki 查询当前范围今日新增精确张数…</template>
+                  <template v-else-if="!(run && run.active) && pickedCount === 0">当前范围没有可排期的今日新增卡片（已排除暂停/埋藏）</template>
+                  <template v-else>执行前自动整库备份 · 每批 {{ batch }} 张 · 约 {{ Math.ceil(pickedCount / Math.max(1, batch)) }} 批 · 不写 revlog</template>
+                </template>
+                <template v-else>
+                  <template v-if="!(run && run.active) && !selectedRoots.length">先在上方列表勾选牌组，勾选父级即包含其全部子牌组</template>
+                  <template v-else-if="!(run && run.active) && op === 'spread' && !spreadValid">{{ spreadErr }}</template>
+                  <template v-else-if="!(run && run.active) && pickedCount === 0">所选牌组没有符合条件{{ kindLabel }}</template>
+                  <template v-else>执行前自动整库备份 · 每批 {{ batch }} 张 · 约 {{ Math.ceil(pickedCount / Math.max(1, batch)) }} 批</template>
+                </template>
               </span>
             </div>
             <div class="exec-dock-ctl">
@@ -2025,8 +2370,10 @@ onUnmounted(() => {
                 <input class="input" v-model.number="batch" type="number" min="1" max="500" />
                 <span class="muted">张</span>
               </label>
-              <button class="btn primary exec-dock-btn" :disabled="!!(run && run.active) || pickedCount === 0 || (op === 'spread' && !spreadValid)" @click="doRunAction">
-                {{ run && run.active && isOpRun(run) ? `执行中 ${fmt(run.done)} / ${fmt(run.total)}…` : `${opLabel} ${fmt(pickedCount)} 张${kindShort === '张' ? '' : kindShort}` }}
+              <button class="btn primary exec-dock-btn" :disabled="execDisabled" @click="doRunAction">
+                <template v-if="run && run.active && isOpRun(run)">执行中 {{ fmt(run.done) }} / {{ fmt(run.total) }}…</template>
+                <template v-else-if="cardKind === 'today_added' && !execDisabled">随机排期 {{ fmt(pickedCount) }} 张今日新增</template>
+                <template v-else>{{ opLabel }} {{ fmt(pickedCount) }} 张{{ kindShort === '张' ? '' : kindShort }}</template>
               </button>
             </div>
           </div>
@@ -2746,6 +3093,47 @@ onUnmounted(() => {
       <div class="opt-modal-foot today-deck-foot">
         <button type="button" class="btn" @click="todayDeckOpen = false">取消</button>
         <button type="button" class="btn primary" :disabled="!todayDraftRoots.length" @click="todayDeckConfirm">确定（已选 {{ todayDraftRoots.length }} 个）</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 今日新增随机排期 · 目标牌组选择弹层（独立于左侧普通勾选） -->
+  <div v-if="taDeckOpen" class="opt-modal-mask today-deck-mask" @click.self="taDeckOpen = false">
+    <div class="opt-modal opt-deck-modal today-deck-modal" role="dialog" aria-modal="true" aria-labelledby="ta-deck-title">
+      <div class="opt-modal-head">
+        <div>
+          <h3 id="ta-deck-title">选择今日新增目标牌组</h3>
+          <p>只排期所选牌组内今日新增的卡片（Anki added:1，排除暂停/埋藏）；勾选父级即包含其全部子牌组，父子自动去重；今日新增为 0 的牌组已置灰。选择独立于普通左侧勾选，可点「沿用左侧已选」一键复制。</p>
+        </div>
+        <button type="button" class="opt-modal-close" aria-label="关闭" @click="taDeckOpen = false">×</button>
+      </div>
+      <div class="opt-modal-body opt-deck-modal-body">
+        <div class="today-deck-tools">
+          <input class="input opt-deck-search today-deck-search" v-model="taDeckSearch" placeholder="搜索牌组完整名称…" />
+          <span class="today-deck-count">{{ taDeckRows.length }} / {{ deckCount }} 个</span>
+          <button type="button" class="btn small" @click="taDeckUseLeft">沿用左侧已选</button>
+          <button type="button" class="btn small" :disabled="!taDeckRows.some(d => (d.today_added || 0) > 0)" @click="taDeckAll">全选有新增</button>
+          <button type="button" class="btn small" :disabled="!taDeckDraft.size" @click="taDeckClear">清空</button>
+        </div>
+        <div class="today-deck-summary">
+          <span>已选 <b>{{ taDraftRoots.length }}</b> 个牌组</span>
+          <span>今日新增（快照合计）<b>{{ fmt(taDraftRoots.reduce((a, d) => a + (d.today_added || 0), 0)) }}</b> 张</span>
+          <span v-if="taDeckDraft.size !== taDraftRoots.length" class="muted">父子已去重</span>
+        </div>
+        <div class="today-deck-list">
+          <div v-for="d in taDeckRows" :key="d.id" class="today-deck-row"
+            :class="{ on: taDeckDraft.has(d.full), covered: !taDeckDraft.has(d.full) && taDraftCoveredSet.has(d.full), off: (d.today_added || 0) <= 0 }"
+            :style="{ paddingLeft: (12 + d.depth * 18) + 'px' }" :title="d.full" @click="taDeckToggle(d.full)">
+            <span class="chk" :class="{ on: taDeckDraft.has(d.full) || taDraftCoveredSet.has(d.full) }"></span>
+            <span class="nm">{{ d.full }}</span>
+            <span class="meta">今日新增 <b>{{ fmt(d.today_added || 0) }}</b></span>
+          </div>
+          <div v-if="!taDeckRows.length" class="scope-empty">没有匹配的牌组，试试换个关键词</div>
+        </div>
+      </div>
+      <div class="opt-modal-foot today-deck-foot">
+        <button type="button" class="btn" @click="taDeckOpen = false">取消</button>
+        <button type="button" class="btn primary" :disabled="!taDraftRoots.length" @click="taDeckConfirm">确定（已选 {{ taDraftRoots.length }} 个）</button>
       </div>
     </div>
   </div>

@@ -2,7 +2,9 @@ use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[derive(Serialize, Clone, Default)]
 pub struct DeckNode {
@@ -14,6 +16,8 @@ pub struct DeckNode {
     pub due: u32,
     pub due_today: u32,
     pub susp: u32,
+    /// 今日新增（`added:1` 同口径：当日调度日内创建的笔记所对应、且未暂停/未埋藏的卡片数，含子树）。
+    pub today_added: u32,
     pub total: u32,
     pub children: Vec<DeckNode>,
 }
@@ -30,6 +34,8 @@ pub enum Filter {
     /// 未来到期的复习卡（queue=2 且 due > today，排除今日到期/逾期与学习中）
     ReviewFuture,
     All,
+    /// 今日新增的卡片（按创建时间 `added:1`，不限 `is:new`；排除暂停/埋藏）
+    TodayAdded,
 }
 
 pub fn collection_path() -> Result<PathBuf, String> {
@@ -67,48 +73,234 @@ pub fn collection_path() -> Result<PathBuf, String> {
         .ok_or_else(|| "未找到 Anki 集合（collection.anki2），请先启动一次 Anki".to_string())
 }
 
+/// Anki schema 的索引依赖 `unicase` 排序规则；快照库上执行 GROUP BY / 索引查询前必须注册。
+pub(crate) fn register_collations(conn: &Connection) -> Result<(), String> {
+    conn.create_collation("unicase", |a: &str, b: &str| {
+        a.to_lowercase().cmp(&b.to_lowercase())
+    })
+    .map_err(|e| format!("注册排序规则失败：{e}"))
+}
+
+struct CachedSnapshotDir {
+    dir: PathBuf,
+}
+
+impl Drop for CachedSnapshotDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
 pub struct Snapshot {
     pub tmp: PathBuf,
     pub conn: Connection,
+    /// 缓存快照目录的引用计数持有者：放在 conn 之后声明，确保先关连接再删目录。
+    owner: Option<Arc<CachedSnapshotDir>>,
 }
 
 impl Drop for Snapshot {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.tmp);
+        // 缓存/独占快照目录由 owner 在 conn 关闭后统一清理；这里只处理测试自建的临时目录。
+        if self.owner.is_none() && !self.tmp.as_os_str().is_empty() {
+            let _ = fs::remove_dir_all(&self.tmp);
+        }
     }
 }
 
+/// 源库 + WAL 的大小与修改时间指纹：Anki 写入后 WAL 大小或 mtime 变化，缓存自动失效。
+#[derive(Clone, PartialEq, Eq, Debug)]
+struct SourceSig {
+    main_len: u64,
+    main_mtime_ns: u128,
+    wal_len: u64,
+    wal_mtime_ns: u128,
+}
+
+fn file_sig(p: &Path) -> (u64, u128) {
+    let Ok(m) = fs::metadata(p) else { return (0, 0) };
+    let ns = m
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    (m.len(), ns)
+}
+
+fn source_sig(src: &Path) -> SourceSig {
+    let (main_len, main_mtime_ns) = file_sig(src);
+    let wal = PathBuf::from(format!("{}-wal", src.display()));
+    let (wal_len, wal_mtime_ns) = file_sig(&wal);
+    SourceSig { main_len, main_mtime_ns, wal_len, wal_mtime_ns }
+}
+
+struct SnapshotCacheState {
+    entry: Option<(Arc<CachedSnapshotDir>, SourceSig, Instant)>,
+    building: bool,
+}
+
+fn snapshot_cache() -> &'static (Mutex<SnapshotCacheState>, Condvar) {
+    static CACHE: OnceLock<(Mutex<SnapshotCacheState>, Condvar)> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        (
+            Mutex::new(SnapshotCacheState { entry: None, building: false }),
+            Condvar::new(),
+        )
+    })
+}
+
+/// 主动失效快照缓存：任何写操作完成后或回读校验前调用，避免读到写前快照。
+pub fn invalidate_snapshot_cache() {
+    let (lock, cvar) = snapshot_cache();
+    let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+    st.entry = None;
+    cvar.notify_all();
+}
+
+fn open_cached_conn(path: &Path) -> Result<Connection, String> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| format!("打开缓存快照失败：{e}"))?;
+    register_collations(&conn)?;
+    let _ = conn.busy_timeout(Duration::from_millis(1500));
+    let _ = conn.execute_batch(
+        "PRAGMA query_only = ON;
+         PRAGMA temp_store = MEMORY;
+         PRAGMA cache_size = -16384;
+         PRAGMA mmap_size = 268435456;",
+    );
+    Ok(conn)
+}
+
+fn cached_snapshot_from(dir: Arc<CachedSnapshotDir>) -> Result<Snapshot, String> {
+    let db = dir.dir.join("collection.anki2");
+    let conn = open_cached_conn(&db)?;
+    Ok(Snapshot {
+        tmp: PathBuf::new(),
+        conn,
+        owner: Some(dir),
+    })
+}
+
+fn new_tmp_dir(prefix: &str) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!("{prefix}-{}-{stamp}-{seq}", std::process::id()))
+}
+
+/// 生成一份独立的临时快照库（已把 WAL checkpoint 进主库文件并切回 DELETE 模式），返回其目录。
+/// 缓存只持有这份已落盘的独立文件，后续所有并发读取各自开只读连接，不再整库复制或抢写锁。
+fn build_standalone_snapshot_dir(src: &Path) -> Result<PathBuf, String> {
+    // 1) Online Backup API：Anki 未独占锁库时最快且一致性最好。
+    //    Anki 运行时持有 EXCLUSIVE 锁，给 250ms 快速失败预算即可转文件复制回退，不再每次白等 1.5s。
+    if let Ok((dir, conn)) = build_backup_db(src) {
+        drop(conn);
+        return Ok(dir);
+    }
+    // 2) 文件复制回退（Anki 运行且 EXCLUSIVE 锁时唯一可行路径）：只做一次，不再外层重试 6 次。
+    let (dir, conn) = build_copy_db(src)?;
+    drop(conn);
+    Ok(dir)
+}
+
+/// 把当前集合的一致性副本写入指定备份目录（单文件、已合并 WAL、DELETE 日志模式，无半帧 WAL 风险）。
+/// 目录所有权由局部 guard 管理，拷贝完成或出错都会自动清理临时目录。
+pub fn write_consistent_backup_db(dst_dir: &Path) -> Result<(), String> {
+    let src = collection_path()?;
+    let tmp_dir = build_standalone_snapshot_dir(&src)?;
+    let guard = CachedSnapshotDir { dir: tmp_dir };
+    fs::create_dir_all(dst_dir).map_err(|e| format!("创建备份目录失败：{e}"))?;
+    for suffix in ["-wal", "-shm"] {
+        let _ = fs::remove_file(dst_dir.join(format!("collection.anki2{suffix}")));
+    }
+    fs::copy(guard.dir.join("collection.anki2"), dst_dir.join("collection.anki2"))
+        .map_err(|e| format!("复制一致性备份库失败：{e}"))?;
+    Ok(())
+}
+
+/// 强制生成全新快照（跳过缓存）：用于写后回读校验等必须立即看到最新数据的场景。
+/// 返回的 Snapshot 独占自己的临时目录，关闭连接后由 owner 自动清理目录。
+pub fn snapshot_fresh() -> Result<Snapshot, String> {
+    invalidate_snapshot_cache();
+    let src = collection_path()?;
+    // 独立生成，不写全局缓存槽，避免多个并发回读互相覆盖缓存或延长写前缓存寿命。
+    let dir = build_standalone_snapshot_dir(&src)?;
+    cached_snapshot_from(Arc::new(CachedSnapshotDir { dir }))
+}
+
+/// 获取集合快照（带单飞与指纹缓存）。
+/// 同一集合文件（含 -wal）未变化时直接复用已落盘的快照副本；并发首次请求只复制一次 362MB 库，
+/// 其余请求等待同一构建结果或直接复用，避免进入「笔记样式」页瞬间触发 6–8 次整库复制。
 pub fn snapshot() -> Result<Snapshot, String> {
     let src = collection_path()?;
-    let mut last_err = String::new();
-    // 优先走 SQLite 在线 Backup API：由 SQLite 自己处理 WAL 与并发写锁，得到的是一致性快照；
-    // Backup API 失败（例如主库正处于 checkpoint 截断窗口）时退回到「复制主库 + -wal」方案。
-    for attempt in 0..6 {
-        if attempt > 0 {
-            std::thread::sleep(std::time::Duration::from_millis(120 * attempt));
-        }
-        match try_backup_snapshot(&src) {
-            Ok(snap) => return Ok(snap),
-            Err(e) => {
-                last_err = format!("Backup API：{e}");
-                match try_snapshot(&src) {
-                    Ok(snap) => return Ok(snap),
-                    Err(e2) => last_err = format!("{last_err}；复制回退：{e2}"),
-                }
+    let sig = source_sig(&src);
+    let (lock, cvar) = snapshot_cache();
+    let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+    loop {
+        if let Some((dir, cached_sig, born)) = &st.entry {
+            if cached_sig == &sig && born.elapsed() < Duration::from_secs(15) {
+                let dir = Arc::clone(dir);
+                drop(st);
+                return cached_snapshot_from(dir);
+            }
+            // 另一个线程正在刷新快照，且手头快照刚生成不久（页面并发加载场景）→ 立即复用，不排长队。
+            if st.building && born.elapsed() < Duration::from_secs(3) {
+                let dir = Arc::clone(dir);
+                drop(st);
+                return cached_snapshot_from(dir);
             }
         }
+        if !st.building {
+            st.building = true;
+            break;
+        }
+        let (guard, _) = cvar
+            .wait_timeout(st, Duration::from_secs(30))
+            .map_err(|e| e.to_string())?;
+        st = guard;
+        // 若等待后仍卡在 building（异常死锁保护），允许自己尝试构建
+        if st.building {
+            continue;
+        }
     }
-    Err(format!("生成集合快照失败（已重试 6 次）：{last_err}"))
+    drop(st);
+
+    let built = build_standalone_snapshot_dir(&src);
+    let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+    match built {
+        Ok(dir) => {
+            let dir_arc = Arc::new(CachedSnapshotDir { dir });
+            // 存构建前的源指纹（sig）：构建期间若源库又被写入，下次 source_sig 不匹配会立即重建。
+            st.entry = Some((Arc::clone(&dir_arc), sig, Instant::now()));
+            st.building = false;
+            cvar.notify_all();
+            drop(st);
+            cached_snapshot_from(dir_arc)
+        }
+        Err(e) => {
+            st.building = false;
+            cvar.notify_all();
+            Err(e)
+        }
+    }
 }
 
-/// 用 SQLite Online Backup API 生成只读快照（源库只读打开，绝不写源库 WAL）。
 fn try_backup_snapshot(src: &std::path::Path) -> Result<Snapshot, String> {
+    let (tmp, conn) = build_backup_db(src)?;
+    Ok(Snapshot { tmp, conn, owner: None })
+}
+
+/// 用 SQLite Online Backup API 生成独立快照库（源库只读打开，绝不写源库 WAL）。
+fn build_backup_db(src: &std::path::Path) -> Result<(PathBuf, Connection), String> {
     use rusqlite::backup::Backup;
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let tmp = std::env::temp_dir().join(format!("anki-snap-{}-{}", std::process::id(), stamp));
+    let tmp = new_tmp_dir("anki-snap");
     fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
     let fail = |tmp: &std::path::Path, msg: String| {
         let _ = fs::remove_dir_all(tmp);
@@ -135,16 +327,16 @@ fn try_backup_snapshot(src: &std::path::Path) -> Result<Snapshot, String> {
         };
         // 源库被 Anki 独占加锁时 sqlite3_backup_step 会一直返回 BUSY/LOCKED；
         // 原 run_to_completion 会无限重试把整个快照卡死，这里限时等待，超时交给「复制主库 + WAL」回退路径。
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(250);
         loop {
-            match backup.step(256) {
+            match backup.step(512) {
                 Ok(StepResult::Done) => break,
                 Ok(StepResult::More) => {}
                 Ok(StepResult::Busy) | Ok(StepResult::Locked) => {
                     if std::time::Instant::now() >= deadline {
                         return Err(fail(&tmp, "源库被占用（等待数据库锁超时）".into()));
                     }
-                    std::thread::sleep(std::time::Duration::from_millis(120));
+                    std::thread::sleep(std::time::Duration::from_millis(40));
                 }
                 Ok(_) => {}
                 Err(e) => return Err(fail(&tmp, format!("备份中断：{e}"))),
@@ -152,14 +344,9 @@ fn try_backup_snapshot(src: &std::path::Path) -> Result<Snapshot, String> {
         }
     }
     drop(src_conn);
-    // 快照必须是完整的：quick_check 不是 ok 就重试，避免把半截库当成快照。
-    let qc: String = match dst.query_row("PRAGMA quick_check", [], |r| r.get(0)) {
-        Ok(s) => s,
-        Err(e) => return Err(fail(&tmp, format!("quick_check 失败：{e}"))),
-    };
-    if qc.to_lowercase() != "ok" {
-        return Err(fail(&tmp, format!("quick_check 未通过：{qc}")));
-    }
+    // Online Backup API 本身按页生成一致性快照；不再每次全库 quick_check（26 万卡库上耗时数秒）。
+    // 改为轻量结构校验 + 触发一次核心表读取，确保副本可用。
+    register_collations(&dst).map_err(|e| fail(&tmp, e))?;
     let tables: i64 = dst
         .query_row(
             "SELECT count(*) FROM sqlite_master WHERE type='table' AND name IN ('col','decks','cards')",
@@ -170,15 +357,16 @@ fn try_backup_snapshot(src: &std::path::Path) -> Result<Snapshot, String> {
     if tables < 3 {
         return Err(fail(&tmp, "副本缺少核心表（读到的是空库）".into()));
     }
-    Ok(Snapshot { tmp, conn: dst })
+    let _card_probe: i64 = dst
+        .query_row("SELECT count(*) FROM cards LIMIT 1", [], |r| r.get(0))
+        .map_err(|e| fail(&tmp, format!("副本卡片表不可读：{e}")))?;
+    dst.execute_batch("PRAGMA journal_mode=DELETE;")
+        .map_err(|e| fail(&tmp, format!("切换副本日志模式失败：{e}")))?;
+    Ok((tmp, dst))
 }
 
-fn try_snapshot(src: &std::path::Path) -> Result<Snapshot, String> {
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis();
-    let tmp = std::env::temp_dir().join(format!("anki-snap-{}", stamp));
+fn build_copy_db(src: &std::path::Path) -> Result<(PathBuf, Connection), String> {
+    let tmp = new_tmp_dir("anki-snap-copy");
     fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
     let fail = |tmp: &std::path::Path, msg: String| {
         let _ = fs::remove_dir_all(tmp);
@@ -216,6 +404,9 @@ fn try_snapshot(src: &std::path::Path) -> Result<Snapshot, String> {
         Ok(c) => c,
         Err(e) => return Err(fail(&tmp, format!("打开集合副本失败：{e}"))),
     };
+    register_collations(&conn).map_err(|e| fail(&tmp, e))?;
+    let _ = conn.busy_timeout(Duration::from_secs(3));
+    let _ = conn.execute_batch("PRAGMA temp_store=MEMORY; PRAGMA synchronous=OFF;");
     // 结构校验：副本缺核心表（读到实际是空库）就当这次复制无效。
     let tables: i64 = conn
         .query_row(
@@ -227,7 +418,12 @@ fn try_snapshot(src: &std::path::Path) -> Result<Snapshot, String> {
     if tables < 3 {
         return Err(fail(&tmp, "副本缺少核心表（读到的是空库）".into()));
     }
-    Ok(Snapshot { tmp, conn })
+    // 强制触发 WAL 重放并把数据合并进副本主文件，然后切回 DELETE 日志模式：
+    // 之后缓存的多个只读连接无需 WAL/-shm 即可直接并发读取同一个副本文件。
+    let _ = conn.query_row("SELECT count(*) FROM cards", [], |r| r.get::<_, i64>(0));
+    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode=DELETE;")
+        .map_err(|e| fail(&tmp, format!("合并副本 WAL 失败：{e}")))?;
+    Ok((tmp, conn))
 }
 
 pub fn deck_map(snap: &Snapshot) -> Result<HashMap<i64, String>, String> {
@@ -280,6 +476,107 @@ fn today_number_at(crt: i64, now: i64, rollover_hours: i64) -> i64 {
     }
 }
 
+/// 读取「新一天开始时间」（小时）：优先取 Anki 23.10+ `preferences` 表的 config JSON，
+/// 回退旧版 `col.conf` JSON 的 `rollover`，缺列/解析失败均回退默认 4 点。
+pub fn rollover_hour(conn: &Connection) -> i64 {
+    let from_json = |s: &str| -> Option<i64> {
+        let v: serde_json::Value = serde_json::from_str(s).ok()?;
+        v.get("rollover")
+            .and_then(|x| x.as_i64().or_else(|| x.as_str()?.parse().ok()))
+    };
+    if let Ok(conf_json) = conn.query_row(
+        "SELECT CAST(value AS TEXT) FROM preferences WHERE key = 'config'",
+        [],
+        |r| r.get::<_, String>(0),
+    ) {
+        if let Some(h) = from_json(&conf_json) {
+            return h.clamp(0, 23);
+        }
+    }
+    if let Ok(conf_json) = conn.query_row("SELECT conf FROM col LIMIT 1", [], |r| r.get::<_, String>(0)) {
+        if let Some(h) = from_json(&conf_json) {
+            return h.clamp(0, 23);
+        }
+    }
+    DEFAULT_ROLLOVER_HOUR
+}
+
+/// 当前调度日的切日时刻（本地时间 rollover:00:00）对应的 Unix 毫秒，用于对齐 Anki `added:1` 的本地计数。
+pub fn day_start_ms(conn: &Connection) -> i64 {
+    use chrono::{Local, TimeZone};
+    let rollover = rollover_hour(conn);
+    let now = Local::now();
+    let shifted_sec = now.timestamp() - rollover * 3600;
+    let date = Local
+        .timestamp_opt(shifted_sec, 0)
+        .single()
+        .map(|d| d.date_naive())
+        .unwrap_or_else(|| now.date_naive());
+    let naive = date.and_hms_opt(rollover as u32, 0, 0);
+    naive
+        .and_then(|ndt| {
+            Local
+                .from_local_datetime(&ndt)
+                .single()
+                .or_else(|| Local.from_local_datetime(&ndt).earliest())
+        })
+        .map(|dt| dt.timestamp_millis())
+        .unwrap_or_else(|| now.timestamp_millis() - (now.timestamp() - shifted_sec) * 1000)
+}
+
+/// 按牌组统计今日新增卡数（含 `queue >= 0` 排除暂停/埋藏）。
+/// 通过 `notes.id`（笔记创建时间毫秒）主键范围扫描今日笔记，只回查这几千条笔记的卡，不扫全表 26.8 万张卡。
+/// 测试用简易快照若缺 `notes` 表 / `nid` 列则返回空 Map，不影响原有牌组树功能。
+fn today_added_by_deck(snap: &Snapshot) -> HashMap<i64, u32> {
+    let cutoff = day_start_ms(&snap.conn);
+    let mut out = HashMap::new();
+    let mut stmt = match snap.conn.prepare(
+        "SELECT c.did, count(*) FROM cards c JOIN notes n ON n.id = c.nid WHERE n.id >= ?1 AND c.queue >= 0 GROUP BY c.did",
+    ) {
+        Ok(s) => s,
+        Err(_) => return out,
+    };
+    let rows = match stmt.query_map([cutoff], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, u32>(1)?))) {
+        Ok(r) => r,
+        Err(_) => return out,
+    };
+    for row in rows.flatten() {
+        out.insert(row.0, row.1);
+    }
+    out
+}
+
+/// 从给定卡片 ID 中筛出未暂停、未埋藏（`queue >= 0`）的卡片，保持输入顺序。
+/// 按主键 `id` 分批 `IN` 查询，不加载无关卡片。
+#[cfg(test)]
+pub fn filter_active_card_ids(conn: &Connection, ids: &[i64]) -> Result<Vec<i64>, String> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut queues: HashMap<i64, i64> = HashMap::with_capacity(ids.len().min(4096));
+    for chunk in ids.chunks(800) {
+        let ph = (1..=chunk.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(",");
+        let sql = format!("SELECT id, queue FROM cards WHERE id IN ({ph})");
+        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let params: Vec<&dyn rusqlite::types::ToSql> = chunk
+            .iter()
+            .map(|c| c as &dyn rusqlite::types::ToSql)
+            .collect();
+        let rows = stmt
+            .query_map(params.as_slice(), |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            let (id, q) = row.map_err(|e| e.to_string())?;
+            queues.insert(id, q);
+        }
+    }
+    Ok(ids
+        .iter()
+        .copied()
+        .filter(|id| queues.get(id).map(|q| *q >= 0).unwrap_or(false))
+        .collect())
+}
+
 fn direct_counts(
     snap: &Snapshot,
 ) -> Result<HashMap<i64, (u32, u32, u32, u32, u32, u32)>, String> {
@@ -317,6 +614,7 @@ fn direct_counts(
 pub fn build_tree(snap: &Snapshot) -> Result<Vec<DeckNode>, String> {
     let map = deck_map(snap)?;
     let per = direct_counts(snap)?;
+    let ta_per = today_added_by_deck(snap);
 
     // 集合里可能只有叶子行，缺中间的祖先牌组：例如外部导入器直接写入
     // 「码农翻身␟第2辑 Java 语言与 JVM␟篇002 我是一个Java class」，
@@ -359,50 +657,44 @@ pub fn build_tree(snap: &Snapshot) -> Result<Vec<DeckNode>, String> {
         }
     }
 
-    fn subtree_counts(
-        path: &str,
-        real: &HashMap<String, i64>,
-        per: &HashMap<i64, (u32, u32, u32, u32, u32, u32)>,
-        children: &HashMap<String, Vec<String>>,
-    ) -> (u32, u32, u32, u32, u32, u32) {
-        let mut acc = real
-            .get(path)
-            .and_then(|id| per.get(id))
-            .copied()
-            .unwrap_or((0, 0, 0, 0, 0, 0));
-        if let Some(kids) = children.get(path) {
-            for k in kids {
-                let c = subtree_counts(k, real, per, children);
-                acc.0 += c.0;
-                acc.1 += c.1;
-                acc.2 += c.2;
-                acc.3 += c.3;
-                acc.4 += c.4;
-                acc.5 += c.5;
-            }
-        }
-        acc
-    }
-
     fn node(
         path: &str,
         real: &HashMap<String, i64>,
         per: &HashMap<i64, (u32, u32, u32, u32, u32, u32)>,
+        ta_per: &HashMap<i64, u32>,
         children: &HashMap<String, Vec<String>>,
     ) -> DeckNode {
         let name = path.rsplit('\u{1f}').next().unwrap_or(path).to_string();
-        let c = subtree_counts(path, real, per, children);
+        let direct = real
+            .get(path)
+            .and_then(|id| per.get(id))
+            .copied()
+            .unwrap_or((0, 0, 0, 0, 0, 0));
+        let mut ta_c: u32 = real.get(path).and_then(|id| ta_per.get(id)).copied().unwrap_or(0);
+        // 一次后序遍历同时算出子树合计（旧实现每个节点都重算一遍子树，牌组多时是 O(N*H)）。
         let mut kids: Vec<DeckNode> = children
             .get(path)
             .map(|v| {
                 v.iter()
-                    .map(|k| node(k, real, per, children))
+                    .map(|k| node(k, real, per, ta_per, children))
                     .collect()
             })
             .unwrap_or_default();
+        let (mut new_c, mut learn_c, mut due_c, mut due_today_c, mut susp_c, mut total_c) =
+            (direct.0, direct.1, direct.2, direct.5, direct.3, direct.4);
+        for k in &kids {
+            new_c += k.new;
+            learn_c += k.learn;
+            due_c += k.due;
+            due_today_c += k.due_today;
+            susp_c += k.susp;
+            total_c += k.total;
+            ta_c += k.today_added;
+        }
         // 与 Anki 桌面端牌组树保持一致：同级按牌组名做字节序（Unicode 码位）排序，
         // 而不是按卡片数量排序；中文按码位、英文数字按 ASCII 顺序，与 Anki 完全一致。
         kids.sort_by(|a, b| a.name.cmp(&b.name));
+        let c = (new_c, learn_c, due_c, due_today_c, susp_c, total_c);
         // 虚拟父分组在集合里没有 deck id，用路径生成稳定 id，避免与真实牌组撞号。
         let id = match real.get(path) {
             Some(did) => format!("d{did}"),
@@ -415,16 +707,17 @@ pub fn build_tree(snap: &Snapshot) -> Result<Vec<DeckNode>, String> {
             new: c.0,
             learn: c.1,
             due: c.2,
-            due_today: c.5,
-            susp: c.3,
-            total: c.4,
+            due_today: c.3,
+            susp: c.4,
+            total: c.5,
+            today_added: ta_c,
             children: kids,
         }
     }
 
     let mut out: Vec<DeckNode> = roots
         .iter()
-        .map(|r| node(r, &real, &per, &children))
+        .map(|r| node(r, &real, &per, &ta_per, &children))
         .filter(|n| !(n.name == "系统默认" && n.total == 0 && n.children.is_empty()))
         .collect();
     // 根牌组同样按完整名称排序，保证顺序稳定且与 Anki 牌组列表一致。
@@ -491,47 +784,65 @@ pub fn card_ids_in(
     filter: Filter,
     limit: Option<usize>,
 ) -> Result<Vec<i64>, String> {
-    let mut dids: Vec<i64> = Vec::new();
+    // 一次性加载牌组映射并在内存求子树并集（旧实现每个选中牌组都全量重读 decks 表）。
+    let map = deck_map(snap)?;
+    let mut did_set: HashSet<i64> = HashSet::new();
     for d in decks {
-        dids.extend(subtree_ids(snap, d)?);
-    }
-    let today = today_number(snap)?;
-    let mut stmt = snap
-        .conn
-        .prepare("SELECT id, did, queue, due FROM cards")
-        .map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, i64>(2)?,
-                r.get::<_, i64>(3)?,
-            ))
-        })
-        .map_err(|e| e.to_string())?;
-    let mut ids = Vec::new();
-    for row in rows {
-        let (cid, did, q, due) = row.map_err(|e| e.to_string())?;
-        if !dids.contains(&did) {
-            continue;
+        let root = db_deck_name(d);
+        let prefix = format!("{root}\u{1f}");
+        for (id, name) in &map {
+            if name == &root || name.starts_with(&prefix) {
+                did_set.insert(*id);
+            }
         }
-        let keep = match filter {
-            Filter::New => q == 0,
-            Filter::Learn => q == 1 || q == 3,
-            Filter::Due => q == 2,
-            Filter::DueToday => q == 2 && due <= today,
-            Filter::NewAndDueToday => q == 0 || (q == 2 && due <= today),
-            Filter::ReviewAll => q == 2,
-            Filter::ReviewFuture => q == 2 && due > today,
-            Filter::All => true,
+    }
+    if did_set.is_empty() || limit == Some(0) {
+        return Ok(Vec::new());
+    }
+    let mut dids: Vec<i64> = did_set.into_iter().collect();
+    dids.sort_unstable();
+
+    let today = today_number(snap)?;
+    // queue/due 条件下推到 SQL（配合 did 索引，只扫选中牌组的卡），不再把 26.8 万张卡全部拉进 Rust。
+    let cond = match filter {
+        Filter::New => "queue = 0".to_string(),
+        Filter::Learn => "queue IN (1, 3)".to_string(),
+        Filter::Due | Filter::ReviewAll => "queue = 2".to_string(),
+        Filter::DueToday => format!("queue = 2 AND due <= {today}"),
+        Filter::NewAndDueToday => format!("(queue = 0 OR (queue = 2 AND due <= {today}))"),
+        Filter::ReviewFuture => format!("queue = 2 AND due > {today}"),
+        Filter::All => "1=1".to_string(),
+        Filter::TodayAdded => {
+            format!("nid IN (SELECT id FROM notes WHERE id >= {}) AND queue >= 0", day_start_ms(&snap.conn))
+        }
+    };
+
+    let mut ids = Vec::new();
+    // SQLite 默认变量上限保守按 900 分批 IN 查询，按 id 升序保持与原全表扫描一致的顺序。
+    for chunk in dids.chunks(900) {
+        let placeholders = (1..=chunk.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(",");
+        let lim = match limit {
+            Some(l) => format!(" LIMIT {}", l.saturating_sub(ids.len())),
+            None => String::new(),
         };
-        if keep {
-            ids.push(cid);
-            if let Some(l) = limit {
-                if ids.len() >= l {
-                    break;
-                }
+        let sql = format!(
+            "SELECT id FROM cards WHERE did IN ({placeholders}) AND ({cond}) ORDER BY id{lim}"
+        );
+        let mut stmt = snap.conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let params: Vec<&dyn rusqlite::types::ToSql> = chunk
+            .iter()
+            .map(|d| d as &dyn rusqlite::types::ToSql)
+            .collect();
+        let rows = stmt
+            .query_map(params.as_slice(), |r| r.get::<_, i64>(0))
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            ids.push(row.map_err(|e| e.to_string())?);
+        }
+        if let Some(l) = limit {
+            if ids.len() >= l {
+                ids.truncate(l);
+                break;
             }
         }
     }
@@ -539,10 +850,13 @@ pub fn card_ids_in(
 }
 
 pub fn exact_card_ids(snap: &Snapshot, deck_full: &str) -> Result<(i64, Vec<i64>), String> {
-    let map = deck_map(snap)?;
     let deck_full = db_deck_name(deck_full);
-    let did = match map.iter().find(|(_, n)| n.as_str() == deck_full.as_str()) {
-        Some((id, _)) => *id,
+    let did: Option<i64> = snap
+        .conn
+        .query_row("SELECT id FROM decks WHERE name = ?1 LIMIT 1", [&deck_full], |r| r.get(0))
+        .ok();
+    let did = match did {
+        Some(id) => id,
         None => return Ok((0, vec![])),
     };
     let mut stmt = snap
@@ -609,7 +923,7 @@ mod tests {
             )
             .unwrap();
         }
-        Snapshot { tmp, conn }
+        Snapshot { tmp, conn, owner: None }
     }
 
     fn sorted(mut v: Vec<i64>) -> Vec<i64> {
@@ -737,7 +1051,7 @@ mod tests {
             )
             .unwrap();
         }
-        Snapshot { tmp, conn }
+        Snapshot { tmp, conn, owner: None }
     }
 
     fn find<'a>(nodes: &'a [DeckNode], full: &str) -> Option<&'a DeckNode> {
@@ -833,6 +1147,79 @@ mod tests {
     }
 
     #[test]
+    fn today_added_counts_notes_by_creation_cutoff_and_excludes_inactive_and_yesterday() {
+        use chrono::{Local, TimeZone, Timelike};
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let tmp = std::env::temp_dir().join(format!("anki-today-added-{}-{stamp}", std::process::id()));
+        fs::create_dir_all(&tmp).unwrap();
+        let conn = Connection::open(tmp.join("collection.anki2")).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE col (id INTEGER PRIMARY KEY, crt INTEGER NOT NULL, conf TEXT);
+             CREATE TABLE preferences (key TEXT PRIMARY KEY, value TEXT);
+             CREATE TABLE decks (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+             CREATE TABLE notes (id INTEGER PRIMARY KEY);
+             CREATE TABLE cards (id INTEGER PRIMARY KEY, nid INTEGER NOT NULL, did INTEGER NOT NULL, queue INTEGER NOT NULL, due INTEGER NOT NULL);",
+        )
+        .unwrap();
+        conn.execute("INSERT INTO col (id, crt, conf) VALUES (1, 1700000000, '{}')", []).unwrap();
+        let day_ms = day_start_ms(&conn);
+        assert_eq!(
+            Local.timestamp_millis_opt(day_ms).single().map(|d| (d.hour(), d.minute())),
+            Some((DEFAULT_ROLLOVER_HOUR as u32, 0)),
+            "默认切日点应为当日凌晨 4 点"
+        );
+
+        // decks: 1=A, 2=A::B
+        conn.execute("INSERT INTO decks VALUES (1, 'A'), (2, 'A\u{1f}B')", []).unwrap();
+        // Anki 的 notes.id 本身就是笔记创建时间（Unix 毫秒）
+        let n1 = day_ms + 60_000;      // 今日内 A
+        let n2 = day_ms + 120_000;     // 今日内 A::B
+        let n_yest = day_ms - 1;       // 切日点前 1ms（昨天）
+        let n_susp = day_ms + 180_000; // 今日内 A，但卡片已暂停
+        let n_bury = day_ms + 240_000; // 今日内 A::B，卡片已埋藏
+        for nid in [n1, n2, n_yest, n_susp, n_bury] {
+            conn.execute("INSERT INTO notes (id) VALUES (?1)", [nid]).unwrap();
+        }
+        let cards = [
+            (1100i64, n1, 1, 0),
+            (1101, n2, 2, 2),
+            (1102, n_yest, 1, 0), // 昨天的笔记，即便仍是新卡也不算今日新增
+            (1103, n_susp, 1, -1),
+            (1104, n_bury, 2, -2),
+        ];
+        for (cid, nid, did, q) in cards {
+            conn.execute(
+                "INSERT INTO cards (id, nid, did, queue, due) VALUES (?1, ?2, ?3, ?4, 0)",
+                rusqlite::params![cid, nid, did, q],
+            )
+            .unwrap();
+        }
+        let snap = Snapshot { tmp: tmp.clone(), conn, owner: None };
+
+        let ta = today_added_by_deck(&snap);
+        assert_eq!(ta.get(&1).copied(), Some(1));
+        assert_eq!(ta.get(&2).copied(), Some(1));
+        let tree = build_tree(&snap).unwrap();
+        let a = tree.iter().find(|n| n.full == "A").unwrap();
+        assert_eq!(a.today_added, 2, "A 节点应含自身 1 + 子树 A::B 的 1，共 2 张");
+
+        let ids_a = card_ids_in(&snap, &["A".into()], Filter::TodayAdded, None).unwrap();
+        assert_eq!(ids_a, vec![1100, 1101]);
+        let ids_ab = card_ids_in(&snap, &["A::B".into()], Filter::TodayAdded, None).unwrap();
+        assert_eq!(ids_ab, vec![1101]);
+
+        let active = filter_active_card_ids(&snap.conn, &[1100, 1102, 1103, 1104, 999999]).unwrap();
+        assert_eq!(active, vec![1100, 1102], "1100(queue=0)/1102(queue=0) 保留，暂停-1/埋藏-2/不存在卡剔除");
+
+        // 自定义 rollover=0 时切日点变为 0 点（col.conf 兜底路径）
+        snap.conn.execute("UPDATE col SET conf = '{\"rollover\":0}'", []).unwrap();
+        assert_eq!(rollover_hour(&snap.conn), 0);
+
+        drop(snap);
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
     fn real_top_decks_expands_virtual_parents() {
         let snap = temp_snapshot_leaf_only();
         // 虚拟根 → 其下全部真实牌组
@@ -909,5 +1296,40 @@ mod tests {
         fs::write(&garbage, b"this is not a sqlite database").unwrap();
         assert!(try_backup_snapshot(&garbage).is_err());
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    #[ignore = "读取本机真实 Anki 集合，仅手动只读基准测试"]
+    fn real_collection_snapshot_bench() {
+        use std::time::Instant;
+        invalidate_snapshot_cache();
+        let t0 = Instant::now();
+        let s1 = snapshot().expect("cold snapshot");
+        let cold_ms = t0.elapsed().as_millis();
+
+        let t1 = Instant::now();
+        for _ in 0..5 {
+            drop(snapshot().expect("warm snapshot"));
+        }
+        let warm_avg_ms = t1.elapsed().as_millis() as f64 / 5.0;
+
+        let t2 = Instant::now();
+        let tree = build_tree(&s1).expect("build_tree");
+        let tree_ms = t2.elapsed().as_millis();
+
+        let top: Vec<String> = {
+            let mut stmt = s1.conn.prepare("SELECT name FROM decks ORDER BY name LIMIT 50").unwrap();
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0)).unwrap();
+            rows.filter_map(|r| r.ok()).map(|n| n.replace('\u{1f}', "::")).collect()
+        };
+        let t3 = Instant::now();
+        let ids_all = card_ids_in(&s1, &top, Filter::All, None).expect("card_ids_in all");
+        let all_ms = t3.elapsed().as_millis();
+
+        drop(s1);
+        println!(
+            "SNAP_BENCH cold_ms={} warm_avg_ms={:.1} tree_ms={} tree_roots={} card_ids_50_decks_n={} card_ids_ms={}",
+            cold_ms, warm_avg_ms, tree_ms, tree.len(), ids_all.len(), all_ms
+        );
     }
 }

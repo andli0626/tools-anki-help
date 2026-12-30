@@ -61,17 +61,36 @@ pub(crate) fn ankiconnect_endpoint() -> String {
         .unwrap_or_else(|| format!("http://{}", ankiconnect_connect_addr()))
 }
 
+/// 全局共享 AnkiConnect HTTP 客户端：复用 keep-alive TCP 连接池，避免每次调用都新建 Client/TCP 握手。
+/// 超时统一放在每次请求上设置（普通 30s / 探测 1.5s / 同步 600s）。
+fn http_client() -> reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .no_proxy()
+                .pool_max_idle_per_host(8)
+                .build()
+                .expect("创建共享 AnkiConnect HTTP 客户端失败")
+        })
+        .clone()
+}
+
 pub(crate) async fn ac(action: &str, params: Value) -> Result<Value, String> {
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(30))
-        .build()
-        .map_err(|e| format!("创建 AnkiConnect HTTP 客户端失败：{e}"))?;
+    ac_with_timeout(action, params, Duration::from_secs(30)).await
+}
+
+pub(crate) async fn ac_with_timeout(
+    action: &str,
+    params: Value,
+    timeout: Duration,
+) -> Result<Value, String> {
     let body = json!({ "action": action, "version": 6, "params": params });
     let endpoint = ankiconnect_endpoint();
-    let resp = client
+    let resp = http_client()
         .post(&endpoint)
         .json(&body)
+        .timeout(timeout)
         .send()
         .await
         .map_err(|e| format!("无法连接 AnkiConnect（{endpoint}）：{e}"))?;
@@ -83,6 +102,68 @@ pub(crate) async fn ac(action: &str, params: Value) -> Result<Value, String> {
         return Err(v["error"].as_str().unwrap_or("AnkiConnect 调用失败").to_string());
     }
     Ok(v["result"].clone())
+}
+
+/// 解析 AnkiConnect `multi` 单项返回值：AnkiConnect 外层 error 为 null，
+/// 单项失败时该项是 `{"result": null, "error": "..."}`，成功时该项直接是原始 result。
+fn parse_multi_item(item: &Value) -> Result<Value, String> {
+    if let Some(obj) = item.as_object() {
+        if let Some(err) = obj.get("error").filter(|e| !e.is_null()) {
+            return Err(err.as_str().unwrap_or("AnkiConnect 调用失败").to_string());
+        }
+        if obj.contains_key("result") {
+            return Ok(obj.get("result").cloned().unwrap_or(Value::Null));
+        }
+    }
+    Ok(item.clone())
+}
+
+/// 批量调用 AnkiConnect `multi`：按 20 个 action 一包发送，显著减少多类型样式写入等场景的 HTTP 往返。
+///
+/// 安全约束（仅用于幂等写操作，如 updateModelStyling / updateModelTemplates / changeDeck / createDeck）：
+/// - 只有「外层调用失败」（网络错误、外层 error 非空、结果长度不符，如不支持 multi）才回退逐项 `ac`；
+/// - 单项自身报错直接以 `Err` 交给调用方处理，绝不整包重发已成功项。
+pub(crate) async fn ac_multi_idempotent(
+    actions: &[(String, Value)],
+) -> Vec<Result<Value, String>> {
+    const CHUNK: usize = 20;
+    let mut out: Vec<Result<Value, String>> = Vec::with_capacity(actions.len());
+    for batch in actions.chunks(CHUNK) {
+        let inner: Vec<Value> = batch
+            .iter()
+            .map(|(a, p)| json!({ "action": a, "version": 6, "params": p }))
+            .collect();
+        let body = json!({ "action": "multi", "version": 6, "params": { "actions": inner } });
+        let endpoint = ankiconnect_endpoint();
+        let resp = http_client()
+            .post(&endpoint)
+            .json(&body)
+            .timeout(Duration::from_secs(120))
+            .send()
+            .await;
+        let mut batch_results: Option<Vec<Result<Value, String>>> = None;
+        if let Ok(r) = resp {
+            if let Ok(v) = r.json::<Value>().await {
+                if v["error"].is_null() {
+                    if let Some(arr) = v["result"].as_array() {
+                        if arr.len() == batch.len() {
+                            batch_results = Some(arr.iter().map(parse_multi_item).collect());
+                        }
+                    }
+                }
+            }
+        }
+        match batch_results {
+            Some(mut br) => out.append(&mut br),
+            None => {
+                // 外层失败回退逐项调用（幂等操作安全重发）
+                for (a, p) in batch {
+                    out.push(ac(a, p.clone()).await);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// 平台默认备份根目录（相对当前登录用户目录计算，绝不写死用户名）：
@@ -416,11 +497,7 @@ pub(crate) fn save_settings(settings: &AppSettings) -> Result<(), String> {
 /// 通过 AnkiConnect 让当前运行的 Anki 同步到其当前配置的目标服务（三类目标通用）。
 /// 长超时 600s，集合忙碌自动重试；不自动选择全量上传/下载方向。
 pub(crate) async fn sync_via_ankiconnect() -> Result<Value, String> {
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(600))
-        .build()
-        .map_err(|e| format!("创建 AnkiConnect HTTP 客户端失败：{e}"))?;
+    let client = http_client();
     let endpoint = ankiconnect_endpoint();
     let start = std::time::Instant::now();
     let mut attempt = 0usize;
@@ -1001,16 +1078,12 @@ pub async fn health() -> Result<Health, String> {
 /// 轻量探测 AnkiConnect 是否可用：只调 `version`（1.5s 超时），不生成集合快照，供界面轮询连接状态。
 #[tauri::command]
 pub async fn ankiconnect_ping() -> Result<i64, String> {
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_millis(1500))
-        .build()
-        .map_err(|e| format!("创建 AnkiConnect HTTP 客户端失败：{e}"))?;
     let endpoint = ankiconnect_endpoint();
     let body = json!({ "action": "version", "version": 6 });
-    let resp = client
+    let resp = http_client()
         .post(&endpoint)
         .json(&body)
+        .timeout(Duration::from_millis(1500))
         .send()
         .await
         .map_err(|e| format!("无法连接 AnkiConnect（{endpoint}）：{e}"))?;
@@ -1060,14 +1133,21 @@ pub async fn run_easy(
     max_days: Option<u32>,
     reset_interval: Option<bool>,
     spread_mode: Option<String>,
+    today_added_scope: Option<String>,
 ) -> Result<RunResult, String> {
-    if decks.is_empty() {
-        return Err("请先选择牌组".into());
-    }
-    let deck_total = decks.len();
     let card_type = card_type.as_deref().unwrap_or("new");
-    if !matches!(card_type, "new" | "review" | "review_all" | "mixed") {
+    if !matches!(card_type, "new" | "review" | "review_all" | "mixed" | "today_added") {
         return Err(format!("未知的处理对象：{card_type}"));
+    }
+    let today_added = card_type == "today_added";
+    // 今日新增：全部模式允许 decks 为空（全库 added:1），custom 模式必须非空；校验在备份与写操作前完成。
+    let today_added_all = if today_added {
+        parse_today_added_scope(today_added_scope.as_deref(), &decks)?
+    } else {
+        false
+    };
+    if !today_added && decks.is_empty() {
+        return Err("请先选择牌组".into());
     }
     let review_all = card_type == "review_all";
     let mixed = card_type == "mixed";
@@ -1079,6 +1159,9 @@ pub async fn run_easy(
             "「全部复习卡」仅支持随机排期，避免误改未来复习计划；评分 / 重置请选择「今日到期复习卡」"
                 .into(),
         );
+    }
+    if today_added && !spread {
+        return Err("「今日新增卡片」仅支持随机排期，避免误改评分与学习记录；如需评分请选择其他处理对象".into());
     }
     // 参数校验放在备份与任何写操作之前：非法输入不备份、不动卡。
     let spread_cfg = if spread {
@@ -1095,7 +1178,9 @@ pub async fn run_easy(
     // 复习卡默认随机评分：困难 / 良好 / 简单，避免整批都用同一个评分拉偏间隔。
     let random = !mixed && !spread && op.as_deref() == Some("random");
     let forget = !mixed && !spread && !random && op.as_deref() == Some("forget");
-    let filter = if mixed {
+    let filter = if today_added {
+        Filter::TodayAdded
+    } else if mixed {
         Filter::NewAndDueToday
     } else if review_all {
         Filter::ReviewAll
@@ -1104,7 +1189,9 @@ pub async fn run_easy(
     } else {
         Filter::New
     };
-    let scope = if mixed {
+    let scope = if today_added {
+        "今日新增卡片"
+    } else if mixed {
         "新卡 + 今日到期复习卡"
     } else if review_all {
         "全部复习卡"
@@ -1113,7 +1200,9 @@ pub async fn run_easy(
     } else {
         "新卡"
     };
-    let action = if mixed {
+    let action = if today_added {
+        "随机排期（今日新增卡片）"
+    } else if mixed {
         "混合处理（新卡 Easy + 复习卡随机）"
     } else if spread {
         "随机排期（随机学习周期）"
@@ -1124,15 +1213,22 @@ pub async fn run_easy(
     } else {
         "批量标记简单"
     };
+    let core_decks = if today_added && today_added_all {
+        Vec::new()
+    } else {
+        decks.clone()
+    };
+    let custom_deck_count = core_decks.len();
     let backup = make_backup().await?;
     let mut progress = |done: usize, total: usize, failed: usize| {
         emit_progress(&app, done, total, failed);
     };
     let result = if let Some((min, max, reset, mode)) = spread_cfg {
-        run_spread_core(decks, batch, filter, min, max, reset, mode, &mut progress).await?
+        run_spread_core(core_decks, batch, filter, min, max, reset, mode, &mut progress).await?
     } else {
-        run_action_core(decks, batch, filter, forget, mixed, random, &mut progress).await?
+        run_action_core(core_decks, batch, filter, forget, mixed, random, &mut progress).await?
     };
+    collection::invalidate_snapshot_cache();
     let _ = app.emit("deck-refresh", json!({}));
     let mut detail = format!("成功 {} / 失败 {}", result.done, result.failed);
     if let Some(e) = &result.error {
@@ -1142,7 +1238,11 @@ pub async fn run_easy(
     if result.matched > 0 {
         detail.push_str(&format!(" · 备份 {}", backup));
     }
-    let mut log_scope = format!("{} 个牌组 · {}", deck_total, scope);
+    let mut log_scope = if today_added && today_added_all {
+        format!("全部今日卡片（全库）· {scope}")
+    } else {
+        format!("{custom_deck_count} 个牌组 · {scope}")
+    };
     if let Some((min, max, reset, mode)) = spread_cfg {
         log_scope.push_str(&format!(
             " · {}–{} 天 · {}",
@@ -1159,6 +1259,36 @@ pub async fn run_easy(
     }
     write_log(action, &log_scope, result.done as i64, &detail);
     Ok(result)
+}
+
+/// 解析「今日新增」目标范围：返回 true 表示全部今日卡片（全库，不过滤牌组），false 表示指定目标牌组。
+/// 默认（未传或 "all"）为全部今日卡片；仅当明确传 "custom" 时才要求目标牌组非空。
+fn parse_today_added_scope(scope: Option<&str>, decks: &[String]) -> Result<bool, String> {
+    match scope.map(str::trim).filter(|s| !s.is_empty()) {
+        None | Some("all") => Ok(true),
+        Some("custom") => {
+            let has_named = decks.iter().any(|d| !d.trim().trim_end_matches("::").is_empty());
+            if !has_named {
+                return Err("请选择今日新增卡片的目标牌组".into());
+            }
+            Ok(false)
+        }
+        Some(other) => Err(format!("未知的今日新增目标范围：{other}")),
+    }
+}
+
+/// 只读查询当前目标范围下的今日新增卡片数（Anki 搜索 `added:1 -is:suspended -is:buried`），供前端徽标与预估精确显示。
+#[tauri::command]
+pub async fn find_today_added_count(decks: Option<Vec<String>>) -> Result<usize, String> {
+    let list = decks.unwrap_or_default();
+    let cleaned: Vec<String> = list
+        .into_iter()
+        .map(|d| d.trim().trim_end_matches("::").to_string())
+        .filter(|d| !d.is_empty())
+        .collect();
+    let query = filter_query(&cleaned, Filter::TodayAdded);
+    let ids = find_ids(&query).await?;
+    Ok(ids.len())
 }
 
 fn validate_draw_today_count(count: u32) -> Result<(), String> {
@@ -1277,7 +1407,7 @@ where
     let mut failed = 0usize;
     let mut first_err: Option<String> = None;
     progress(0, total, 0);
-    for chunk in picked.chunks(100) {
+    for chunk in picked.chunks(500) {
         let live = match still_matching(&query, chunk).await {
             Ok(v) => v,
             // 校验调用本身失败时不阻塞主流程，仍按计划处理，失败会体现在返回值里。
@@ -1309,19 +1439,49 @@ where
         done += ok;
         failed += chunk.len() - ok;
         progress(done, total, failed);
-        tokio::time::sleep(Duration::from_millis(30)).await;
+        tokio::task::yield_now().await;
     }
+    collection::invalidate_snapshot_cache();
     Ok(RunResult { matched, done, failed, error: first_err })
 }
 
 fn deck_terms(decks: &[String]) -> String {
-    let ors: Vec<String> = decks.iter().map(|d| deck_query(d)).collect();
+    // Anki 的 `deck:"父"` 查询已包含其全部子牌组：若列表里同时选了父和它的后代，去掉冗余后代词，
+    // 大幅缩短传给 Anki 搜索的 OR 表达式（在 OR 列表内删除被父项覆盖的子项数学上完全等价）。
+    let mut cleaned: Vec<String> = Vec::new();
+    for d in decks {
+        let t = d.trim().trim_end_matches("::");
+        if !t.is_empty() && !cleaned.iter().any(|c| c == t) {
+            cleaned.push(t.to_string());
+        }
+    }
+    cleaned.sort_by_key(|s| s.len());
+    let mut kept: Vec<String> = Vec::new();
+    for t in cleaned {
+        let redundant = kept.iter().any(|k| t.starts_with(&format!("{k}::")));
+        if !redundant {
+            kept.push(t);
+        }
+    }
+    let ors: Vec<String> = kept.iter().map(|d| deck_query(d)).collect();
     format!("({})", ors.join(" or "))
 }
 
 /// 取卡查询统一交给 Anki 自己的搜索语法：`is:due` 用的就是 Anki 的「今天」，
 /// 不再由本地快照按 (now - crt)/86400 推算，避免跨时区/rollover 差一天。
 fn filter_query(decks: &[String], filter: Filter) -> String {
+    if filter == Filter::TodayAdded {
+        let cleaned: Vec<String> = decks
+            .iter()
+            .map(|d| d.trim().trim_end_matches("::").to_string())
+            .filter(|d| !d.is_empty())
+            .collect();
+        return if cleaned.is_empty() {
+            "added:1 -is:suspended -is:buried".to_string()
+        } else {
+            format!("{} added:1 -is:suspended -is:buried", deck_terms(&cleaned))
+        };
+    }
     let base = deck_terms(decks);
     match filter {
         Filter::New => format!("{base} is:new"),
@@ -1334,6 +1494,7 @@ fn filter_query(decks: &[String], filter: Filter) -> String {
         Filter::ReviewAll => format!("{base} is:review -is:learn"),
         Filter::ReviewFuture => format!("{base} is:review -is:learn -is:due"),
         Filter::All => base,
+        Filter::TodayAdded => unreachable!("Filter::TodayAdded 已在上方单独处理"),
     }
 }
 
@@ -1449,6 +1610,8 @@ where
 {
     let batch = batch.unwrap_or(60).clamp(1, 500);
     let query = filter_query(&decks, filter);
+    // filter_query 已带 Anki 侧实时条件（今日新增含 `-is:suspended -is:buried`），
+    // 不再叠加本地快照过滤，避免快照缓存滞后漏掉刚建/刚解除暂停的卡；写前仍有 still_matching 兜底。
     let ids = find_ids(&query).await?;
     let total = ids.len();
     if total == 0 {
@@ -1469,9 +1632,15 @@ where
     } else {
         Vec::new()
     };
+    // 预建 cid -> day 映射（旧实现对每张卡 chunk.iter().position()，批内 O(n²)）。
+    let day_map: std::collections::HashMap<i64, u32> = if mode == SpreadMode::Balanced {
+        ids.iter().copied().zip(day_of.iter().copied()).collect()
+    } else {
+        std::collections::HashMap::new()
+    };
     let mut days_arg_cache: Option<String> = None;
     progress(0, total, 0);
-    for (chunk_idx, chunk) in ids.chunks(batch).enumerate() {
+    for chunk in ids.chunks(batch) {
         let live = match still_matching(&query, chunk).await {
             Ok(v) => v,
             // 校验调用本身失败时不阻塞主流程，仍按计划处理，失败会体现在返回值里。
@@ -1508,28 +1677,29 @@ where
                 }
             }
             SpreadMode::Balanced => {
-                // 按预分配日期分组：同一批里同一天的卡合并成一次 setDueDate，减少调用次数。
-                let base = chunk_idx * batch;
+                // 按预分配日期分组：同一批里同一天的卡合并成一次 setDueDate，并用 multi 一次发完所有日期组。
                 let mut groups: std::collections::BTreeMap<u32, Vec<i64>> =
                     std::collections::BTreeMap::new();
                 for cid in &live {
-                    let day = chunk
-                        .iter()
-                        .position(|x| x == cid)
-                        .and_then(|p| day_of.get(base + p).copied())
-                        .unwrap_or(min_days);
+                    let day = day_map.get(cid).copied().unwrap_or(min_days);
                     groups.entry(day).or_default().push(*cid);
                 }
+                let group_lens: Vec<usize> = groups.values().map(|g| g.len()).collect();
+                let calls: Vec<(String, Value)> = groups
+                    .into_iter()
+                    .map(|(day, group)| {
+                        let days_arg = format!("{day}{}", if force_reset { "!" } else { "" });
+                        ("setDueDate".to_string(), json!({ "cards": group, "days": days_arg }))
+                    })
+                    .collect();
+                let results = ac_multi_idempotent(&calls).await;
                 let mut ok = 0usize;
-                for (day, group) in groups {
-                    let days_arg = format!("{day}{}", if force_reset { "!" } else { "" });
-                    match ac("setDueDate", json!({ "cards": group, "days": days_arg })).await {
-                        Ok(v) if v.as_bool() == Some(true) => ok += group.len(),
+                for (res, len) in results.into_iter().zip(group_lens.into_iter()) {
+                    match res {
+                        Ok(v) if v.as_bool() == Some(true) => ok += len,
                         Ok(_) => {
                             if first_err.is_none() {
-                                first_err = Some(format!(
-                                    "按第 {day} 天分组时 Anki 未接受（setDueDate 返回 false）"
-                                ));
+                                first_err = Some("均衡排期时 Anki 未接受（setDueDate 返回 false）".into());
                             }
                         }
                         Err(e) => {
@@ -1545,8 +1715,9 @@ where
         done += ok;
         failed += chunk.len() - ok;
         progress(done, total, failed);
-        tokio::time::sleep(Duration::from_millis(30)).await;
+        tokio::task::yield_now().await;
     }
+    collection::invalidate_snapshot_cache();
     Ok(RunResult { matched: total, done, failed, error: first_err })
 }
 
@@ -1578,6 +1749,12 @@ where
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)
         .unwrap_or(0x9E37_79B9_7F4A_7C15);
+    // 混合模式的新卡集合在循环前一次性查出（旧实现每批额外发一次 cid:... is:new 搜索并对 Vec 线性 contains）。
+    let new_set: std::collections::HashSet<i64> = if !forget && mixed {
+        find_ids(&format!("({query}) is:new")).await?.into_iter().collect()
+    } else {
+        std::collections::HashSet::new()
+    };
     progress(0, total, 0);
     for chunk in ids.chunks(batch) {
         let live = match still_matching(&query, chunk).await {
@@ -1605,27 +1782,11 @@ where
                 }
             }
         } else {
-            // 混合模式：新卡按 Easy，复习卡随机（困难/良好/简单）。先在这批卡里区分出新卡。
+            // 混合模式：新卡按 Easy，复习卡随机（困难/良好/简单）。
             let answers: Vec<Value> = if mixed {
-                let cid = live
-                    .iter()
-                    .map(|x| x.to_string())
-                    .collect::<Vec<_>>()
-                    .join(",");
-                let new_ids = match find_ids(&format!("cid:{cid} is:new")).await {
-                    Ok(v) => v,
-                    Err(e) => {
-                        failed += live.len();
-                        if first_err.is_none() {
-                            first_err = Some(format!("无法区分新卡与复习卡：{e}"));
-                        }
-                        progress(done, total, failed);
-                        continue;
-                    }
-                };
                 live.iter()
                     .map(|id| {
-                        let ease = if new_ids.contains(id) { 4 } else { random_ease(&mut seed) };
+                        let ease = if new_set.contains(id) { 4 } else { random_ease(&mut seed) };
                         json!({ "cardId": id, "ease": ease })
                     })
                     .collect()
@@ -1660,8 +1821,9 @@ where
         done += ok;
         failed += chunk.len() - ok;
         progress(done, total, failed);
-        tokio::time::sleep(Duration::from_millis(30)).await;
+        tokio::task::yield_now().await;
     }
+    collection::invalidate_snapshot_cache();
     Ok(RunResult { matched: total, done, failed, error: first_err })
 }
 
@@ -1704,7 +1866,7 @@ pub async fn move_cards(
     let mut failed = 0usize;
     let mut first_err: Option<String> = None;
     emit_progress(&app, 0, total, 0);
-    for chunk in ids.chunks(500) {
+    for chunk in ids.chunks(1000) {
         let cards: Vec<i64> = chunk.to_vec();
         match ac("changeDeck", json!({ "cards": cards, "deck": target })).await {
             Ok(_) => done += chunk.len(),
@@ -1716,8 +1878,9 @@ pub async fn move_cards(
             }
         }
         emit_progress(&app, done, total, failed);
-        tokio::time::sleep(Duration::from_millis(30)).await;
+        tokio::task::yield_now().await;
     }
+    collection::invalidate_snapshot_cache();
     let _ = app.emit("deck-refresh", json!({}));
     let scope = if deck_total <= 3 {
         format!("{} → {}", deck_names.join("、"), target)
@@ -1772,8 +1935,11 @@ pub async fn delete_decks(
     if resolved.is_empty() {
         return Err("未在 Anki 集合中找到所选牌组".into());
     }
-    backup_dir()?;
+    tauri::async_runtime::spawn_blocking(backup_dir)
+        .await
+        .map_err(|e| e.to_string())??;
     ac("deleteDecks", json!({ "decks": resolved, "cardsToo": cards_too })).await?;
+    collection::invalidate_snapshot_cache();
     let _ = app.emit("deck-refresh", json!({}));
     write_log("牌组删除", &resolved.join("、"), resolved.len() as i64, "已删除");
     Ok("已删除".into())
@@ -1799,9 +1965,11 @@ where
     if old_db == new_db {
         return Err("新旧名称相同，无需迁移".into());
     }
-    let snap = tauri::async_runtime::spawn_blocking({
+    // 一次性在同一个快照里取齐子树卡片、已存在牌组名与待删根牌组（旧实现开了 3 次快照，且精确取卡逐个重读 decks）。
+    let (decks, existing, delete_names) = tauri::async_runtime::spawn_blocking({
         let old_db = old_db.clone();
-        move || -> Result<(Vec<(String, i64, Vec<i64>)>,), String> {
+        let old_ui = old.to_string();
+        move || -> Result<(Vec<(String, i64, Vec<i64>)>, std::collections::HashSet<String>, Vec<String>), String> {
             let snap = collection::snapshot()?;
             let map = collection::deck_map(&snap)?;
             let prefix = format!("{}\u{1f}", old_db);
@@ -1812,24 +1980,19 @@ where
                     decks.push((name.clone(), *id, ids));
                 }
             }
-            Ok((decks,))
+            let existing: std::collections::HashSet<String> =
+                map.into_values().collect();
+            let delete_names = collection::real_top_decks(&snap, &old_ui)?;
+            Ok((decks, existing, delete_names))
         }
     })
     .await
     .map_err(|e| e.to_string())??;
-    let (decks,) = snap;
     if decks.is_empty() {
         return Err("未找到该牌组".into());
     }
 
     // 目标名称不能覆盖一个已存在、且不属于本次迁移源的牌组，否则会变成隐式合并。
-    let existing: std::collections::HashSet<String> = collection::deck_map(
-        &collection::snapshot().map_err(|e| e)?,
-    )
-    .map_err(|e| e)?
-    .into_iter()
-    .map(|(_, n)| n)
-    .collect();
     let source_names: std::collections::HashSet<String> =
         decks.iter().map(|d| d.0.clone()).collect();
     let target_names: Vec<String> = decks
@@ -1877,22 +2040,11 @@ where
             failed, old
         ));
     }
-    // 4. 删除旧牌组（含子牌组），此时卡片已迁空
-    // 只删根牌组；AnkiConnect 会连带删除它的子牌组。
-    // 旧名可能是虚拟父分组（集合里没有对应行），先展开成真实牌组再删，
-    // 否则会报 deck was not found，留下空壳。
-    let delete_names = tauri::async_runtime::spawn_blocking({
-        let old = old.to_string();
-        move || -> Result<Vec<String>, String> {
-            let snap = collection::snapshot()?;
-            collection::real_top_decks(&snap, &old)
-        }
-    })
-    .await
-    .map_err(|e| e.to_string())??;
+    // 4. 删除旧牌组（含子牌组），此时卡片已迁空（delete_names 已在迁移前从初始快照解析）。
     if !delete_names.is_empty() {
         ac("deleteDecks", json!({ "decks": delete_names, "cardsToo": true })).await?;
     }
+    collection::invalidate_snapshot_cache();
     Ok(RunResult { matched: total, done, failed, error: None })
 }
 
@@ -1923,12 +2075,13 @@ fn deck_query(name: &str) -> String {
 }
 
 async fn source_has_cards(names: &[String]) -> Result<usize, String> {
-    let mut remaining = 0usize;
-    for name in names {
-        let cards = ac("findCards", json!({ "query": deck_query(name) })).await?;
-        remaining += cards.as_array().map(|a| a.len()).unwrap_or(0);
+    if names.is_empty() {
+        return Ok(0);
     }
-    Ok(remaining)
+    // 合并成单次 OR 查询（不同牌组的卡片集合互不相交，总数等于各牌组之和），避免逐个牌组发请求。
+    let q = format!("({})", names.iter().map(|n| deck_query(n)).collect::<Vec<_>>().join(" or "));
+    let cards = ac("findCards", json!({ "query": q })).await?;
+    Ok(cards.as_array().map(|a| a.len()).unwrap_or(0))
 }
 
 /// 把一棵牌组子树整棵挂到另一个分组下；old 只需要给当前完整名，
@@ -1992,9 +2145,9 @@ where
         return Err("目标牌组不能是源分组自己或它的子牌组".into());
     }
 
-    let (names, ids) = tauri::async_runtime::spawn_blocking({
+    let (names, ids, delete_names) = tauri::async_runtime::spawn_blocking({
         let source = source.clone();
-        move || -> Result<(Vec<String>, Vec<i64>), String> {
+        move || -> Result<(Vec<String>, Vec<i64>, Vec<String>), String> {
             let snap = collection::snapshot()?;
             let map = collection::deck_map(&snap)?;
             // 集合内部的牌组名用 \u{1f} 分隔层级，这里统一成内部格式再比对，
@@ -2007,8 +2160,10 @@ where
                 .map(|(_, n)| n.replace('\u{1f}', "::"))
                 .collect();
             names.sort();
-            let ids = collection::card_ids(&[source_db.clone()], Filter::All, None)?;
-            Ok((names, ids))
+            // 复用同一份快照取卡与解析待删牌组，消除嵌套 snapshot() 与二次整库复制。
+            let ids = collection::card_ids_in(&snap, &[source_db], Filter::All, None)?;
+            let delete_names = collection::real_top_decks(&snap, &source)?;
+            Ok((names, ids, delete_names))
         }
     })
     .await
@@ -2027,7 +2182,7 @@ where
     let mut failed = 0usize;
     let mut first_err: Option<String> = None;
     progress(0, total, 0);
-    for chunk in ids.chunks(500) {
+    for chunk in ids.chunks(1000) {
         let cards: Vec<i64> = chunk.to_vec();
         match ac("changeDeck", json!({ "cards": cards, "deck": target })).await {
             Ok(_) => done += chunk.len(),
@@ -2039,9 +2194,10 @@ where
             }
         }
         progress(done, total, failed);
-        tokio::time::sleep(Duration::from_millis(30)).await;
+        tokio::task::yield_now().await;
     }
     if failed > 0 {
+        collection::invalidate_snapshot_cache();
         let msg = format!(
             "有 {failed} 张卡片未能合并，已保留原分组「{source}」：{}",
             first_err.unwrap_or_else(|| "未知错误".into())
@@ -2065,20 +2221,11 @@ where
         }
     }
 
-    // 只删源分组根节点；子树由 AnkiConnect 一起删除，避免重复删子牌组报 Deck not found。
-    // 源分组可能是虚拟父分组（集合里没有对应行），先展开成真实牌组再删。
-    let delete_names = tauri::async_runtime::spawn_blocking({
-        let source = source.clone();
-        move || -> Result<Vec<String>, String> {
-            let snap = collection::snapshot()?;
-            collection::real_top_decks(&snap, &source)
-        }
-    })
-    .await
-    .map_err(|e| e.to_string())??;
+    // 只删源分组根节点（delete_names 已在迁移前解析）；子树由 AnkiConnect 一起删除。
     if !delete_names.is_empty() {
         ac("deleteDecks", json!({ "decks": delete_names, "cardsToo": true })).await?;
     }
+    collection::invalidate_snapshot_cache();
     write_log(
         "整组合并",
         &format!("{source} → {target}"),
@@ -2114,7 +2261,9 @@ pub async fn rename_offline(
     if anki_running() {
         return Err("Anki 正在运行，请先完全退出 Anki 再执行离线改名".into());
     }
-    backup_dir()?;
+    tauri::async_runtime::spawn_blocking(backup_dir)
+        .await
+        .map_err(|e| e.to_string())??;
     let db = collection::collection_path()?;
     let old_sep = old.replace("::", "\u{1f}");
     let new_sep = new.replace("::", "\u{1f}");
@@ -2160,6 +2309,7 @@ pub async fn rename_offline(
     })
     .await
     .map_err(|e| e.to_string())??;
+    collection::invalidate_snapshot_cache();
     let _ = app.emit("deck-refresh", json!({}));
     write_log("牌组重命名（离线）", &format!("{} → {}", old, new), 1, "已改名");
     Ok("改名完成，请重新打开 Anki 校验".into())
@@ -2338,7 +2488,10 @@ pub fn open_backup_dir(path: String) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn make_backup() -> Result<String, String> {
-    let dir = backup_dir()?;
+    let dir = tauri::async_runtime::spawn_blocking(backup_dir)
+        .await
+        .map_err(|e| e.to_string())??;
+    collection::invalidate_snapshot_cache();
     write_log("手动备份", "整库", 1, &format!("备份 {}", dir.display()));
     Ok(dir.display().to_string())
 }
@@ -2367,6 +2520,134 @@ pub async fn logs(limit: Option<usize>) -> Result<Vec<LogEntry>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deck_terms_removes_covered_descendants() {
+        let decks = vec![
+            "A".to_string(),
+            "A::B".to_string(),
+            "A::B::C".to_string(),
+            "D::E".to_string(),
+        ];
+        let q = deck_terms(&decks);
+        assert!(q.contains("deck:\"A\""));
+        assert!(q.contains("deck:\"D::E\""));
+        assert!(!q.contains("A::B"), "子牌组在父牌组 OR 中已冗余：{q}");
+    }
+
+    #[test]
+    fn multi_item_parser_handles_all_ankiconnect_shapes() {
+        assert_eq!(parse_multi_item(&json!(6)).unwrap(), json!(6));
+        assert_eq!(parse_multi_item(&json!({"result": 5, "error": null})).unwrap(), json!(5));
+        let err = parse_multi_item(&json!({"result": null, "error": "bad card"})).unwrap_err();
+        assert_eq!(err, "bad card");
+    }
+
+    /// 本地最小 HTTP mock：按预设响应依次回包，验证 multi 分批大小与外层失败回退逐项调用。
+    #[test]
+    fn ac_multi_chunks_and_falls_back_on_outer_error() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static ENV_LOCK: Mutex<()> = Mutex::new(());
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let bodies: std::sync::Arc<Mutex<Vec<Value>>> = Default::default();
+        let bodies_bg = std::sync::Arc::clone(&bodies);
+        let hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let hits_bg = std::sync::Arc::clone(&hits);
+
+        let server = std::thread::spawn(move || {
+            // 预期共 3（multi 20+20+5）+ 1（外层失败的 multi）+ 2（回退逐项）= 6 次连接
+            for idx in 0..6 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let header_end;
+                loop {
+                    let n = stream.read(&mut chunk).unwrap();
+                    assert!(n > 0);
+                    buf.extend_from_slice(&chunk[..n]);
+                    if let Some(pos) = find_subslice(&buf, b"\r\n\r\n") {
+                        header_end = pos + 4;
+                        break;
+                    }
+                }
+                let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
+                let clen: usize = head
+                    .lines()
+                    .find_map(|l| l.to_lowercase().strip_prefix("content-length:").and_then(|v| v.trim().parse().ok()))
+                    .unwrap_or(0);
+                while buf.len() < header_end + clen {
+                    let n = stream.read(&mut chunk).unwrap();
+                    assert!(n > 0);
+                    buf.extend_from_slice(&chunk[..n]);
+                }
+                let v: Value = serde_json::from_slice(&buf[header_end..header_end + clen]).unwrap();
+                bodies_bg.lock().unwrap().push(v);
+                hits_bg.fetch_add(1, Ordering::SeqCst);
+                let resp_json = if idx < 3 {
+                    let n = [20usize, 20, 5][idx];
+                    let arr: Vec<Value> = (0..n)
+                        .map(|i| if idx == 0 && i == 1 { json!({"result": null, "error": "item-fail"}) } else { json!(true) })
+                        .collect();
+                    json!({ "result": arr, "error": null }).to_string()
+                } else if idx == 3 {
+                    json!({ "result": null, "error": "multi not supported" }).to_string()
+                } else {
+                    json!({ "result": "fallback-ok", "error": null }).to_string()
+                };
+                let http = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    resp_json.len(),
+                    resp_json
+                );
+                stream.write_all(http.as_bytes()).unwrap();
+                let _ = stream.flush();
+            }
+        });
+
+        fn find_subslice(hay: &[u8], needle: &[u8]) -> Option<usize> {
+            hay.windows(needle.len()).position(|w| w == needle)
+        }
+
+        tauri::async_runtime::block_on(async {
+            let prev = std::env::var("ANKIHUB_ANKICONNECT_URL").ok();
+            std::env::set_var("ANKIHUB_ANKICONNECT_URL", format!("http://127.0.0.1:{port}"));
+            let actions: Vec<(String, Value)> = (0..45)
+                .map(|i| ("findCards".to_string(), json!({ "query": format!("cid:{i}") })))
+                .collect();
+            let res = ac_multi_idempotent(&actions).await;
+            assert_eq!(res.len(), 45);
+            assert!(res[0].is_ok());
+            assert_eq!(res[1].as_ref().unwrap_err(), "item-fail");
+            assert!(res[44].is_ok());
+
+            // 外层 error 非空 → 回退逐项 ac（这两个是幂等写动作）
+            let fallback_actions = vec![
+                ("updateModelStyling".to_string(), json!({"name": "A", "css": "b"})),
+                ("updateModelStyling".to_string(), json!({"name": "C", "css": "d"})),
+            ];
+            let fb = ac_multi_idempotent(&fallback_actions).await;
+            assert_eq!(fb.len(), 2);
+            assert_eq!(fb[0].as_ref().unwrap(), &json!("fallback-ok"));
+            match prev {
+                Some(p) => std::env::set_var("ANKIHUB_ANKICONNECT_URL", p),
+                None => std::env::remove_var("ANKIHUB_ANKICONNECT_URL"),
+            }
+        });
+        server.join().unwrap();
+        let bodies = bodies.lock().unwrap();
+        assert_eq!(hits.load(Ordering::SeqCst), 6);
+        assert_eq!(bodies[0]["action"], "multi");
+        assert_eq!(bodies[0]["params"]["actions"].as_array().unwrap().len(), 20);
+        assert_eq!(bodies[2]["params"]["actions"].as_array().unwrap().len(), 5);
+        assert_eq!(bodies[3]["action"], "multi");
+        assert_eq!(bodies[4]["action"], "updateModelStyling");
+        assert_eq!(bodies[5]["action"], "updateModelStyling");
+    }
 
     /// 真机端到端（需本机 Anki + AnkiConnect 8765，手动触发）：
     /// `cargo test e2e_spread_live_ankiconnect -- --ignored --nocapture`
@@ -3048,6 +3329,248 @@ mod tests {
         // 空列表 / 非法区间安全返回
         assert!(balanced_day_assignments(0, 1, 30, 1).is_empty());
         assert!(balanced_day_assignments(5, 30, 1, 1).is_empty());
+    }
+
+    #[test]
+    fn filter_query_today_added_all_and_custom() {
+        let all = filter_query(&[], Filter::TodayAdded);
+        assert_eq!(all, "added:1 -is:suspended -is:buried");
+        assert!(!all.contains("deck:"));
+        assert!(!all.contains("is:new"));
+
+        // 全空白牌组名同样按全库处理，不生成空括号 `()`
+        let blank = filter_query(&["   ".to_string(), "".to_string()], Filter::TodayAdded);
+        assert_eq!(blank, "added:1 -is:suspended -is:buried");
+
+        // 父子同时选择时走 deck_terms 裁剪掉后代，且不加 is:new
+        let custom = filter_query(
+            &[
+                "全栈交付::子组".to_string(),
+                "全栈交付".to_string(),
+                "英语".to_string(),
+            ],
+            Filter::TodayAdded,
+        );
+        assert!(custom.starts_with('(') && custom.contains(") added:1 -is:suspended -is:buried"));
+        assert!(custom.contains("deck:\"全栈交付\""));
+        assert!(custom.contains("deck:\"英语\""));
+        assert!(!custom.contains("全栈交付::子组"));
+        assert!(!custom.contains("is:new"));
+    }
+
+    #[test]
+    fn parse_today_added_scope_validates_custom_and_all() {
+        assert_eq!(parse_today_added_scope(None, &[]), Ok(true));
+        assert_eq!(parse_today_added_scope(Some("all"), &[]), Ok(true));
+        assert_eq!(parse_today_added_scope(Some(""), &[]), Ok(true));
+        // all 模式忽略 decks（由 run_easy 强制清空 core_decks）
+        assert_eq!(
+            parse_today_added_scope(Some("all"), &["任意牌组".to_string()]),
+            Ok(true)
+        );
+        assert!(parse_today_added_scope(Some("custom"), &[]).is_err());
+        assert!(parse_today_added_scope(Some("custom"), &["  ".to_string(), "::".to_string()]).is_err());
+        assert_eq!(
+            parse_today_added_scope(Some("custom"), &["英语::听力".to_string()]),
+            Ok(false)
+        );
+        assert!(parse_today_added_scope(Some("bogus"), &[]).is_err());
+    }
+
+    /// 真机端到端（需本机 Anki + AnkiConnect 8765，手动触发）：
+    /// `cargo test e2e_today_added_spread_live_ankiconnect -- --ignored --nocapture`
+    /// 只在 `_AI测试::今日新增E2E` 下的临时牌组内建卡，结束后删除并核对已删除，绝不跑全库写测试。
+    #[test]
+    #[ignore = "需要本机 Anki + AnkiConnect；使用临时牌组"]
+    fn e2e_today_added_spread_live_ankiconnect() {
+        tauri::async_runtime::block_on(async {
+            let base = "_AI测试::今日新增E2E";
+            let d1 = format!("{base}-a");
+            let d2 = format!("{base}-a::sub");
+            let d3 = format!("{base}-b"); // 非目标对照牌组（不能被 d1 的 deck 查询命中）
+            let all_decks = vec![d1.clone(), d2.clone(), d3.clone()];
+            let _ = ac("createDeck", json!({"deck": base})).await;
+            for d in &all_decks {
+                ac("createDeck", json!({"deck": d})).await.unwrap();
+            }
+
+            async fn add_cards(deck: &str, prefix: &str, n: usize) -> Vec<i64> {
+                // 每次建卡用唯一标签，避免同牌组后续反查把之前建的测试卡一起带出
+                let tag = format!("e2e_ta_{prefix}");
+                let notes: Vec<Value> = (0..n)
+                    .map(|i| {
+                        json!({
+                            "deckName": deck, "modelName": "Basic",
+                            "fields": {"Front": format!("ta-{prefix}-{i}"), "Back": "e2e-ta"},
+                            "tags": [tag.clone()]
+                        })
+                    })
+                    .collect();
+                let r = ac("addNotes", json!({"notes": notes})).await.unwrap();
+                assert_eq!(
+                    r.as_array().map(|a| a.iter().filter(|x| x.is_i64()).count()).unwrap_or(0),
+                    n,
+                    "addNotes 返回异常: {r}"
+                );
+                find_ids(&format!("tag:{tag}")).await.unwrap()
+            }
+            async fn set_due(cards: &[i64], days: &str) {
+                let ok = ac("setDueDate", json!({"cards": cards, "days": days})).await.unwrap();
+                assert_eq!(ok.as_bool(), Some(true), "setDueDate({days}) 失败");
+            }
+            async fn infos(cids: &[i64]) -> std::collections::BTreeMap<i64, Value> {
+                let v = ac("cardsInfo", json!({"cards": cids})).await.unwrap();
+                v.as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|c| (c["cardId"].as_i64().unwrap(), c.clone()))
+                    .collect()
+            }
+            async fn reviewed_today() -> Option<i64> {
+                ac("getNumCardsReviewedToday", json!({})).await.ok()?.as_i64()
+            }
+
+            // 探针求今日序号
+            let probe = format!("{base}-probe");
+            ac("createDeck", json!({"deck": probe})).await.unwrap();
+            let pids = add_cards(&probe, "probe", 1).await;
+            set_due(&pids, "0").await;
+            let today = infos(&pids).await.values().next().unwrap()["due"].as_i64().unwrap();
+            let _ = ac("deleteDecks", json!({"decks": [probe], "cardsToo": true})).await;
+
+            // d1: 12 张今日新增但已学复习卡，原间隔 20..=31（均大于测试排期上限 12）
+            let c_rev = add_cards(&d1, "rev", 12).await;
+            for (i, cid) in c_rev.iter().enumerate() {
+                set_due(&[*cid], &format!("{}!", 20 + i)).await;
+            }
+            // d2: 4 张复习卡（间隔 40）+ 6 张纯新卡 + 1 张暂停复习卡
+            let c_sub_rev = add_cards(&d2, "subrev", 4).await;
+            for cid in &c_sub_rev {
+                set_due(&[*cid], "40!").await;
+            }
+            let c_sub_new = add_cards(&d2, "subnew", 6).await;
+            let c_susp = add_cards(&d2, "susp", 1).await;
+            set_due(&c_susp, "50!").await;
+            let susp_ok = ac("suspend", json!({"cards": c_susp})).await.unwrap();
+            assert_eq!(susp_ok.as_bool(), Some(true), "suspend 失败");
+            // d3: 非目标牌组今日新增 5 张复习卡
+            let c_other = add_cards(&d3, "other", 5).await;
+            for cid in &c_other {
+                set_due(&[*cid], "30!").await;
+            }
+
+            let mut errs: Vec<String> = Vec::new();
+            let mut p = |_: usize, _: usize, _: usize| {};
+            let tracked: Vec<i64> = c_rev
+                .iter()
+                .chain(c_sub_rev.iter())
+                .chain(c_sub_new.iter())
+                .chain(c_other.iter())
+                .copied()
+                .collect();
+            let before_all = infos(&tracked).await;
+            let before_susp = infos(&c_susp).await[&c_susp[0]].clone();
+            let rev0 = reviewed_today().await;
+
+            // —— 场景 A：custom 选父牌组 d1（含子牌组 d2），保留间隔、均匀随机 2–12 ——
+            let cnt_custom = find_today_added_count(Some(vec![d1.clone()])).await.unwrap();
+            if cnt_custom != 22 {
+                errs.push(format!("custom 精确计数应为 22（不含暂停卡），实际 {cnt_custom}"));
+            }
+            let r1 = run_spread_core(
+                vec![d1.clone()], Some(5), Filter::TodayAdded, 2, 12, false, SpreadMode::Random, &mut p,
+            )
+            .await
+            .unwrap();
+            if r1.matched != 22 || r1.done != 22 || r1.failed != 0 {
+                errs.push(format!(
+                    "场景A 返回异常: matched={} done={} failed={} err={:?}",
+                    r1.matched, r1.done, r1.failed, r1.error
+                ));
+            }
+            let after_a = infos(&tracked).await;
+            for (i, cid) in c_rev.iter().enumerate() {
+                let a = &after_a[cid];
+                let rel = a["due"].as_i64().unwrap() - today;
+                if !(2..=12).contains(&rel) || a["interval"] != before_all[cid]["interval"] {
+                    errs.push(format!("场景A 复习卡 {cid}: rel={rel} ivl={}（原间隔应 {} 不变）", a["interval"], 20 + i));
+                }
+            }
+            for cid in &c_sub_rev {
+                let a = &after_a[cid];
+                let rel = a["due"].as_i64().unwrap() - today;
+                if !(2..=12).contains(&rel) || a["interval"].as_i64() != Some(40) {
+                    errs.push(format!("场景A 子牌组复习卡 {cid} 异常: rel={rel} ivl={}", a["interval"]));
+                }
+            }
+            for cid in &c_sub_new {
+                let a = &after_a[cid];
+                let rel = a["due"].as_i64().unwrap() - today;
+                if !(2..=12).contains(&rel) || a["queue"].as_i64() != Some(2) {
+                    errs.push(format!("场景A 子牌组新卡 {cid} 未正常转为复习卡并排入区间: queue={} rel={rel}", a["queue"]));
+                }
+            }
+            if infos(&c_susp).await[&c_susp[0]]["queue"] != before_susp["queue"]
+                || infos(&c_susp).await[&c_susp[0]]["due"] != before_susp["due"]
+            {
+                errs.push("暂停卡被误改（应排除）".into());
+            }
+            for cid in &c_other {
+                if after_a[cid]["due"] != before_all[cid]["due"] || after_a[cid]["interval"] != before_all[cid]["interval"] {
+                    errs.push(format!("非目标牌组 d3 卡片 {cid} 被误改"));
+                }
+            }
+            if reviewed_today().await != rev0 {
+                errs.push("场景A 后 getNumCardsReviewedToday 变化（不应写 revlog）".into());
+            }
+
+            // —— 场景 B：均衡铺开 + 重置间隔（!）2–12，22 张卡均摊到 11 天每天恰好 2 张且 interval=rel ——
+            let r2 = run_spread_core(
+                vec![d1.clone()], Some(7), Filter::TodayAdded, 2, 12, true, SpreadMode::Balanced, &mut p,
+            )
+            .await
+            .unwrap();
+            if r2.matched != 22 || r2.done != 22 || r2.failed != 0 {
+                errs.push(format!("场景B 返回异常: matched={} done={} failed={}", r2.matched, r2.done, r2.failed));
+            }
+            let after_b = infos(&c_rev.iter().chain(c_sub_rev.iter()).chain(c_sub_new.iter()).copied().collect::<Vec<_>>()).await;
+            let mut day_counts = std::collections::BTreeMap::<i64, usize>::new();
+            for (cid, a) in &after_b {
+                let rel = a["due"].as_i64().unwrap() - today;
+                let ivl = a["interval"].as_i64().unwrap();
+                if !(2..=12).contains(&rel) || ivl != rel {
+                    errs.push(format!("场景B 卡 {cid}: rel={rel} ivl={ivl}（重置后应相等且在 2–12）"));
+                }
+                *day_counts.entry(rel).or_default() += 1;
+            }
+            if day_counts.len() != 11 || day_counts.values().any(|&n| n != 2) {
+                errs.push(format!("场景B 均衡铺开应 11 天每天 2 张，实际 {day_counts:?}"));
+            }
+            if reviewed_today().await != rev0 {
+                errs.push("场景B 后 getNumCardsReviewedToday 变化（不应写 revlog）".into());
+            }
+            println!("今日新增 E2E 均衡+重置 2–12 分布: {day_counts:?}");
+
+            // —— 场景 C：all 模式只读计数与 Anki 原生搜索一致（只读不写）——
+            let cnt_all = find_today_added_count(None).await.unwrap();
+            let raw_all = find_ids("added:1 -is:suspended -is:buried").await.unwrap().len();
+            if cnt_all != raw_all {
+                errs.push(format!("全库只读计数不一致: find_today_added_count={cnt_all} vs Anki={raw_all}"));
+            }
+            let q_all = filter_query(&[], Filter::TodayAdded);
+            assert_eq!(q_all, "added:1 -is:suspended -is:buried");
+
+            // —— 清理临时牌组并核验 ——
+            let _ = ac("deleteDecks", json!({"decks": all_decks, "cardsToo": true})).await;
+            let _ = ac("deleteDecks", json!({"decks": [base], "cardsToo": true})).await;
+            let names = ac("deckNames", json!({})).await.unwrap();
+            if names.as_array().map(|a| a.iter().any(|n| n.as_str().unwrap_or("").starts_with(base))).unwrap_or(true) {
+                errs.push(format!("临时牌组未清理干净: {names}"));
+            }
+
+            assert!(errs.is_empty(), "今日新增 E2E 失败项：\n{}", errs.join("\n"));
+            println!("e2e_today_added_spread_live_ankiconnect 全部通过，临时牌组已清理");
+        });
     }
 
     #[test]

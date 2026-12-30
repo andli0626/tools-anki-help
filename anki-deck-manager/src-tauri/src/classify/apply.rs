@@ -13,7 +13,7 @@ use tauri::{AppHandle, Emitter};
 
 const LOG_ACTION: &str = "分类调整";
 const LOG_ROLLBACK_ACTION: &str = "分类调整回滚";
-const BATCH_SIZE: usize = 200;
+const BATCH_SIZE: usize = 500;
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static CANCEL: AtomicBool = AtomicBool::new(false);
@@ -63,9 +63,12 @@ fn snapshot_health(dir: &Path) -> (bool, Option<usize>) {
     let meta = fs::metadata(&p).ok();
     match meta {
         Some(m) if m.len() > 0 => {
-            let count = fs::read_to_string(&p)
-                .map(|raw| raw.lines().filter(|l| !l.trim().is_empty()).count())
-                .ok();
+            // 流式按行读取计数，避免一次把数十 MB 的 jsonl 全文读进 String（历史列表每条记录都会检查一次）。
+            use std::io::BufRead;
+            let count = fs::File::open(&p)
+                .ok()
+                .map(std::io::BufReader::new)
+                .map(|r| r.lines().map_while(Result::ok).filter(|l| !l.trim().is_empty()).count());
             match count {
                 Some(n) if n > 0 => (true, Some(n)),
                 _ => (false, None),
@@ -286,37 +289,50 @@ struct Preflight {
     cards_before: usize,
 }
 
-fn load_all_cards(conn: &rusqlite::Connection) -> Result<HashMap<i64, LiveCard>, String> {
-    let mut stmt = conn
-        .prepare(
-            "SELECT id, nid, did, due, queue, type, ivl, factor, reps, lapses, left, odue, odid FROM cards",
-        )
-        .map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                LiveCard {
-                    nid: r.get::<_, i64>(1)?,
-                    did: r.get::<_, i64>(2)?,
-                    due: r.get::<_, i64>(3)?,
-                    queue: r.get::<_, i64>(4)?,
-                    card_type: r.get::<_, i64>(5)?,
-                    ivl: r.get::<_, i64>(6)?,
-                    factor: r.get::<_, i64>(7)?,
-                    reps: r.get::<_, i64>(8)?,
-                    lapses: r.get::<_, i64>(9)?,
-                    left: r.get::<_, i64>(10)?,
-                    odue: r.get::<_, i64>(11)?,
-                    odid: r.get::<_, i64>(12)?,
-                },
-            ))
-        })
-        .map_err(|e| e.to_string())?;
-    let mut map = HashMap::new();
-    for row in rows {
-        let (cid, card) = row.map_err(|e| e.to_string())?;
-        map.insert(cid, card);
+/// 只按给定卡片 ID 从主键索引读取卡片（分批 IN 查询），不再把 26.8 万张卡全量读进 HashMap。
+fn load_cards_by_cids(conn: &rusqlite::Connection, cids: &[i64]) -> Result<HashMap<i64, LiveCard>, String> {
+    let mut map = HashMap::with_capacity(cids.len());
+    if cids.is_empty() {
+        return Ok(map);
+    }
+    let mut sorted: Vec<i64> = cids.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    for chunk in sorted.chunks(800) {
+        let ph = (1..=chunk.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(",");
+        let sql = format!(
+            "SELECT id, nid, did, due, queue, type, ivl, factor, reps, lapses, left, odue, odid FROM cards WHERE id IN ({ph})"
+        );
+        let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let params: Vec<&dyn rusqlite::types::ToSql> = chunk
+            .iter()
+            .map(|c| c as &dyn rusqlite::types::ToSql)
+            .collect();
+        let rows = stmt
+            .query_map(params.as_slice(), |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    LiveCard {
+                        nid: r.get::<_, i64>(1)?,
+                        did: r.get::<_, i64>(2)?,
+                        due: r.get::<_, i64>(3)?,
+                        queue: r.get::<_, i64>(4)?,
+                        card_type: r.get::<_, i64>(5)?,
+                        ivl: r.get::<_, i64>(6)?,
+                        factor: r.get::<_, i64>(7)?,
+                        reps: r.get::<_, i64>(8)?,
+                        lapses: r.get::<_, i64>(9)?,
+                        left: r.get::<_, i64>(10)?,
+                        odue: r.get::<_, i64>(11)?,
+                        odid: r.get::<_, i64>(12)?,
+                    },
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            let (id, card) = row.map_err(|e| e.to_string())?;
+            map.insert(id, card);
+        }
     }
     Ok(map)
 }
@@ -325,8 +341,23 @@ fn load_all_cards(conn: &rusqlite::Connection) -> Result<HashMap<i64, LiveCard>,
 /// 多卡笔记可能跨牌组，不能用 HashMap 遍历到的第一张卡判断当前牌组；
 /// 同时卡片数变化（新增/删卡）也应视为预览后漂移。
 fn cids_match_plan(planned: &[i64], current: &[i64]) -> bool {
+    match planned.len() {
+        0 => return current.is_empty(),
+        1 => return current.len() == 1 && planned[0] == current[0],
+        2 => {
+            if current.len() != 2 {
+                return false;
+            }
+            return (planned[0] == current[0] && planned[1] == current[1])
+                || (planned[0] == current[1] && planned[1] == current[0]);
+        }
+        _ => {}
+    }
     if planned.len() != current.len() {
         return false;
+    }
+    if planned.windows(2).all(|w| w[0] <= w[1]) && current.windows(2).all(|w| w[0] <= w[1]) {
+        return planned == current;
     }
     let mut a = planned.to_vec();
     let mut b = current.to_vec();
@@ -346,16 +377,57 @@ fn preflight(job: &Job) -> Result<Preflight, String> {
         .iter()
         .map(|(id, ui)| (ui.clone(), *id))
         .collect();
-    let cards = load_all_cards(&snap.conn)?;
-    let mut by_nid: HashMap<i64, Vec<i64>> = HashMap::new();
-    for (cid, c) in &cards {
-        by_nid.entry(c.nid).or_insert_with(Vec::new).push(*cid);
+    // 只读取本次计划涉及的笔记的卡片（cards.nid 有索引），不再加载全库 26.8 万张卡进内存。
+    let mut plan_nids: Vec<i64> = job.entries.iter().map(|e| e.row.nid).collect();
+    plan_nids.sort_unstable();
+    plan_nids.dedup();
+    let mut cards: HashMap<i64, LiveCard> = HashMap::new();
+    let mut by_nid: HashMap<i64, Vec<i64>> = HashMap::with_capacity(plan_nids.len());
+    for chunk in plan_nids.chunks(800) {
+        let ph = (1..=chunk.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(",");
+        let sql = format!(
+            "SELECT id, nid, did, due, queue, type, ivl, factor, reps, lapses, left, odue, odid FROM cards WHERE nid IN ({ph})"
+        );
+        let mut stmt = snap.conn.prepare(&sql).map_err(|e| e.to_string())?;
+        let params: Vec<&dyn rusqlite::types::ToSql> = chunk
+            .iter()
+            .map(|n| n as &dyn rusqlite::types::ToSql)
+            .collect();
+        let rows = stmt
+            .query_map(params.as_slice(), |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    LiveCard {
+                        nid: r.get::<_, i64>(1)?,
+                        did: r.get::<_, i64>(2)?,
+                        due: r.get::<_, i64>(3)?,
+                        queue: r.get::<_, i64>(4)?,
+                        card_type: r.get::<_, i64>(5)?,
+                        ivl: r.get::<_, i64>(6)?,
+                        factor: r.get::<_, i64>(7)?,
+                        reps: r.get::<_, i64>(8)?,
+                        lapses: r.get::<_, i64>(9)?,
+                        left: r.get::<_, i64>(10)?,
+                        odue: r.get::<_, i64>(11)?,
+                        odid: r.get::<_, i64>(12)?,
+                    },
+                ))
+            })
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            let (cid, card) = row.map_err(|e| e.to_string())?;
+            by_nid.entry(card.nid).or_default().push(cid);
+            cards.insert(cid, card);
+        }
     }
-    let notes_before: usize = snap
+    let (notes_before, cards_before): (usize, usize) = snap
         .conn
-        .query_row("SELECT count(*) FROM notes", [], |r| r.get::<_, i64>(0))
-        .map_err(|e| e.to_string())? as usize;
-    let cards_before = cards.len();
+        .query_row(
+            "SELECT (SELECT count(*) FROM notes), (SELECT count(*) FROM cards)",
+            [],
+            |r| Ok((r.get::<_, i64>(0)? as usize, r.get::<_, i64>(1)? as usize)),
+        )
+        .map_err(|e| e.to_string())?;
 
     let mut drift = 0usize;
     let mut moves_by_target: BTreeMap<String, Vec<i64>> = BTreeMap::new();
@@ -449,16 +521,46 @@ fn preflight(job: &Job) -> Result<Preflight, String> {
             }
         }
     }
-    let mut scope_cards = 0usize;
-    let mut scope_nids: HashSet<i64> = HashSet::new();
-    for c in cards.values() {
-        if scope_dids.contains(&c.did) {
-            scope_cards += 1;
-            scope_nids.insert(c.nid);
+    let mut dids_vec: Vec<i64> = scope_dids.iter().copied().collect();
+    dids_vec.sort_unstable();
+    let (scope_notes, scope_cards): (usize, i64) = if dids_vec.is_empty() {
+        (0, 0)
+    } else if dids_vec.len() <= 800 {
+        let ph = (1..=dids_vec.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(",");
+        let sql = format!(
+            "SELECT count(DISTINCT c.nid), count(*) FROM cards c JOIN notes n ON n.id = c.nid WHERE c.did IN ({ph})"
+        );
+        let params: Vec<&dyn rusqlite::types::ToSql> = dids_vec
+            .iter()
+            .map(|d| d as &dyn rusqlite::types::ToSql)
+            .collect();
+        snap.conn
+            .query_row(&sql, params.as_slice(), |r| Ok((r.get::<_, i64>(0)? as usize, r.get::<_, i64>(1)?)))
+            .map_err(|e| e.to_string())?
+    } else {
+        // 牌组数超过 800 的极端情况：按块查询 distinct nid 并合并去重
+        let mut scope_nids: HashSet<i64> = HashSet::new();
+        let mut cards_sum = 0i64;
+        for chunk in dids_vec.chunks(800) {
+            let ph = (1..=chunk.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(",");
+            let sql = format!(
+                "SELECT c.nid FROM cards c JOIN notes n ON n.id = c.nid WHERE c.did IN ({ph})"
+            );
+            let params: Vec<&dyn rusqlite::types::ToSql> = chunk
+                .iter()
+                .map(|d| d as &dyn rusqlite::types::ToSql)
+                .collect();
+            let mut stmt = snap.conn.prepare(&sql).map_err(|e| e.to_string())?;
+            let rows = stmt.query_map(params.as_slice(), |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())?;
+            for n in rows {
+                scope_nids.insert(n.map_err(|e| e.to_string())?);
+            }
+            let count_sql = format!("SELECT count(*) FROM cards c JOIN notes n ON n.id = c.nid WHERE c.did IN ({ph})");
+            cards_sum += snap.conn.query_row(&count_sql, params.as_slice(), |r| r.get::<_, i64>(0)).map_err(|e| e.to_string())?;
         }
-    }
-    let scope_notes = scope_nids.len();
-    if scope_notes != job.summary.scanned_notes || scope_cards != job.summary.scanned_cards {
+        (scope_nids.len(), cards_sum)
+    };
+    if scope_notes != job.summary.scanned_notes || scope_cards != job.summary.scanned_cards as i64 {
         return Err(format!(
             "预览后源牌组数据已变化（笔记 {}→{}，卡片 {}→{}），请重新预览后再执行。",
             job.summary.scanned_notes, scope_notes, job.summary.scanned_cards, scope_cards
@@ -488,7 +590,10 @@ fn write_backup_files(
     snap_cards: &[SnapCard],
 ) -> Result<(), String> {
     fs::create_dir_all(dir).map_err(|e| format!("创建备份目录失败：{e}"))?;
-    crate::anki::copy_collection_files(collection_file, dir)?;
+    // 优先用「已合并 WAL 的一致性快照」生成单文件备份；失败时回退原有主库+WAL 复制路径。
+    if collection::write_consistent_backup_db(dir).is_err() {
+        crate::anki::copy_collection_files(collection_file, dir)?;
+    }
     let mut snap_out = String::new();
     for c in snap_cards {
         snap_out.push_str(&serde_json::to_string(c).map_err(|e| e.to_string())?);
@@ -560,8 +665,11 @@ fn read_meta(dir: &Path) -> Result<RunMeta, String> {
 
 fn verify_core(dir: &Path, notes_before: usize, cards_before: usize) -> Result<VerifyResult, String> {
     let snap_cards = read_snapshot_file(dir)?;
-    let snap = collection::snapshot()?;
-    let live = load_all_cards(&snap.conn)?;
+    // 校验必须看到刚写入后的集合：强制新快照，且只按快照卡片 ID 主键查询，不再全量加载 26.8 万行。
+    collection::invalidate_snapshot_cache();
+    let snap = collection::snapshot_fresh()?;
+    let cids: Vec<i64> = snap_cards.iter().map(|c| c.cid).collect();
+    let live = load_cards_by_cids(&snap.conn, &cids)?;
     let mut not_in_target = 0usize;
     let mut sched_changed = 0usize;
     let mut missing_cards = 0usize;
@@ -588,11 +696,14 @@ fn verify_core(dir: &Path, notes_before: usize, cards_before: usize) -> Result<V
             }
         }
     }
-    let notes_after: usize = snap
+    let (notes_after, cards_after): (usize, usize) = snap
         .conn
-        .query_row("SELECT count(*) FROM notes", [], |r| r.get::<_, i64>(0))
-        .map_err(|e| e.to_string())? as usize;
-    let cards_after = live.len();
+        .query_row(
+            "SELECT (SELECT count(*) FROM notes), (SELECT count(*) FROM cards)",
+            [],
+            |r| Ok((r.get::<_, i64>(0)? as usize, r.get::<_, i64>(1)? as usize)),
+        )
+        .map_err(|e| e.to_string())?;
     let ok = not_in_target == 0
         && sched_changed == 0
         && missing_cards == 0
@@ -699,7 +810,8 @@ async fn try_sync(sync_after: bool) -> (Option<bool>, Option<String>) {
     if !sync_after {
         return (None, None);
     }
-    match crate::anki::ac("sync", serde_json::json!({})).await {
+    // 走带 600s 长超时与集合忙碌重试的同步封装（旧 ac("sync") 只有 30s 超时，26 万卡库易超时）。
+    match crate::anki::sync_via_ankiconnect().await {
         Ok(_) => (Some(true), None),
         Err(e) => (Some(false), Some(e)),
     }
@@ -910,9 +1022,10 @@ async fn execute_inner(app: Option<&AppHandle>, req: ExecuteRequest) -> Result<R
             if !ok {
                 break 'outer;
             }
-            tokio::time::sleep(Duration::from_millis(30)).await;
+            tokio::task::yield_now().await;
         }
     }
+    collection::invalidate_snapshot_cache();
 
     let failed_cards = total_cards.saturating_sub(done);
     let status = if cancelled {
@@ -962,7 +1075,7 @@ async fn execute_inner(app: Option<&AppHandle>, req: ExecuteRequest) -> Result<R
 
     let (sync_ok, sync_error) = try_sync(req.sync_after && status == "success").await;
 
-    let mut record = RunRecord {
+    let record = RunRecord {
         run_id: run_id.clone(),
         created_at,
         finished_at: now_iso(),
@@ -1113,13 +1226,19 @@ async fn rollback_inner(
 
     // 回滚前逐卡预检：只回滚「当前仍在这次运行的目标牌组」的卡片；
     // 后来被手动/外部移到其他牌组的、或已不存在的卡片跳过并列清单，绝不把用户后来自行移动的卡搬回去。
-    let live_snap = collection::snapshot()?;
-    let deck_db = collection::deck_map(&live_snap)?;
-    let ui_by_did: HashMap<i64, String> = deck_db
-        .iter()
-        .map(|(id, n)| (*id, n.replace('\u{1f}', "::")))
-        .collect();
-    let live = load_all_cards(&live_snap.conn)?;
+    let cids_rb: Vec<i64> = snap_cards.iter().map(|c| c.cid).collect();
+    let (ui_by_did, live) = tauri::async_runtime::spawn_blocking(move || -> Result<_, String> {
+        let live_snap = collection::snapshot_fresh()?;
+        let deck_db = collection::deck_map(&live_snap)?;
+        let ui_by_did: HashMap<i64, String> = deck_db
+            .into_iter()
+            .map(|(id, n)| (id, n.replace('\u{1f}', "::")))
+            .collect();
+        let live = load_cards_by_cids(&live_snap.conn, &cids_rb)?;
+        Ok((ui_by_did, live))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     let total = snap_cards.len();
     let mut eligible: Vec<SnapCard> = Vec::new();
     let mut skipped_manual = 0usize;
@@ -1214,12 +1333,13 @@ async fn rollback_inner(
             if !ok {
                 break 'outer;
             }
-            tokio::time::sleep(Duration::from_millis(30)).await;
+            tokio::task::yield_now().await;
         }
     }
+    collection::invalidate_snapshot_cache();
     let failed = eligible_total.saturating_sub(done);
     let sync_msg = if sync_after && failed == 0 && done > 0 {
-        match crate::anki::ac("sync", serde_json::json!({})).await {
+        match crate::anki::sync_via_ankiconnect().await {
             Ok(_) => "，已同步到当前同步服务",
             Err(_) => "，但同步到当前服务失败（不影响本地回滚）",
         }

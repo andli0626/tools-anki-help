@@ -73,6 +73,7 @@ fn main() {
             p.job_id.clone(),
             RowFilter { page: Some(1), page_size: Some(50), ..Default::default() },
         )
+        .await
         .expect("读取明细分页失败");
         println!(
             "ROWS total={} rows={:?}",
@@ -106,7 +107,7 @@ fn main() {
                 .await
                 .expect("回滚失败");
             println!("ROLLBACK done={} failed={} err={:?} summary={}", rb.done_cards, rb.failed_cards, rb.error, rb.summary);
-            let hist = classify_history().expect("读取历史失败");
+            let hist = classify_history().await.expect("读取历史失败");
             println!("HISTORY n={} rolled_back={:?}", hist.len(), hist.first().map(|h| h.rolled_back));
         }
         if mode == "ledger" {
@@ -128,7 +129,7 @@ fn main() {
                 "VERIFY ok={} not_in_target={} sched_changed={} missing={}",
                 v.ok, v.not_in_target, v.sched_changed, v.missing_cards
             );
-            let st = classify_ledger_stats().expect("读取台账统计失败");
+            let st = classify_ledger_stats().await.expect("读取台账统计失败");
             println!(
                 "LEDGER1 total={} baseline={} moved={} kept={}",
                 st.total, st.baseline, st.rule_moved, st.rule_kept
@@ -157,9 +158,9 @@ fn main() {
                 .await
                 .expect("回滚失败");
             println!("ROLLBACK done={} failed={} err={:?}", rb.done_cards, rb.failed_cards, rb.error);
-            let st2 = classify_ledger_stats().expect("读取台账统计失败");
+            let st2 = classify_ledger_stats().await.expect("读取台账统计失败");
             println!("LEDGER2 total={} baseline={} moved={} kept={}", st2.total, st2.baseline, st2.rule_moved, st2.rule_kept);
-            let hist = classify_history().expect("读取历史失败");
+            let hist = classify_history().await.expect("读取历史失败");
             println!("HISTORY n={} rolled_back={:?}", hist.len(), hist.first().map(|h| h.rolled_back));
         }
         if mode == "baseline" {
@@ -189,7 +190,7 @@ fn main() {
             println!("MS tag=PREVIEW_BASE_RECLASSIFY ms={}", t2.elapsed().as_millis());
             preview_line("PREVIEW_BASE_RECLASSIFY", &p2);
             classify_ledger_clear().expect("清空台账失败");
-            let st2 = classify_ledger_stats().expect("读取台账统计失败");
+            let st2 = classify_ledger_stats().await.expect("读取台账统计失败");
             println!("BASE_CLEARED total={} baseline={}", st2.total, st2.baseline);
         }
     });

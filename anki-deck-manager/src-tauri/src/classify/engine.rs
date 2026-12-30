@@ -1713,10 +1713,22 @@ pub(crate) fn build_preview(req: PreviewRequest) -> Result<PreviewSummary, Strin
     }
     let _ = &rs_version;
 
-    jobs()
-        .lock()
-        .map_err(|e| e.to_string())?
-        .insert(
+    // 限制驻留内存的预览数量（每次预览可能包含数万行字符串，旧实现从不清理 JOBS，长时间使用会累积数百 MB）。
+    {
+        static JOB_ORDER: OnceLock<Mutex<std::collections::VecDeque<String>>> = OnceLock::new();
+        const MAX_JOBS: usize = 8;
+        let mut order = JOB_ORDER.get_or_init(|| Mutex::new(std::collections::VecDeque::new())).lock().map_err(|e| e.to_string())?;
+        let mut g = jobs().lock().map_err(|e| e.to_string())?;
+        if let Some(pos) = order.iter().position(|id| id == &job_id) {
+            order.remove(pos);
+        }
+        order.push_back(job_id.clone());
+        while order.len() > MAX_JOBS {
+            if let Some(old) = order.pop_front() {
+                g.remove(&old);
+            }
+        }
+        g.insert(
             job_id,
             Job {
                 summary: core.summary.clone(),
@@ -1724,6 +1736,7 @@ pub(crate) fn build_preview(req: PreviewRequest) -> Result<PreviewSummary, Strin
                 ledger_marks: core.ledger_marks,
             },
         );
+    }
     Ok(core.summary)
 }
 
@@ -1733,6 +1746,52 @@ pub(crate) fn job_entries(job_id: &str) -> Result<Vec<PlanRow>, String> {
         .get(job_id)
         .ok_or_else(|| "预览任务不存在或已过期，请重新预览".to_string())?;
     Ok(job.entries.iter().map(|e| e.row.clone()).collect())
+}
+
+/// 零分配的子串包含匹配：纯中文等无大小写字符直接 contains；ASCII 关键词用字节窗口 eq_ignore_ascii_case；
+/// 仅当关键词含非 ASCII 字母（如带重音符号拉丁字母）时才退回 to_lowercase。
+fn contains_kw(hay: &str, kw: &str) -> bool {
+    if kw.is_ascii() {
+        let hb = hay.as_bytes();
+        let nb = kw.as_bytes();
+        return hb.windows(nb.len()).any(|w| w.eq_ignore_ascii_case(nb));
+    }
+    if !kw.chars().any(|c| c.is_alphabetic()) {
+        return hay.contains(kw);
+    }
+    hay.to_lowercase().contains(kw)
+}
+
+fn row_matches_filter(
+    r: &PlanRow,
+    target: Option<&str>,
+    rule_id: Option<&str>,
+    pool: Option<&str>,
+    kw: Option<&str>,
+) -> bool {
+    if target.map(|t| r.target_deck != t).unwrap_or(false) {
+        return false;
+    }
+    if rule_id.map(|rid| r.rule_id != rid).unwrap_or(false) {
+        return false;
+    }
+    if pool.map(|p| r.pool != p).unwrap_or(false) {
+        return false;
+    }
+    match kw {
+        None => true,
+        Some(k) => {
+            contains_kw(&r.question, k)
+                || contains_kw(&r.stem, k)
+                || contains_kw(&r.category, k)
+                || contains_kw(&r.current_deck, k)
+                || contains_kw(&r.target_deck, k)
+                || contains_kw(&r.answer_preview, k)
+                || contains_kw(&r.tags, k)
+                || contains_kw(&r.source_text, k)
+                || contains_kw(&r.reason, k)
+        }
+    }
 }
 
 pub(crate) fn job_rows(job_id: &str, filter: RowFilter) -> Result<RowPage, String> {
@@ -1746,37 +1805,20 @@ pub(crate) fn job_rows(job_id: &str, filter: RowFilter) -> Result<RowPage, Strin
     let rule_id = filter.rule_id.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let pool = filter.pool.as_deref().map(str::trim).filter(|s| !s.is_empty());
     let kw = filter.keyword.as_deref().map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
-    let rows: Vec<PlanRow> = job
-        .entries
-        .iter()
-        .map(|e| &e.row)
-        .filter(|r| target.map(|t| r.target_deck == t).unwrap_or(true))
-        .filter(|r| rule_id.map(|rid| r.rule_id == rid).unwrap_or(true))
-        .filter(|r| pool.map(|p| r.pool == p).unwrap_or(true))
-        .filter(|r| {
-            kw.as_ref()
-                .map(|k| {
-                    r.question.to_lowercase().contains(k)
-                        || r.stem.to_lowercase().contains(k)
-                        || r.category.to_lowercase().contains(k)
-                        || r.current_deck.to_lowercase().contains(k)
-                        || r.target_deck.to_lowercase().contains(k)
-                        || r.answer_preview.to_lowercase().contains(k)
-                        || r.tags.to_lowercase().contains(k)
-                        || r.source_text.to_lowercase().contains(k)
-                        || r.reason.to_lowercase().contains(k)
-                })
-                .unwrap_or(true)
-        })
-        .cloned()
-        .collect();
-    let total = rows.len();
-    let start = (page - 1) * page_size;
-    let slice = if start >= total {
-        Vec::new()
-    } else {
-        rows.into_iter().skip(start).take(page_size).collect()
-    };
+    let start = page.saturating_sub(1).saturating_mul(page_size);
+    let end = start.saturating_add(page_size);
+    // 单趟扫描只计数 + 克隆落在当前页窗口内的行（旧实现先克隆全部命中行再 skip/take，命中几万行时白白克隆几万份）。
+    let mut total = 0usize;
+    let mut slice: Vec<PlanRow> = Vec::with_capacity(page_size.min(64));
+    for e in &job.entries {
+        if !row_matches_filter(&e.row, target, rule_id, pool, kw.as_deref()) {
+            continue;
+        }
+        if total >= start && total < end {
+            slice.push(e.row.clone());
+        }
+        total += 1;
+    }
     Ok(RowPage { total, page, page_size, rows: slice })
 }
 
@@ -2421,6 +2463,59 @@ mod tests {
         assert_eq!(core.summary.to_move_notes, 0);
         assert_eq!(core.external_marks.len(), 1);
         assert_eq!(core.external_marks[0].0, 101);
+    }
+
+    #[test]
+    fn job_rows_paginates_and_matches_all_keyword_fields() {
+        let jid = "test-job-rows-pagination".to_string();
+        let entries: Vec<PlanEntry> = (1..=100i64)
+            .map(|n| {
+                let mut r = PlanRow {
+                    nid: n,
+                    current_deck: "未分类".into(),
+                    target_deck: if n % 2 == 0 { "目标A".into() } else { "目标B".into() },
+                    rule_id: "r1".into(),
+                    rule_name: "规则".into(),
+                    category: "分类".into(),
+                    question: format!("Q-{n}"),
+                    stem: format!("S-{n}"),
+                    answer_preview: String::new(),
+                    tags: if n == 7 { "RAG-Tag".into() } else { String::new() },
+                    source_text: if n == 9 { "仅正文命中关键词".into() } else { String::new() },
+                    book: String::new(),
+                    chapter: String::new(),
+                    cards: 1,
+                    pool: if n % 2 == 0 { "auto".into() } else { "review".into() },
+                    score: 0,
+                    reason: if n == 11 { "特殊原因ABC".into() } else { String::new() },
+                    other_rules: Vec::new(),
+                };
+                if n == 3 { r.question = "RAG 基础问题".into(); }
+                PlanEntry { row: r, card_ids: vec![n] }
+            })
+            .collect();
+        jobs().lock().unwrap().insert(jid.clone(), Job { summary: Default::default(), entries, ledger_marks: Vec::new() });
+
+        let p2 = job_rows(&jid, RowFilter { page: Some(2), page_size: Some(10), target_deck: None, rule_id: None, pool: None, keyword: None }).unwrap();
+        assert_eq!(p2.total, 100);
+        assert_eq!(p2.rows.len(), 10);
+        assert_eq!(p2.rows[0].nid, 11);
+
+        let p_empty = job_rows(&jid, RowFilter { page: Some(99), page_size: Some(50), target_deck: None, rule_id: None, pool: None, keyword: None }).unwrap();
+        assert_eq!(p_empty.total, 100);
+        assert!(p_empty.rows.is_empty());
+
+        // 大小写不敏感 ASCII 关键词匹配 tags 中的 RAG-Tag
+        let kr = job_rows(&jid, RowFilter { page: None, page_size: Some(50), target_deck: None, rule_id: None, pool: None, keyword: Some("rag".into()) }).unwrap();
+        assert_eq!(kr.total, 2, "n=3 question 与 n=7 tags 均应命中: {:?}", kr.rows.iter().map(|r| r.nid).collect::<Vec<_>>());
+        // 正文（source_text）关键词同样保留搜索能力
+        let ks = job_rows(&jid, RowFilter { page: None, page_size: Some(50), target_deck: None, rule_id: None, pool: None, keyword: Some("仅正文".into()) }).unwrap();
+        assert_eq!(ks.total, 1);
+        assert_eq!(ks.rows[0].nid, 9);
+        // 组合筛选 target_deck + pool + 分页
+        let kf = job_rows(&jid, RowFilter { page: Some(1), page_size: Some(50), target_deck: Some("目标A".into()), rule_id: None, pool: Some("auto".into()), keyword: None }).unwrap();
+        assert_eq!(kf.total, 50);
+        jobs().lock().unwrap().remove(&jid);
     }
 
 }

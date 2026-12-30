@@ -117,11 +117,11 @@ pub fn load_type_infos(conn: &Connection) -> Result<Vec<TypeInfo>, String> {
         }) {
             for row in rows.flatten() {
                 let (ntid, ord, name, cfg) = row;
-                let (q, a) = detect::template_sheet_sides(&cfg);
+                // 一次解析 protobuf 同时得到模板格式与 sheet 判定（旧实现解析了两遍 config）。
+                let (qfmt, afmt, q_sheet, a_sheet) = detect::parse_template_full(&cfg);
                 let e = tmpl_sides.entry(ntid).or_insert((false, false));
-                e.0 = e.0 || q;
-                e.1 = e.1 || a;
-                let (qfmt, afmt, _) = detect::template_formats(&cfg);
+                e.0 = e.0 || q_sheet;
+                e.1 = e.1 || a_sheet;
                 tmpl_list.entry(ntid).or_default().push((ord, name, qfmt, afmt));
             }
         }
@@ -199,22 +199,21 @@ pub fn compute_scope(conn: &Connection, scope: &ScopeReq) -> Result<ScopeData, S
 
     // 1) 所有牌组
     let decks = load_decks(conn)?;
-    // 2) 全库笔记：nid -> mid，并按类型计数
-    let mut note_mid: HashMap<i64, i64> = HashMap::new();
+    // 2) 全库各类型笔记数直接 SQL GROUP BY（旧实现把 26.7 万条 notes 读成 HashMap 再逐行计数）。
     {
         let mut stmt = conn
-            .prepare("SELECT id, mid FROM notes")
+            .prepare("SELECT mid, COUNT(*) FROM notes GROUP BY mid")
             .map_err(|e| format!("读取笔记失败：{e}"))?;
         let rows = stmt
             .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
             .map_err(|e| format!("读取笔记失败：{e}"))?;
         for row in rows {
-            let (nid, mid) = row.map_err(|e| e.to_string())?;
-            note_mid.insert(nid, mid);
-            *data.totals_by_mid.entry(mid).or_insert(0) += 1;
+            let (mid, cnt) = row.map_err(|e| e.to_string())?;
+            data.totals_by_mid.insert(mid, cnt);
         }
     }
-    data.scope_notes_total = note_mid.len() as i64;
+    let total_notes: i64 = data.totals_by_mid.values().sum();
+    data.scope_notes_total = total_notes;
 
     if is_all {
         data.in_scope_by_mid = data.totals_by_mid.clone();
@@ -266,37 +265,120 @@ pub fn compute_scope(conn: &Connection, scope: &ScopeReq) -> Result<ScopeData, S
         return Err("所选牌组没有匹配到任何牌组".into());
     }
 
-    // 4) 扫描卡片：范围内 / 范围外分别按类型去重笔记
-    let mut in_scope_sets: HashMap<i64, HashSet<i64>> = HashMap::new();
-    let mut outside_sets: HashMap<i64, HashSet<i64>> = HashMap::new();
-    let mut scope_note_set: HashSet<i64> = HashSet::new();
-    {
+    // 4) 范围内/外统计下推到 SQLite（利用 cards(nid) / cards(did) 索引 + JOIN notes 排除孤儿卡），
+    //    与原 Rust 逐行 HashSet 口径完全一致：
+    //    - in_scope_by_mid：至少有一张卡落在范围内的笔记，按 mid 分组计数（distinct nid）
+    //    - scope_notes_total：范围内全部 distinct 笔记数（一条笔记只有一个 mid，各 mid 计数之和即全局去重数）
+    //    - outside_cards_by_mid：范围内 mid 笔记落在范围外牌组的卡片张数（JOIN notes 排除孤儿卡）
+    //    - outside_notes_by_mid：至少有一张卡落在范围外的笔记，按 mid 分组计数（distinct nid）
+    let mut dids: Vec<i64> = data.matched_deck_ids.iter().copied().collect();
+    dids.sort_unstable();
+
+    let run_group_count = |sql_op: &str| -> Result<HashMap<i64, i64>, String> {
+        let mut map: HashMap<i64, i64> = HashMap::new();
+        for chunk in dids.chunks(8000) {
+            let ph = (1..=chunk.len()).map(|i| format!("?{i}")).collect::<Vec<_>>().join(",");
+            let sql = match sql_op {
+                "in_notes" => format!(
+                    "SELECT n.mid, COUNT(DISTINCT n.id) FROM notes n WHERE EXISTS (SELECT 1 FROM cards c WHERE c.nid = n.id AND c.did IN ({ph})) GROUP BY n.mid"
+                ),
+                "out_notes" => format!(
+                    "SELECT n.mid, COUNT(DISTINCT n.id) FROM notes n WHERE EXISTS (SELECT 1 FROM cards c WHERE c.nid = n.id AND c.did NOT IN ({ph})) GROUP BY n.mid"
+                ),
+                _ => format!(
+                    "SELECT n.mid, COUNT(c.id) FROM cards c JOIN notes n ON n.id = c.nid WHERE c.did NOT IN ({ph}) GROUP BY n.mid"
+                ),
+            };
+            let mut stmt = conn.prepare(&sql).map_err(|e| format!("读取卡片失败：{e}"))?;
+            let params: Vec<&dyn rusqlite::types::ToSql> = chunk
+                .iter()
+                .map(|d| d as &dyn rusqlite::types::ToSql)
+                .collect();
+            let rows = stmt
+                .query_map(params.as_slice(), |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
+                .map_err(|e| format!("读取卡片失败：{e}"))?;
+            for row in rows {
+                let (mid, cnt) = row.map_err(|e| e.to_string())?;
+                *map.entry(mid).or_insert(0) += cnt;
+            }
+        }
+        Ok(map)
+    };
+
+    if dids.len() <= 8000 {
+        data.in_scope_by_mid = run_group_count("in_notes")?;
+        data.outside_notes_by_mid = run_group_count("out_notes")?;
+        data.outside_cards_by_mid = run_group_count("out_cards")?;
+        data.scope_notes_total = data.in_scope_by_mid.values().sum();
+    } else {
+        // 超大选择集（>8000 个牌组 id，实际几乎不可能）：退回流式扫描并在 Rust 按 (mid, nid) 去重，保证口径不变。
+        let mut in_pairs: HashSet<(i64, i64)> = HashSet::new();
+        let mut out_pairs: HashSet<(i64, i64)> = HashSet::new();
         let mut stmt = conn
-            .prepare("SELECT nid, did FROM cards")
+            .prepare("SELECT n.mid, n.id, c.did FROM notes n JOIN cards c ON c.nid = n.id")
             .map_err(|e| format!("读取卡片失败：{e}"))?;
         let rows = stmt
-            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))
             .map_err(|e| format!("读取卡片失败：{e}"))?;
         for row in rows {
-            let (nid, did) = row.map_err(|e| e.to_string())?;
-            let Some(mid) = note_mid.get(&nid).copied() else {
-                continue;
-            };
+            let (mid, nid, did) = row.map_err(|e| e.to_string())?;
             if data.matched_deck_ids.contains(&did) {
-                in_scope_sets.entry(mid).or_default().insert(nid);
-                scope_note_set.insert(nid);
+                in_pairs.insert((mid, nid));
             } else {
-                outside_sets.entry(mid).or_default().insert(nid);
+                out_pairs.insert((mid, nid));
                 *data.outside_cards_by_mid.entry(mid).or_insert(0) += 1;
             }
         }
-    }
-    data.scope_notes_total = scope_note_set.len() as i64;
-    for (mid, set) in in_scope_sets {
-        data.in_scope_by_mid.insert(mid, set.len() as i64);
-    }
-    for (mid, set) in outside_sets {
-        data.outside_notes_by_mid.insert(mid, set.len() as i64);
+        for (mid, _) in in_pairs {
+            *data.in_scope_by_mid.entry(mid).or_insert(0) += 1;
+        }
+        for (mid, _) in out_pairs {
+            *data.outside_notes_by_mid.entry(mid).or_insert(0) += 1;
+        }
+        data.scope_notes_total = data.in_scope_by_mid.values().sum();
     }
     Ok(data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_conn() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::collection::register_collations(&conn).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE col (id INTEGER PRIMARY KEY, crt INTEGER NOT NULL);
+             CREATE TABLE decks (id INTEGER PRIMARY KEY, name TEXT NOT NULL);
+             CREATE TABLE notes (id INTEGER PRIMARY KEY, mid INTEGER NOT NULL);
+             CREATE TABLE cards (id INTEGER PRIMARY KEY, nid INTEGER NOT NULL, did INTEGER NOT NULL);
+             INSERT INTO col (id, crt) VALUES (1, 1700000000);
+             INSERT INTO decks (id, name) VALUES (1, 'A'), (2, 'A\u{1f}B'), (3, 'C');
+             INSERT INTO notes (id, mid) VALUES (10, 100), (11, 100), (12, 100), (13, 101);
+             INSERT INTO cards (id, nid, did) VALUES (1, 10, 2), (2, 11, 2), (3, 11, 3), (4, 12, 3), (5, 999, 3), (6, 13, 3);",
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn compute_scope_sql_matches_subtree_and_cross_deck_semantics() {
+        let conn = test_conn();
+        let sc = compute_scope(&conn, &ScopeReq { mode: Some("decks".into()), deck_ids: vec![1], deck_names: vec![], include_empty_types: true }).unwrap();
+        assert!(!sc.is_all);
+        assert_eq!(sc.matched_deck_count, 2);
+        assert_eq!(sc.scope_notes_total, 2, "范围内只有 nid=10 和 nid=11 两张笔记");
+        assert_eq!(sc.in_scope_by_mid.get(&100).copied(), Some(2));
+        assert!(!sc.in_scope_by_mid.contains_key(&101));
+        // nid=11 与 nid=12 都有范围外卡片；孤儿卡 nid=999 不计入卡片数，nid=13 贡献 1 张
+        assert_eq!(sc.outside_cards_by_mid.get(&100).copied(), Some(2));
+        assert_eq!(sc.outside_cards_by_mid.get(&101).copied(), Some(1));
+        assert_eq!(sc.outside_notes_by_mid.get(&100).copied(), Some(2));
+        assert_eq!(sc.outside_notes_by_mid.get(&101).copied(), Some(1));
+
+        let all = compute_scope(&conn, &ScopeReq::all()).unwrap();
+        assert!(all.is_all);
+        assert_eq!(all.scope_notes_total, 4);
+        assert_eq!(all.totals_by_mid.get(&100).copied(), Some(3));
+    }
 }

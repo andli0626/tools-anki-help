@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted, onUnmounted, nextTick } from 'vue'
+import { ref, shallowRef, computed, onMounted, onUnmounted, nextTick } from 'vue'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog'
@@ -48,7 +48,7 @@ const ledgerBusy = ref(false)
 const showDetail = ref(false)
 const historyExpanded = ref(false)
 const previewRef = ref(null)
-const allRows = ref([])
+const allRows = shallowRef([])
 const selectedNids = ref(new Set())
 const targetOverrides = ref({})
 const allRowsLoading = ref(false)

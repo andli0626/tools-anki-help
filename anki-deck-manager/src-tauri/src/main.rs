@@ -26,6 +26,7 @@ fn main() {
             anki::anki_sync_now,
             anki::deck_tree,
             anki::run_easy,
+            anki::find_today_added_count,
             anki::draw_today,
             anki::move_cards,
             anki::mount_deck,

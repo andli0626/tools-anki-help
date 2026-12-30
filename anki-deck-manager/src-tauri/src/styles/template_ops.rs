@@ -177,14 +177,6 @@ pub fn current_target() -> Result<(String, String, String), String> {
     Ok((asset_id, rendered.css, rendered.md5))
 }
 
-fn read_all_types_and_totals() -> Result<(Vec<TypeInfo>, HashMap<i64, i64>), String> {
-    let snap = collection::snapshot()?;
-    let types = scope::load_type_infos(&snap.conn)?;
-    let sc = scope::compute_scope(&snap.conn, &ScopeReq::all())?;
-    drop(snap);
-    Ok((types, sc.totals_by_mid.clone()))
-}
-
 /// 干跑命令：返回目标信息 + 逐类型方案（不写入任何东西）。
 pub fn dry_run() -> Result<Value, String> {
     let (asset_id, target_css, target_md5) = current_target()?;
@@ -194,6 +186,17 @@ pub fn dry_run() -> Result<Value, String> {
     let plans = build_plan(&snap.conn, &types, &sc.totals_by_mid, &target_css)?;
     let scm: i64 = snap.conn.query_row("SELECT scm FROM col", [], |r| r.get(0)).unwrap_or_default();
     drop(snap);
+    Ok(dry_run_json(&asset_id, &target_css, &target_md5, scm, plans, types.len()))
+}
+
+pub(crate) fn dry_run_json(
+    asset_id: &str,
+    target_css: &str,
+    target_md5: &str,
+    scm: i64,
+    plans: Vec<TypeTemplatePlan>,
+    total_types: usize,
+) -> Value {
     let change_types = plans.iter().filter(|p| p.action == "adapt-template" && !p.needs_confirm).count();
     let confirm_types = plans.iter().filter(|p| p.needs_confirm).count();
     let change_notes: i64 = plans
@@ -201,7 +204,7 @@ pub fn dry_run() -> Result<Value, String> {
         .filter(|p| p.action == "adapt-template" && !p.needs_confirm)
         .map(|p| p.note_count)
         .sum();
-    Ok(json!({
+    json!({
         "targetAssetId": asset_id,
         "targetMd5": target_md5,
         "targetCss": target_css,
@@ -211,8 +214,134 @@ pub fn dry_run() -> Result<Value, String> {
         "changeTypes": change_types,
         "changeNotes": change_notes,
         "confirmTypes": confirm_types,
-        "totalTypes": types.len(),
-    }))
+        "totalTypes": total_types,
+    })
+}
+
+fn model_templates_value(templates: &[(String, String, String)]) -> Value {
+    let mut map = serde_json::Map::new();
+    for (tname, q, a) in templates {
+        map.insert(tname.clone(), json!({ "Front": q, "Back": a }));
+    }
+    Value::Object(map)
+}
+
+pub(crate) fn model_templates_action(
+    name: &str,
+    templates: &[(String, String, String)],
+) -> (String, Value) {
+    (
+        "updateModelTemplates".to_string(),
+        json!({ "model": { "name": name, "templates": model_templates_value(templates) } }),
+    )
+}
+
+pub(crate) fn model_css_action(name: &str, css: &str) -> (String, Value) {
+    (
+        "updateModelStyling".to_string(),
+        json!({ "model": { "name": name, "css": css } }),
+    )
+}
+
+/// 批量写模板：先用 AnkiConnect multi 按 20 个一包发送，失败项单独重试（最多 2 次尝试、间隔 250ms）。
+/// 返回 `name -> 最终错误`，map 为空表示全部成功。
+pub(crate) async fn write_templates_batch(
+    items: &[(String, Vec<(String, String, String)>)],
+) -> HashMap<String, String> {
+    let mut errs: HashMap<String, String> = HashMap::new();
+    if items.is_empty() {
+        return errs;
+    }
+    let calls: Vec<(String, Value)> = items
+        .iter()
+        .map(|(n, t)| model_templates_action(n, t))
+        .collect();
+    let results = anki::ac_multi_idempotent(&calls).await;
+    for ((name, _), res) in items.iter().zip(results.into_iter()) {
+        if let Err(e) = res {
+            errs.insert(name.clone(), e);
+        }
+    }
+    // 仅对 multi 返回失败的少数类型做逐项重试，不重发已成功的类型。
+    let retry_items: Vec<&(String, Vec<(String, String, String)>)> =
+        items.iter().filter(|(n, _)| errs.contains_key(n)).collect();
+    for (name, tpls) in retry_items {
+        let mut last_err = errs.remove(name.as_str()).unwrap_or_default();
+        let mut ok = false;
+        for attempt in 0..2 {
+            match update_model_templates(name, tpls).await {
+                Ok(()) => {
+                    ok = true;
+                    break;
+                }
+                Err(e) => {
+                    last_err = e;
+                    if attempt == 0 {
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                    }
+                }
+            }
+        }
+        if !ok {
+            errs.insert(name.clone(), last_err);
+        }
+    }
+    errs
+}
+
+/// 批量写 CSS：multi 优先 + 逐项重试；`repair_empty_names` 中的空类型若因模板不合法被拒，
+/// 保留原有的「自动适配双卡模板后再写 CSS」修复逻辑。
+pub(crate) async fn write_css_batch(
+    items: &[(String, String)],
+    repair_empty_names: &std::collections::HashSet<String>,
+) -> HashMap<String, String> {
+    let mut errs: HashMap<String, String> = HashMap::new();
+    if items.is_empty() {
+        return errs;
+    }
+    let actions: Vec<(String, Value)> = items
+        .iter()
+        .map(|(n, css)| model_css_action(n, css))
+        .collect();
+    let results = anki::ac_multi_idempotent(&actions).await;
+    for ((name, _), res) in items.iter().zip(results.into_iter()) {
+        if let Err(e) = res {
+            errs.insert(name.clone(), e);
+        }
+    }
+    let retry_items: Vec<(String, String)> =
+        items.iter().filter(|(n, _)| errs.contains_key(n)).cloned().collect();
+    for (name, css) in retry_items {
+        let mut last_err = errs.remove(&name).unwrap_or_default();
+        let mut ok = false;
+        for attempt in 0..2 {
+            match update_model_css(&name, &css).await {
+                Ok(()) => {
+                    ok = true;
+                    break;
+                }
+                Err(e) => {
+                    last_err = e;
+                    if attempt == 0 {
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                    }
+                }
+            }
+        }
+        if !ok && repair_empty_names.contains(&name) && (last_err.contains("内容模板") || last_err.contains("模板")) {
+            match repair_invalid_empty_template(&name, &css).await {
+                Ok(_) => {
+                    ok = true;
+                    last_err.clear();
+                }
+                Err(e) => last_err = format!("{last_err}；自动修复模板失败：{e}"),
+            }
+        }
+        if !ok {
+            errs.insert(name, last_err);
+        }
+    }
+    errs
 }
 
 pub async fn update_model_templates(name: &str, templates: &[(String, String, String)]) -> Result<(), String> {
@@ -282,7 +411,7 @@ pub struct TemplateApplyResult {
 pub async fn apply(req: &TemplateApplyReq) -> Result<TemplateApplyResult, String> {
     let t0 = std::time::Instant::now();
     let applied_at = now_string();
-    let (asset_id, target_css, target_md5) = current_target()?;
+    let (asset_id, target_css, _target_md5) = current_target()?;
     let settings = anki::load_settings();
     let snap = collection::snapshot()?;
     let types = scope::load_type_infos(&snap.conn)?;
@@ -333,49 +462,45 @@ pub async fn apply(req: &TemplateApplyReq) -> Result<TemplateApplyResult, String
     let keep = settings.style_backup_keep_count.max(1) as usize;
     prune_template_backups(keep);
 
-    // 3) 写入模板（+每个类型校正 CSS 到目标）
+    // 3) 写入模板（multi 批量 + 失败逐项重试），再对模板成功的类型批量校正 CSS
+    let tpl_items: Vec<(String, Vec<(String, String, String)>)> = planned
+        .iter()
+        .map(|p| {
+            (
+                p.name.clone(),
+                p.templates.iter().map(|t| (t.name.clone(), t.after_qfmt.clone(), t.after_afmt.clone())).collect(),
+            )
+        })
+        .collect();
+    let tpl_errs = write_templates_batch(&tpl_items).await;
     let mut failed: Vec<Value> = Vec::new();
-    let mut updated_types = 0usize;
-    let mut css_fixed_types = 0usize;
-    let total = planned.len();
-    for (i, p) in planned.iter().enumerate() {
-        let _ = i;
-        let mut last_err = String::new();
-        let mut ok = false;
-        for attempt in 0..2 {
-            let r = update_model_templates(&p.name, &p.templates.iter().map(|t| (t.name.clone(), t.after_qfmt.clone(), t.after_afmt.clone())).collect::<Vec<_>>()).await;
-            match r {
-                Ok(()) => {
-                    ok = true;
-                    break;
-                }
-                Err(e) => {
-                    last_err = e;
-                    if attempt == 0 {
-                        tokio::time::sleep(Duration::from_millis(250)).await;
-                    }
-                }
-            }
-        }
-        if ok {
-            updated_types += 1;
-        } else {
-            failed.push(json!({ "name": p.name, "error": last_err }));
-            continue;
-        }
-        if !p.css_is_target {
-            match update_model_css(&p.name, &target_css).await {
-                Ok(()) => css_fixed_types += 1,
-                Err(e) => failed.push(json!({ "name": p.name, "error": format!("模板已更新，但 CSS 校正失败：{e}") })),
-            }
-        }
-        if (i + 1) % 15 == 0 {
-            tokio::time::sleep(Duration::from_millis(40)).await;
+    for p in &planned {
+        if let Some(e) = tpl_errs.get(&p.name) {
+            failed.push(json!({ "name": p.name, "error": e }));
         }
     }
+    let updated_types = planned.len() - tpl_errs.len();
+    let css_fix_items: Vec<(String, String)> = planned
+        .iter()
+        .filter(|p| !p.css_is_target && !tpl_errs.contains_key(&p.name))
+        .map(|p| (p.name.clone(), target_css.clone()))
+        .collect();
+    let css_errs = write_css_batch(&css_fix_items, &std::collections::HashSet::new()).await;
+    for p in &planned {
+        if !p.css_is_target && !tpl_errs.contains_key(&p.name) {
+            if let Some(e) = css_errs.get(&p.name) {
+                failed.push(json!({ "name": p.name, "error": format!("模板已更新，但 CSS 校正失败：{e}") }));
+            }
+        }
+    }
+    let css_fixed_types = css_fix_items.len() - css_errs.len();
+    let total = planned.len();
 
-    // 4) 回读校验
-    let snap2 = collection::snapshot()?;
+    // 4) 回读校验（强制新快照 + 主动失效缓存，绝不读写入前的缓存快照）
+    collection::invalidate_snapshot_cache();
+    let snap2 = tauri::async_runtime::spawn_blocking(collection::snapshot_fresh)
+        .await
+        .map_err(|e| e.to_string())??;
     let after_types = scope::load_type_infos(&snap2.conn)?;
     let (scm_after, _n, _c): (i64, i64, i64) = (
         snap2.conn.query_row("SELECT scm FROM col", [], |r| r.get(0)).unwrap_or_default(),
@@ -568,7 +693,7 @@ pub async fn rollback(id: &str, sync_after: bool) -> Result<Value, String> {
         .await
         .map_err(|e| format!("无法连接运行中的 Anki（AnkiConnect）：{e}"))?;
     let mut failed: Vec<Value> = Vec::new();
-    let mut restored = 0usize;
+    let mut write_items: Vec<(String, Vec<(String, String, String)>)> = Vec::new();
     for it in &payload.items {
         if !registry.contains_key(&it.name) {
             failed.push(json!({ "name": it.name, "error": "当前 Anki 中不存在该类型" }));
@@ -579,13 +704,18 @@ pub async fn rollback(id: &str, sync_after: bool) -> Result<Value, String> {
             .iter()
             .map(|t| (t.name.clone(), t.before_qfmt.clone(), t.before_afmt.clone()))
             .collect();
-        match update_model_templates(&it.name, &tpls).await {
-            Ok(()) => restored += 1,
-            Err(e) => failed.push(json!({ "name": it.name, "error": e })),
-        }
+        write_items.push((it.name.clone(), tpls));
     }
-    // 回读校验
-    let snap = collection::snapshot()?;
+    let errs = write_templates_batch(&write_items).await;
+    for (name, e) in &errs {
+        failed.push(json!({ "name": name, "error": e }));
+    }
+    let restored = write_items.len().saturating_sub(errs.len());
+    // 回读校验（全新快照）
+    collection::invalidate_snapshot_cache();
+    let snap = tauri::async_runtime::spawn_blocking(collection::snapshot_fresh)
+        .await
+        .map_err(|e| e.to_string())??;
     let after_types = scope::load_type_infos(&snap.conn)?;
     drop(snap);
     let after_map: HashMap<&str, &TypeInfo> = after_types.iter().map(|t| (t.name.as_str(), t)).collect();
@@ -683,7 +813,7 @@ mod tests {
             r2.backup_id, r2.anki_backup, r2.sync
         );
         // ③ 复检
-        let inv = crate::styles::commands::style_inventory().expect("inventory");
+        let inv = crate::styles::commands::inventory_inner().expect("inventory");
         println!(
             "AFTER INV unified={}/{} pending={}/{} nonSheet={}/{} cssTarget={} noNoteNonTarget={}",
             inv["unifiedTypes"], inv["unifiedNotes"], inv["pendingTypes"], inv["pendingNotes"],
@@ -709,7 +839,7 @@ mod tests {
         // 再次执行模板统一，恢复最终统一状态
         let r2 = rt.block_on(apply(&TemplateApplyReq { sync_after: true, only_names: vec![] })).expect("re-apply");
         println!("REAPPLY updated={}/{} verifyOk={} mismatch={:?} failed={:?} backup={:?}", r2.updated_types, r2.planned_types, r2.verify_ok, r2.verify_mismatch, r2.failed, r2.backup_id);
-        let inv = crate::styles::commands::style_inventory().expect("inventory");
+        let inv = crate::styles::commands::inventory_inner().expect("inventory");
         println!("FINAL unified={}/{} pending={} nonSheet={} noNoteNonTarget={}", inv["unifiedTypes"], inv["unifiedNotes"], inv["pendingTypes"], inv["nonSheetTypeCount"], inv["noNoteTypesNonTarget"]);
     }
 
@@ -718,7 +848,7 @@ mod tests {
     #[ignore]
     fn real_commands_dump() {
         use crate::styles::commands;
-        let inv = commands::style_inventory().expect("inventory");
+        let inv = commands::inventory_inner().expect("inventory");
         let _ = std::fs::write("/tmp/style-inventory.json", serde_json::to_string_pretty(&inv).unwrap());
         println!(
             "INV totalTypes={} typesWithNotes={} noNoteTypes={} nonTargetNoNote={} unified={}/{} pending={}/{} nonSheet={}/{} css={}",
@@ -726,14 +856,14 @@ mod tests {
             inv["unifiedTypes"], inv["unifiedNotes"], inv["pendingTypes"], inv["pendingNotes"],
             inv["nonSheetTypeCount"], inv["nonSheetNoteCount"], inv["css"]
         );
-        let sim = commands::style_simulate("paper-sheet-v2".into(), None, None).expect("simulate");
+        let sim = commands::simulate_inner("paper-sheet-v2".into(), None, None).expect("simulate");
         let _ = std::fs::write("/tmp/style-simulate.json", serde_json::to_string_pretty(&sim).unwrap());
         println!(
             "SIM changeTypes={} changeNotes={} alreadyTypes={} alreadyNotes={} selectedTypes={} selectedNotes={} alreadyNonSheet={} templateRisk={} drift={} lastApply={} familyFp={}",
             sim["changeTypes"], sim["changeNotes"], sim["alreadyTypes"], sim["alreadyNotes"], sim["selectedTypes"], sim["selectedNotes"],
             sim["alreadyNonSheet"], sim["templateRisk"], sim["driftDetected"], sim["lastApply"], sim["currentFamilyFp"]
         );
-        let aud = commands::style_audit().expect("audit");
+        let aud = commands::audit_inner().expect("audit");
         let _ = std::fs::write("/tmp/style-audit.json", serde_json::to_string_pretty(&aud).unwrap());
         println!("AUDIT buckets={} cTypes={}", aud["buckets"], aud["cTypes"].as_array().map(|a| a.len()).unwrap_or(0));
     }

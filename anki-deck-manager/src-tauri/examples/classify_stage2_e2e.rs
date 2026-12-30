@@ -185,7 +185,7 @@ fn main() {
             && p.auto_pool_notes == 3 && p.review_pool_notes == 1 && p.protected_notes == 1 && p.cross_deck_notes == 1 && p.unmatched_notes == 1,
             format!("{p:?}"));
         check("auto/review nid 列表", p.auto_nids == vec![1, 2, 6] && p.review_nids == vec![3], format!("auto={:?} review={:?}", p.auto_nids, p.review_nids));
-        let entries = classify_job_entries(p.job_id.clone()).expect("job entries 失败");
+        let entries = classify_job_entries(p.job_id.clone()).await.expect("job entries 失败");
         check("job_entries 全量 4 条含 review", entries.len() == 4 && entries.iter().any(|r| r.nid == 3 && r.pool == "review") && entries.iter().any(|r| r.nid == 6 && r.cards == 2), format!("{:?}", entries.iter().map(|r| (r.nid, r.pool.as_str(), r.cards)).collect::<Vec<_>>()));
 
         // 批准子集：只迁 1（改到目标B）和 6（目标A，两张卡一起）；2、3 不批准
@@ -199,7 +199,7 @@ fn main() {
         check("逐条改目标 + 同组多卡整迁", did_of(&col, 101) == 11 && did_of(&col, 107) == 10 && did_of(&col, 108) == 10, format!("n1={} n6a={} n6b={}", did_of(&col, 101), did_of(&col, 107), did_of(&col, 108)));
         check("未批准笔记保持原位", did_of(&col, 102) == 2 && did_of(&col, 103) == 2, format!("n2={} n3={}", did_of(&col, 102), did_of(&col, 103)));
         check("保护/跨牌组未动", did_of(&col, 104) == 3 && did_of(&col, 105) == 2 && did_of(&col, 106) == 3, "protected/cross deck changed".into());
-        let hist = classify_history().expect("history 失败");
+        let hist = classify_history().await.expect("history 失败");
         check("历史快照健康字段", hist.len() == 1 && hist[0].snapshot_available && hist[0].snapshot_cards == Some(3) && hist[0].approved_notes == Some(2), format!("{:?}", hist.iter().map(|h| (h.snapshot_available, h.snapshot_cards, h.approved_notes)).collect::<Vec<_>>()));
         let v = classify_verify(rec.run_id.clone()).await.expect("校验失败");
         check("执行后校验通过", v.ok && v.not_in_target == 0 && v.missing_cards == 0, format!("{v:?}"));
@@ -209,9 +209,9 @@ fn main() {
         println!("PREVIEW2 move={} auto={:?} review={:?} ledger_skipped={} cache_skipped={} unmatched={}", p2.to_move_notes, p2.auto_nids, p2.review_nids, p2.ledger_skipped_notes, p2.cache_skipped_notes, p2.unmatched_notes);
         check("二次预览：台账跳过 + 缓存跳过", p2.ledger_skipped_notes == 2 && p2.cache_skipped_notes == 1 && p2.unmatched_notes == 0 && p2.auto_nids == vec![2] && p2.review_nids == vec![3],
             format!("ledger_skip={} cache_skip={} unmatched={} auto={:?} review={:?}", p2.ledger_skipped_notes, p2.cache_skipped_notes, p2.unmatched_notes, p2.auto_nids, p2.review_nids));
-        let st = classify_ledger_stats().expect("stats 失败");
+        let st = classify_ledger_stats().await.expect("stats 失败");
         check("台账 v2 写入 2 条 rule_moved", st.total == 2 && st.rule_moved == 2 && st.baseline == 0, format!("{st:?}"));
-        let list = classify_ledger_list(LedgerFilter { kind: Some("rule_moved".into()), ..Default::default() }).expect("ledger list 失败");
+        let list = classify_ledger_list(LedgerFilter { kind: Some("rule_moved".into()), ..Default::default() }).await.expect("ledger list 失败");
         check("台账分页/过滤", list.total == 2 && list.rows.iter().all(|r| !r.locked && r.rule_id == "r-agent"), format!("{list:?}"));
 
         // 模拟用户在执行后手动把 n6 的一张卡移到目标B → 回滚预检必须跳过这张卡，其余仍恢复
@@ -220,9 +220,9 @@ fn main() {
         println!("ROLLBACK done={} failed={} skipped_manual={} skipped_missing={} items={:?} restored_ledger={}", rb.done_cards, rb.failed_cards, rb.skipped_manual_cards, rb.skipped_missing_cards, rb.skipped_items.iter().map(|i| (i.cid, i.reason.clone())).collect::<Vec<_>>(), rb.restored_ledger_rows);
         check("回滚预检跳过手动移动卡", rb.done_cards == 2 && rb.failed_cards == 0 && rb.skipped_manual_cards == 1 && rb.skipped_missing_cards == 0 && rb.skipped_items.iter().any(|i| i.cid == 107), format!("{rb:?}"));
         check("回滚恢复其余卡、保留手动移动", did_of(&col, 101) == 2 && did_of(&col, 108) == 2 && did_of(&col, 107) == 11, format!("101={} 107={} 108={}", did_of(&col, 101), did_of(&col, 107), did_of(&col, 108)));
-        let st2 = classify_ledger_stats().expect("stats2 失败");
+        let st2 = classify_ledger_stats().await.expect("stats2 失败");
         check("回滚后台账恢复为空", st2.total == 0, format!("{st2:?}"));
-        let hist2 = classify_history().expect("history2 失败");
+        let hist2 = classify_history().await.expect("history2 失败");
         check("历史标记已回滚且快照仍可用", hist2[0].rolled_back && hist2[0].snapshot_available, format!("{:?}", hist2[0]));
         let calls = changes.load(Ordering::SeqCst);
         check("mock AnkiConnect changeDeck 被调用（执行3 + 回滚2 张卡）", calls == 5, format!("calls={calls}"));

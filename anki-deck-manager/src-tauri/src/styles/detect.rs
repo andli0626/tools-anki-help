@@ -134,6 +134,16 @@ pub fn css_fingerprint(css: &str) -> &'static str {
     }
 }
 
+fn sheet_re() -> &'static Regex {
+    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| Regex::new(r#"(?i)class\s*=\s*["']([^"']*)["']"#).unwrap())
+}
+
+fn mustache_re() -> &'static Regex {
+    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\{\{([^}]+)\}\}").unwrap())
+}
+
 /// 从 `templates.config` protobuf 取出 qfmt（字段 1）与 afmt（字段 2）。
 /// 返回 (qfmt, afmt, parsed)：`parsed=false` 表示没解析到两个 format 字段（可能不是标准 protobuf）。
 pub fn template_formats(config: &[u8]) -> (String, String, bool) {
@@ -154,10 +164,30 @@ pub fn template_formats(config: &[u8]) -> (String, String, bool) {
     )
 }
 
+fn sheet_sides_from(q: &str, a: &str, parsed: bool, config: &[u8]) -> (bool, bool) {
+    if parsed && (q.contains("{{") || a.contains("{{")) {
+        return (html_has_sheet(q), html_has_sheet(a));
+    }
+    // 非 protobuf（旧版 JSON 文本等）：反转义引号后再判断
+    let text = String::from_utf8_lossy(config).replace("\\\"", "\"");
+    let loose = html_has_sheet(&text);
+    (loose, loose)
+}
+
+/// 一次解析 protobuf 同时返回 (qfmt, afmt, q_sheet, a_sheet)，供批量加载类型信息时避免二次解析。
+pub fn parse_template_full(config: &[u8]) -> (String, String, bool, bool) {
+    let (q, a, parsed) = template_formats(config);
+    let (qs, as_) = sheet_sides_from(&q, &a, parsed, config);
+    (q, a, qs, as_)
+}
+
 /// 模板 HTML 是否用 `<div class="sheet">` 双卡容器。
 pub fn html_has_sheet(html: &str) -> bool {
+    if !html.to_lowercase().contains("sheet") {
+        return false;
+    }
     // 逐 class= 值判断是否包含独立单词 sheet（不把正文里的 “sheet” 字样算作容器）
-    for cap in Regex::new(r#"(?i)class\s*=\s*["']([^"']*)["']"#).unwrap().captures_iter(html) {
+    for cap in sheet_re().captures_iter(html) {
         if cap[1].split_whitespace().any(|t| t.eq_ignore_ascii_case("sheet")) {
             return true;
         }
@@ -169,13 +199,7 @@ pub fn html_has_sheet(html: &str) -> bool {
 /// 无法解析 protobuf（旧数据/非标准）时退回「整个 config 字节含独立单词 sheet」的宽松兜底，两侧都取同一结果。
 pub fn template_sheet_sides(config: &[u8]) -> (bool, bool) {
     let (q, a, parsed) = template_formats(config);
-    if parsed && (q.contains("{{") || a.contains("{{")) {
-        return (html_has_sheet(&q), html_has_sheet(&a));
-    }
-    // 非 protobuf（旧版 JSON 文本等）：反转义引号后再判断
-    let text = String::from_utf8_lossy(config).replace("\\\"", "\"");
-    let loose = html_has_sheet(&text);
-    (loose, loose)
+    sheet_sides_from(&q, &a, parsed, config)
 }
 
 /// 兼容旧接口：模板是否含 `sheet` 容器（题面或答案任一侧）。
@@ -184,36 +208,48 @@ pub fn template_config_has_sheet(config: &[u8]) -> bool {
     q || a
 }
 
-/// 模板里引用了、但类型字段列表里不存在的字段（Anki 会渲染为空 → 需要条件块简化或修复）。
-pub fn template_missing_fields(templates: &[(String, String)], fields: &[String]) -> Vec<String> {
-    let re = Regex::new(r"\{\{([^}]+)\}\}").unwrap();
+fn missing_fields_in_texts<'a, I>(texts: I, fields: &[String]) -> Vec<String>
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    use std::collections::HashSet;
+    let re = mustache_re();
+    let field_set: HashSet<&str> = fields.iter().map(|f| f.as_str()).collect();
     let mut out: Vec<String> = Vec::new();
+    let mut seen_out: HashSet<String> = HashSet::new();
     let builtin = ["frontside", "tags", "subset", "card", "type", "deck", "c", "nc"];
-    for (q, a) in templates {
-        for text in [q, a] {
-            for cap in re.captures_iter(text) {
-                let raw = cap[1].trim();
-                let raw = raw.trim_start_matches(|c| c == '#' || c == '^' || c == '/').trim();
-                if raw.starts_with('=') || raw.starts_with('!') {
-                    continue;
-                }
-                let field = match raw.split_once(':') {
-                    Some((_, rest)) => rest.trim(),
-                    None => raw,
-                };
-                if field.is_empty() || field.contains(' ') {
-                    continue;
-                }
-                if builtin.iter().any(|b| b.eq_ignore_ascii_case(field)) {
-                    continue;
-                }
-                if !fields.iter().any(|f| f == field) && !out.iter().any(|x| x == field) {
-                    out.push(field.to_string());
-                }
+    for text in texts {
+        for cap in re.captures_iter(text) {
+            let raw = cap[1].trim();
+            let raw = raw.trim_start_matches(|c| c == '#' || c == '^' || c == '/').trim();
+            if raw.starts_with('=') || raw.starts_with('!') {
+                continue;
+            }
+            let field = match raw.split_once(':') {
+                Some((_, rest)) => rest.trim(),
+                None => raw,
+            };
+            if field.is_empty() || field.contains(' ') {
+                continue;
+            }
+            if builtin.iter().any(|b| b.eq_ignore_ascii_case(field)) {
+                continue;
+            }
+            if !field_set.contains(field) && !seen_out.contains(field) {
+                seen_out.insert(field.to_string());
+                out.push(field.to_string());
             }
         }
     }
     out
+}
+
+/// 模板里引用了、但类型字段列表里不存在的字段（Anki 会渲染为空 → 需要条件块简化或修复）。
+pub fn template_missing_fields(templates: &[(String, String)], fields: &[String]) -> Vec<String> {
+    missing_fields_in_texts(
+        templates.iter().flat_map(|(q, a)| [q.as_str(), a.as_str()]),
+        fields,
+    )
 }
 
 /// 一个笔记类型的静态信息（来自集合快照）。
@@ -240,8 +276,10 @@ impl TypeInfo {
     }
     /// 模板引用但类型里不存在的字段
     pub fn missing_template_fields(&self) -> Vec<String> {
-        let t: Vec<(String, String)> = self.templates.iter().map(|(_, _, q, a)| (q.clone(), a.clone())).collect();
-        template_missing_fields(&t, &self.fields)
+        missing_fields_in_texts(
+            self.templates.iter().flat_map(|(_, _, q, a)| [q.as_str(), a.as_str()]),
+            &self.fields,
+        )
     }
 }
 

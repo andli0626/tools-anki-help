@@ -9,7 +9,7 @@ use crate::styles::assets;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use tauri::{AppHandle, Emitter};
 
 pub const EVENT_PROGRESS: &str = "style://progress";
@@ -221,15 +221,6 @@ pub async fn live_registry() -> Result<HashMap<String, i64>, String> {
 
 async fn live_call(action: &str, params: Value) -> Result<Value, String> {
     anki::ac(action, params).await
-}
-
-async fn update_model_css(name: &str, css: &str) -> Result<(), String> {
-    live_call(
-        "updateModelStyling",
-        serde_json::json!({ "model": { "name": name, "css": css } }),
-    )
-    .await
-    .map(|_| ())
 }
 
 /// 读取快照中的 (scm, notes 行数, cards 行数)。
@@ -474,75 +465,42 @@ pub async fn execute(app: Option<&AppHandle>, req: &ApplyReq) -> Result<ApplyRes
         }
     }
 
-    // ---------- 6) 写入（每批最多 15 个类型，逐条 updateModelStyling） ----------
+    // ---------- 6) 写入（AnkiConnect multi 批量发送 + 失败逐项重试与自动修复） ----------
     let total = changed.len();
+    let css_items: Vec<(String, String)> = changed
+        .iter()
+        .filter(|p| p.css_changed)
+        .map(|p| (p.name.clone(), target_css.clone()))
+        .collect();
+    let repair_empty_names: std::collections::HashSet<String> = changed
+        .iter()
+        .filter(|p| p.scope_notes == 0)
+        .map(|p| p.name.clone())
+        .collect();
+    emit_progress(app, "write", 0, total, &format!("批量写入 CSS（{} 个类型）…", css_items.len()));
+    let css_errs = crate::styles::template_ops::write_css_batch(&css_items, &repair_empty_names).await;
+
+    let tpl_items: Vec<(String, Vec<(String, String, String)>)> = changed
+        .iter()
+        .filter(|p| p.template_changed)
+        .filter_map(|p| p.desired_templates.as_ref().map(|d| (p.name.clone(), d.clone())))
+        .collect();
+    emit_progress(app, "write", 0, total, &format!("批量写入模板（{} 个类型）…", tpl_items.len()));
+    let tpl_errs = crate::styles::template_ops::write_templates_batch(&tpl_items).await;
+
     let mut written = 0usize;
     let mut failed: Vec<FailedType> = Vec::new();
-    for (i, p) in changed.iter().enumerate() {
-        emit_progress(
-            app,
-            "write",
-            i,
-            total,
-            &format!("正在替换 {} / {}：{}", i + 1, total, p.name),
-        );
-        let mut last_err = String::new();
-        let mut css_ok = !p.css_changed;
-        if p.css_changed {
-            for attempt in 0..2 {
-                match update_model_css(&p.name, &target_css).await {
-                    Ok(()) => {
-                        css_ok = true;
-                        break;
-                    }
-                    Err(e) => {
-                        last_err = e;
-                        if attempt == 0 {
-                            tokio::time::sleep(Duration::from_millis(250)).await;
-                        }
-                    }
-                }
-            }
-            if !css_ok {
-                // 空类型模板本身不合法（多个模板完全相同）时 Anki 会拒绝写入 CSS：
-                // 自动按字段适配为合法双卡模板（重复模板改为反向）后再写一次 CSS。
-                if p.scope_notes == 0 && (last_err.contains("内容模板") || last_err.contains("模板")) {
-                    match crate::styles::template_ops::repair_invalid_empty_template(&p.name, &target_css).await {
-                        Ok(_) => {
-                            css_ok = true;
-                            last_err.clear();
-                        }
-                        Err(e) => last_err = format!("{last_err}；自动修复模板失败：{e}"),
-                    }
-                }
-            }
+    for p in &changed {
+        let css_ok = !p.css_changed || !css_errs.contains_key(&p.name);
+        let tpl_needed = p.template_changed && p.desired_templates.is_some();
+        let tpl_ok = !tpl_needed || !tpl_errs.contains_key(&p.name);
+        if tpl_ok && tpl_needed {
+            result.template_written += 1;
         }
-        // 模板变更：删除按钮注入或关闭后清理（失败按类型记录）
-        let mut tpl_ok = !p.template_changed;
-        if p.template_changed {
-            if let Some(desired) = &p.desired_templates {
-                for attempt in 0..2 {
-                    match crate::styles::template_ops::update_model_templates(&p.name, desired).await {
-                        Ok(()) => {
-                            tpl_ok = true;
-                            result.template_written += 1;
-                            break;
-                        }
-                        Err(e) => {
-                            last_err = if last_err.is_empty() {
-                                format!("模板写入失败：{e}")
-                            } else {
-                                format!("{last_err}；模板写入失败：{e}")
-                            };
-                            if attempt == 0 {
-                                tokio::time::sleep(Duration::from_millis(250)).await;
-                            }
-                        }
-                    }
-                }
-            } else {
-                tpl_ok = true;
-            }
+        let mut last_err = css_errs.get(&p.name).cloned().unwrap_or_default();
+        if let Some(te) = tpl_errs.get(&p.name).filter(|_| tpl_needed) {
+            let msg = format!("模板写入失败：{te}");
+            last_err = if last_err.is_empty() { msg } else { format!("{last_err}；{msg}") };
         }
         if css_ok && tpl_ok {
             written += 1;
@@ -552,19 +510,22 @@ pub async fn execute(app: Option<&AppHandle>, req: &ApplyReq) -> Result<ApplyRes
                 error: last_err,
             });
         }
-        if (i + 1) % 15 == 0 {
-            tokio::time::sleep(Duration::from_millis(40)).await;
-        }
     }
     emit_progress(app, "write", total, total, "写入完成，回读校验中…");
     result.verify_checked = total;
 
-    // ---------- 7) 回读校验：逐类型比对 CSS、核对 scm 与 notes/cards 行数 ----------
+    // ---------- 7) 回读校验：强制全新快照（失效缓存），逐类型比对 CSS、核对 scm 与 notes/cards 行数 ----------
     emit_progress(app, "verify", 0, total, "回读集合校验样式与 scm…");
-    let snap2 = crate::collection::snapshot()?;
-    let after_types = scope::load_type_infos(&snap2.conn)?;
-    let (scm_after, notes_after, cards_after) = read_col_stats(&snap2.conn);
-    drop(snap2);
+    let (after_types, (scm_after, notes_after, cards_after)) =
+        tauri::async_runtime::spawn_blocking(|| -> Result<_, String> {
+            crate::collection::invalidate_snapshot_cache();
+            let snap2 = crate::collection::snapshot_fresh()?;
+            let t = scope::load_type_infos(&snap2.conn)?;
+            let s = read_col_stats(&snap2.conn);
+            Ok((t, s))
+        })
+        .await
+        .map_err(|e| e.to_string())??;
     let after_map: HashMap<&str, &TypeInfo> = after_types.iter().map(|t| (t.name.as_str(), t)).collect();
     let mut mismatched: Vec<String> = Vec::new();
     for p in &changed {

@@ -639,13 +639,17 @@ pub async fn classify_preview(req: PreviewRequest) -> Result<PreviewSummary, Str
 }
 
 #[tauri::command]
-pub fn classify_job_rows(job_id: String, filter: RowFilter) -> Result<RowPage, String> {
-    engine::job_rows(&job_id, filter)
+pub async fn classify_job_rows(job_id: String, filter: RowFilter) -> Result<RowPage, String> {
+    tauri::async_runtime::spawn_blocking(move || engine::job_rows(&job_id, filter))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn classify_job_entries(job_id: String) -> Result<Vec<PlanRow>, String> {
-    engine::job_entries(&job_id)
+pub async fn classify_job_entries(job_id: String) -> Result<Vec<PlanRow>, String> {
+    tauri::async_runtime::spawn_blocking(move || engine::job_entries(&job_id))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -698,13 +702,17 @@ pub async fn classify_rollback(
 }
 
 #[tauri::command]
-pub fn classify_history() -> Result<Vec<RunRecord>, String> {
-    apply::history()
+pub async fn classify_history() -> Result<Vec<RunRecord>, String> {
+    tauri::async_runtime::spawn_blocking(apply::history)
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn classify_ledger_stats() -> Result<LedgerStats, String> {
-    ledger::stats()
+pub async fn classify_ledger_stats() -> Result<LedgerStats, String> {
+    tauri::async_runtime::spawn_blocking(ledger::stats)
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 /// 把所有有卡笔记的当前牌组记录为手动基线（覆盖旧台账）。
@@ -731,8 +739,10 @@ pub fn classify_config_set(config: ClassifyConfig) -> Result<ClassifyConfig, Str
 }
 
 #[tauri::command]
-pub fn classify_ledger_list(filter: LedgerFilter) -> Result<LedgerPage, String> {
-    ledger::list(filter)
+pub async fn classify_ledger_list(filter: LedgerFilter) -> Result<LedgerPage, String> {
+    tauri::async_runtime::spawn_blocking(move || ledger::list(filter))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

@@ -34,31 +34,49 @@ fn ledger_path() -> PathBuf {
     super::rules::classify_dir().join("state.db")
 }
 
+fn sha_hex_prefix24(digest: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut s = String::with_capacity(24);
+    for b in &digest[..12] {
+        s.push(HEX[(b >> 4) as usize] as char);
+        s.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    s
+}
+
 pub(crate) fn card_sig(cards: &[(i64, i64)]) -> String {
     use sha2::{Digest, Sha256};
-    let mut v: Vec<(i64, i64)> = cards.to_vec();
-    v.sort_unstable();
+    use std::fmt::Write;
+    let sorted_inline = cards.windows(2).all(|w| w[0] <= w[1]);
+    let mut owned: Vec<(i64, i64)> = Vec::new();
+    let slice: &[(i64, i64)] = if sorted_inline {
+        cards
+    } else {
+        owned.extend_from_slice(cards);
+        owned.sort_unstable();
+        &owned
+    };
     let mut h = Sha256::new();
-    for (cid, did) in v {
-        h.update(cid.to_string().as_bytes());
-        h.update(b":");
-        h.update(did.to_string().as_bytes());
-        h.update(b",");
+    let mut buf = String::with_capacity(40);
+    for (cid, did) in slice {
+        buf.clear();
+        let _ = write!(buf, "{}:{},", cid, did);
+        h.update(buf.as_bytes());
     }
-    let hex = format!("{:x}", h.finalize());
-    hex[..24].to_string()
+    sha_hex_prefix24(&h.finalize())
 }
 
 pub(crate) fn content_hash(mid: i64, tags: &str, flds: &str) -> String {
     use sha2::{Digest, Sha256};
+    use std::fmt::Write;
     let mut h = Sha256::new();
-    h.update(mid.to_string().as_bytes());
-    h.update(b"\x1f");
+    let mut buf = String::with_capacity(24);
+    let _ = write!(buf, "{}\u{1f}", mid);
+    h.update(buf.as_bytes());
     h.update(tags.as_bytes());
     h.update(b"\x1f");
     h.update(flds.as_bytes());
-    let hex = format!("{:x}", h.finalize());
-    hex[..24].to_string()
+    sha_hex_prefix24(&h.finalize())
 }
 
 const SCHEMA_SQL: &str = "
@@ -580,8 +598,38 @@ pub(crate) fn delete_run(run_id: &str) -> Result<usize, String> {
     Ok(n1.max(n2))
 }
 
+fn write_baseline_note(
+    ins: &mut rusqlite::Statement<'_>,
+    legacy: &mut rusqlite::Statement<'_>,
+    nid: i64,
+    cards: &[(i64, i64)],
+    ui_by_did: &HashMap<i64, String>,
+    now: &str,
+) -> Result<(), String> {
+    if nid < 0 || cards.is_empty() {
+        return Ok(());
+    }
+    // 与预览口径一致：首卡（最小 cid）决定当前牌组
+    let first_did = cards.iter().min_by_key(|x| x.0).map(|x| x.1).unwrap_or(0);
+    let deck = ui_by_did.get(&first_did).cloned().unwrap_or_else(|| "(未知牌组)".into());
+    let sig = card_sig(cards);
+    ins.execute(params![nid, sig, deck, KIND_MANUAL_CONFIRMED, now])
+        .map_err(|e| format!("写入分类台账失败：{e}"))?;
+    legacy
+        .execute(params![nid, deck, LEGACY_KIND_BASELINE, now])
+        .map_err(|e| format!("写入分类台账失败：{e}"))?;
+    Ok(())
+}
+
 /// 把所有有卡笔记的当前位置 / 卡片映射摘要写入台账，并全部锁定为「人工确认」（覆盖整张台账）。
+/// 边流式扫描快照边在单个事务内写入，不再把 26 万条 `(nid, deck, sig)` 全部攒进内存 Vec 后再统一插入。
 pub(crate) fn snapshot_baseline() -> Result<super::LedgerStats, String> {
+    let mut conn = open()?;
+    let now = now_iso();
+    // 覆盖前留一份上一版台账备份（best-effort，不阻塞）
+    if ledger_path().exists() {
+        let _ = fs::copy(ledger_path(), ledger_path().with_extension(format!("db.bak-{}", super::now_stamp())));
+    }
     let snap = collection::snapshot()?;
     let deck_db = collection::deck_map(&snap)?;
     let ui_by_did: HashMap<i64, String> = deck_db
@@ -593,40 +641,7 @@ pub(crate) fn snapshot_baseline() -> Result<super::LedgerStats, String> {
         .prepare("SELECT n.id, c.id, c.did FROM notes n JOIN cards c ON c.nid = n.id ORDER BY n.id, c.id")
         .map_err(|e| e.to_string())?;
     let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
-    let mut pairs: Vec<(i64, String, String)> = Vec::new();
-    let mut cur_nid = -1i64;
-    let mut cards: Vec<(i64, i64)> = Vec::new();
-    let mut flush = |nid: i64, cards: &mut Vec<(i64, i64)>, pairs: &mut Vec<(i64, String, String)>| {
-        if nid >= 0 && !cards.is_empty() {
-            let first_did = cards.iter().map(|x| x.1).min().unwrap_or(0);
-            // 与预览口径一致：首卡（最小 cid）决定当前牌组
-            let first_cid = cards.iter().map(|x| x.0).min().unwrap_or(0);
-            let first_did = cards.iter().find(|x| x.0 == first_cid).map(|x| x.1).unwrap_or(first_did);
-            let deck = ui_by_did.get(&first_did).cloned().unwrap_or_else(|| "(未知牌组)".into());
-            pairs.push((nid, deck, card_sig(cards)));
-        }
-        cards.clear();
-    };
-    while let Some(r) = rows.next().map_err(|e| e.to_string())? {
-        let nid: i64 = r.get(0).map_err(|e| e.to_string())?;
-        let cid: i64 = r.get(1).map_err(|e| e.to_string())?;
-        let did: i64 = r.get(2).map_err(|e| e.to_string())?;
-        if nid != cur_nid {
-            flush(cur_nid, &mut cards, &mut pairs);
-            cur_nid = nid;
-        }
-        cards.push((cid, did));
-    }
-    flush(cur_nid, &mut cards, &mut pairs);
-    drop(rows);
-    drop(stmt);
 
-    let mut conn = open()?;
-    let now = now_iso();
-    // 覆盖前留一份上一版台账备份（best-effort，不阻塞）
-    if ledger_path().exists() {
-        let _ = fs::copy(ledger_path(), ledger_path().with_extension(format!("db.bak-{}", super::now_stamp())));
-    }
     let tx = conn.transaction().map_err(|e| format!("写入分类台账失败：{e}"))?;
     tx.execute("DELETE FROM placement_ledger", []).map_err(|e| format!("清空旧台账失败：{e}"))?;
     tx.execute("DELETE FROM ledger", []).map_err(|e| format!("清空旧台账失败：{e}"))?;
@@ -640,13 +655,21 @@ pub(crate) fn snapshot_baseline() -> Result<super::LedgerStats, String> {
         let mut legacy = tx
             .prepare("INSERT INTO ledger (nid, deck, kind, run_id, updated_at) VALUES (?1, ?2, ?3, '', ?4)")
             .map_err(|e| format!("写入分类台账失败：{e}"))?;
-        for (nid, deck, sig) in &pairs {
-            ins.execute(params![nid, sig, deck, KIND_MANUAL_CONFIRMED, now])
-                .map_err(|e| format!("写入分类台账失败：{e}"))?;
-            legacy
-                .execute(params![nid, deck, LEGACY_KIND_BASELINE, now])
-                .map_err(|e| format!("写入分类台账失败：{e}"))?;
+
+        let mut cur_nid = -1i64;
+        let mut cards: Vec<(i64, i64)> = Vec::with_capacity(8);
+        while let Some(r) = rows.next().map_err(|e| e.to_string())? {
+            let nid: i64 = r.get(0).map_err(|e| e.to_string())?;
+            let cid: i64 = r.get(1).map_err(|e| e.to_string())?;
+            let did: i64 = r.get(2).map_err(|e| e.to_string())?;
+            if nid != cur_nid {
+                write_baseline_note(&mut ins, &mut legacy, cur_nid, &cards, &ui_by_did, &now)?;
+                cards.clear();
+                cur_nid = nid;
+            }
+            cards.push((cid, did));
         }
+        write_baseline_note(&mut ins, &mut legacy, cur_nid, &cards, &ui_by_did, &now)?;
     }
     tx.commit().map_err(|e| format!("提交分类台账失败：{e}"))?;
     drop(conn);
@@ -791,7 +814,10 @@ pub(crate) fn lock_external_moves() -> Result<super::LedgerMutationResult, Strin
     let mut cards_by_nid: HashMap<i64, Vec<(i64, i64)>> = HashMap::new();
     for row in rows {
         let (nid, cid, did) = row.map_err(|e| e.to_string())?;
-        cards_by_nid.entry(nid).or_default().push((cid, did));
+        // 只为台账中记录的笔记建卡列表，避免给全库 26.8 万张卡逐笔记分配 Vec。
+        if placements.contains_key(&nid) {
+            cards_by_nid.entry(nid).or_default().push((cid, did));
+        }
     }
     let mut updates: Vec<(i64, String, String)> = Vec::new();
     for (nid, p) in &placements {
@@ -876,6 +902,16 @@ mod tests {
         assert_eq!(a, b);
         assert_ne!(a, card_sig(&[(1, 10), (2, 11)]));
         assert_ne!(card_sig(&[(1, 10)]), card_sig(&[(1, 10), (2, 10)]));
+    }
+
+    #[test]
+    fn hash_hex_encoding_matches_format_hex_prefix() {
+        use sha2::{Digest, Sha256};
+        let h: [u8; 32] = Sha256::digest(b"anki-hub").into();
+        let expected: String = h.iter().map(|b| format!("{:02x}", b)).collect();
+        assert_eq!(sha_hex_prefix24(&h), &expected[..24]);
+        assert_eq!(card_sig(&[(10, 20), (30, 40)]).len(), 24);
+        assert_eq!(content_hash(123, " a b ", "问题\u{1f}答案").len(), 24);
     }
 
     fn with_temp_settings<T>(tag: &str, f: impl FnOnce(&std::path::Path) -> T) -> T {
