@@ -380,6 +380,13 @@ body{
 .ta-exact b{color:#0b4f9e}
 .ta-scope-empty-hint{font-size:calc(10.5px * var(--fs-scale, 1));color:var(--text-3)}
 .ta-scope-box .sf-chips{max-height:72px;overflow-y:auto}
+.ta-today-box{margin-top:10px}
+.ta-today-box .today-in{width:64px}
+.ta-today-box .today-split b{color:#0b4f9e;font-variant-numeric:tabular-nums}
+.ta-follow-tip{flex:none;font-size:calc(10px * var(--fs-scale, 1));color:var(--text-3)}
+.ta-quick-chips{display:flex;gap:5px;margin-left:2px}
+.ta-quick-chips .btn.chip{height:26px;padding:0 8px;font-size:calc(10.5px * var(--fs-scale, 1));border-radius:99px;background:rgba(255,255,255,.6)}
+.ta-quick-chips .btn.chip.on{background:rgba(10,132,255,.12);border-color:rgba(10,132,255,.4);color:#0057c2;font-weight:600}
 .status-side .op .s{line-height:1.45}
 /* 状态设置信息密度收紧（随机排期展开后同样生效），保证 1280×860 一屏不滚动 */
 .status-page .page-hd{margin-bottom:10px}

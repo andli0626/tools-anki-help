@@ -1277,16 +1277,30 @@ fn parse_today_added_scope(scope: Option<&str>, decks: &[String]) -> Result<bool
     }
 }
 
-/// 只读查询当前目标范围下的今日新增卡片数（Anki 搜索 `added:1 -is:suspended -is:buried`），供前端徽标与预估精确显示。
+/// 只读查询当前目标范围下的今日新增卡片数，供前端徽标与预估精确显示。
+/// `pool`：`None` / `"all"` 为全部今日新增（`added:1 -is:suspended -is:buried`）；
+/// `"future_review"` 为「今日新增中当前未来到期的复习卡」（用于从今日新增生成今日复习的可抽池预估）。
 #[tauri::command]
-pub async fn find_today_added_count(decks: Option<Vec<String>>) -> Result<usize, String> {
+pub async fn find_today_added_count(
+    decks: Option<Vec<String>>,
+    pool: Option<String>,
+) -> Result<usize, String> {
     let list = decks.unwrap_or_default();
     let cleaned: Vec<String> = list
         .into_iter()
         .map(|d| d.trim().trim_end_matches("::").to_string())
         .filter(|d| !d.is_empty())
         .collect();
-    let query = filter_query(&cleaned, Filter::TodayAdded);
+    let from_today_added_pool = match pool.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        None | Some("all") => false,
+        Some("future_review") => true,
+        Some(other) => return Err(format!("未知的今日新增计数口径：{other}")),
+    };
+    let query = if from_today_added_pool {
+        today_added_draw_pool_query(&cleaned)
+    } else {
+        filter_query(&cleaned, Filter::TodayAdded)
+    };
     let ids = find_ids(&query).await?;
     Ok(ids.len())
 }
@@ -1323,21 +1337,49 @@ pub async fn draw_today(
     decks: Vec<String>,
     count: Option<u32>,
     per_deck: Option<bool>,
+    from_today_added: Option<bool>,
+    today_added_scope: Option<String>,
 ) -> Result<RunResult, String> {
-    if decks.is_empty() {
-        return Err("请选择今日复习目标牌组".into());
-    }
+    let from_ta = from_today_added.unwrap_or(false);
     let count = count.unwrap_or(100);
     // 校验放在备份与任何写操作之前：非法输入不备份、不动卡。
     validate_draw_today_count(count)?;
-    let per_deck = per_deck.unwrap_or(false);
-    let deck_total = decks.len();
+    let (core_decks, pool, per_deck, scope) = if from_ta {
+        // 从今日新增生成今日复习：复用今日新增范围规则（all 全库 / custom 目标牌组），合并池随机抽取。
+        let ta_all = parse_today_added_scope(today_added_scope.as_deref(), &decks)?;
+        let core = if ta_all { Vec::new() } else { decks.clone() };
+        let scope = if ta_all {
+            format!("全部今日卡片（全库）· 今日新增未到期复习卡 · 固定抽取 {count} 张")
+        } else {
+            format!("目标牌组 {} 个 · 今日新增未到期复习卡 · 固定抽取 {count} 张", core.len())
+        };
+        (core, DrawPool::TodayAddedFutureReview, false, scope)
+    } else {
+        if decks.is_empty() {
+            return Err("请选择今日复习目标牌组".into());
+        }
+        let per_deck = per_deck.unwrap_or(false);
+        let deck_total = decks.len();
+        let scope = if per_deck {
+            format!("一级牌组 {deck_total} 个 · 全部复习卡 · 每组固定新增 {count} 张")
+        } else {
+            format!("目标牌组 {deck_total} 个 · 全部复习卡 · 固定新增 {count} 张")
+        };
+        (decks, DrawPool::ReviewFuture, per_deck, scope)
+    };
     let backup = make_backup().await?;
     let mut progress = |done: usize, total: usize, failed: usize| {
         emit_progress(&app, done, total, failed);
     };
-    let result =
-        run_draw_today_core(decks, count as usize, per_deck, &mut progress).await?;
+    let result = run_draw_today_pool_core(
+        core_decks,
+        count as usize,
+        per_deck,
+        pool,
+        &mut progress,
+    )
+    .await?;
+    collection::invalidate_snapshot_cache();
     let _ = app.emit("deck-refresh", json!({}));
     let mut detail = format!(
         "成功 {} / 失败 {} · 实际可抽 {} · 备份 {}",
@@ -1347,13 +1389,30 @@ pub async fn draw_today(
         detail.push_str(" · ");
         detail.push_str(e);
     }
-    let scope = if per_deck {
-        format!("一级牌组 {deck_total} 个 · 全部复习卡 · 每组固定新增 {count} 张")
-    } else {
-        format!("目标牌组 {deck_total} 个 · 全部复习卡 · 固定新增 {count} 张")
-    };
-    write_log("生成今日复习卡片", &scope, result.done as i64, &detail);
+    let action = if from_ta { "生成今日复习卡片（今日新增）" } else { "生成今日复习卡片" };
+    write_log(action, &scope, result.done as i64, &detail);
     Ok(result)
+}
+
+/// 今日新增卡中「当前未来到期的复习卡」抽取池查询：`added:1` 排除暂停/埋藏 + `is:review -is:learn -is:due`。
+/// 不抽今天已到期的卡（重复排期无意义），也不把 `is:new` 未学习新卡强制转为复习卡（setDueDate 会改类型/初始间隔）。
+fn today_added_draw_pool_query(decks: &[String]) -> String {
+    format!("{} is:review -is:learn -is:due", filter_query(decks, Filter::TodayAdded))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum DrawPool {
+    ReviewFuture,
+    TodayAddedFutureReview,
+}
+
+impl DrawPool {
+    fn query(self, decks: &[String]) -> String {
+        match self {
+            DrawPool::ReviewFuture => filter_query(decks, Filter::ReviewFuture),
+            DrawPool::TodayAddedFutureReview => today_added_draw_pool_query(decks),
+        }
+    }
 }
 
 /// 生成今日复习卡片核心。
@@ -1368,7 +1427,20 @@ async fn run_draw_today_core<F>(
 where
     F: FnMut(usize, usize, usize) + Send,
 {
-    let query = filter_query(&decks, Filter::ReviewFuture);
+    run_draw_today_pool_core(decks, count, per_deck, DrawPool::ReviewFuture, progress).await
+}
+
+async fn run_draw_today_pool_core<F>(
+    decks: Vec<String>,
+    count: usize,
+    per_deck: bool,
+    pool: DrawPool,
+    progress: &mut F,
+) -> Result<RunResult, String>
+where
+    F: FnMut(usize, usize, usize) + Send,
+{
+    let query = pool.query(&decks);
     let seed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)
@@ -1378,7 +1450,7 @@ where
         let mut picked: Vec<i64> = Vec::new();
         let mut seen = std::collections::BTreeSet::new();
         for (idx, deck) in decks.iter().enumerate() {
-            let q = filter_query(std::slice::from_ref(deck), Filter::ReviewFuture);
+            let q = pool.query(std::slice::from_ref(deck));
             let ids = find_ids(&q).await?;
             matched += ids.len();
             if ids.is_empty() {
@@ -3473,7 +3545,7 @@ mod tests {
             let rev0 = reviewed_today().await;
 
             // —— 场景 A：custom 选父牌组 d1（含子牌组 d2），保留间隔、均匀随机 2–12 ——
-            let cnt_custom = find_today_added_count(Some(vec![d1.clone()])).await.unwrap();
+            let cnt_custom = find_today_added_count(Some(vec![d1.clone()]), None).await.unwrap();
             if cnt_custom != 22 {
                 errs.push(format!("custom 精确计数应为 22（不含暂停卡），实际 {cnt_custom}"));
             }
@@ -3552,7 +3624,7 @@ mod tests {
             println!("今日新增 E2E 均衡+重置 2–12 分布: {day_counts:?}");
 
             // —— 场景 C：all 模式只读计数与 Anki 原生搜索一致（只读不写）——
-            let cnt_all = find_today_added_count(None).await.unwrap();
+            let cnt_all = find_today_added_count(None, None).await.unwrap();
             let raw_all = find_ids("added:1 -is:suspended -is:buried").await.unwrap().len();
             if cnt_all != raw_all {
                 errs.push(format!("全库只读计数不一致: find_today_added_count={cnt_all} vs Anki={raw_all}"));
@@ -3570,6 +3642,180 @@ mod tests {
 
             assert!(errs.is_empty(), "今日新增 E2E 失败项：\n{}", errs.join("\n"));
             println!("e2e_today_added_spread_live_ankiconnect 全部通过，临时牌组已清理");
+        });
+    }
+
+    #[test]
+    fn today_added_draw_pool_query_scopes_and_excludes_due_and_inactive() {
+        let all = today_added_draw_pool_query(&[]);
+        assert_eq!(
+            all,
+            "added:1 -is:suspended -is:buried is:review -is:learn -is:due"
+        );
+        assert!(!all.contains("()"));
+        assert!(!all.contains("is:new"));
+
+        let custom = today_added_draw_pool_query(&["英语".to_string(), "英语::听力".to_string()]);
+        assert!(custom.starts_with("(deck:\"英语\") added:1 -is:suspended -is:buried is:review -is:learn -is:due"), "查询应为 {custom}");
+        assert!(!custom.contains("英语::听力"));
+        // 无顶层 or，追加括号拼接 cid 也安全
+        let legacy = DrawPool::ReviewFuture.query(&["英语".to_string()]);
+        assert_eq!(legacy, filter_query(&["英语".to_string()], Filter::ReviewFuture));
+    }
+
+    /// 真机端到端（需本机 Anki + AnkiConnect 8765，手动触发）：
+    /// `cargo test e2e_draw_today_from_today_added_live_ankiconnect -- --ignored --nocapture`
+    /// 只在 `_AI测试::今日新增抽卡E2E*` 临时牌组内操作，结束后删除；全库抽取池只做只读计数核验，绝不全库写。
+    #[test]
+    #[ignore = "需要本机 Anki + AnkiConnect；使用临时牌组"]
+    fn e2e_draw_today_from_today_added_live_ankiconnect() {
+        tauri::async_runtime::block_on(async {
+            let base = "_AI测试::今日新增抽卡E2E";
+            let d1 = format!("{base}-a");
+            let d2 = format!("{base}-b");
+            let d_other = format!("{base}-c");
+            let all_decks = vec![d1.clone(), d2.clone(), d_other.clone()];
+            let _ = ac("createDeck", json!({"deck": base})).await;
+            for d in &all_decks {
+                ac("createDeck", json!({"deck": d})).await.unwrap();
+            }
+
+            async fn add_cards(deck: &str, prefix: &str, n: usize) -> Vec<i64> {
+                let tag = format!("e2e_tadraw_{prefix}");
+                let notes: Vec<Value> = (0..n)
+                    .map(|i| {
+                        json!({
+                            "deckName": deck, "modelName": "Basic",
+                            "fields": {"Front": format!("tad-{prefix}-{i}"), "Back": "e2e"},
+                            "tags": [tag.clone()]
+                        })
+                    })
+                    .collect();
+                let r = ac("addNotes", json!({"notes": notes})).await.unwrap();
+                assert_eq!(r.as_array().map(|a| a.len()).unwrap_or(0), n);
+                find_ids(&format!("tag:{tag}")).await.unwrap()
+            }
+            async fn set_due(cards: &[i64], days: &str) {
+                let ok = ac("setDueDate", json!({"cards": cards, "days": days})).await.unwrap();
+                assert_eq!(ok.as_bool(), Some(true), "setDueDate({days}) 失败");
+            }
+            async fn infos(cids: &[i64]) -> std::collections::BTreeMap<i64, Value> {
+                let v = ac("cardsInfo", json!({"cards": cids})).await.unwrap();
+                v.as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|c| (c["cardId"].as_i64().unwrap(), c.clone()))
+                    .collect()
+            }
+            async fn reviewed_today() -> Option<i64> {
+                ac("getNumCardsReviewedToday", json!({})).await.ok()?.as_i64()
+            }
+
+            // d1：12 张未来到期今日新增复习卡（ivl=25）+ 3 张今天已到期的今日新增复习卡
+            let c1_fut = add_cards(&d1, "d1fut", 12).await;
+            for cid in &c1_fut { set_due(&[*cid], "25!").await; }
+            let c1_due = add_cards(&d1, "d1due", 3).await;
+            set_due(&c1_due, "0!").await;
+            // d2：8 张未来到期今日新增复习卡（ivl=40）+ 2 张暂停未来复习卡
+            let c2_fut = add_cards(&d2, "d2fut", 8).await;
+            for cid in &c2_fut { set_due(&[*cid], "40!").await; }
+            let c2_susp = add_cards(&d2, "d2susp", 2).await;
+            set_due(&c2_susp, "40!").await;
+            ac("suspend", json!({"cards": c2_susp})).await.unwrap();
+            // d_other：5 张未来到期今日新增复习卡（非目标牌组对照）
+            let c_other = add_cards(&d_other, "other", 5).await;
+            for cid in &c_other { set_due(&[*cid], "30!").await; }
+
+            // 探针求今日序号
+            let probe = format!("{base}-probe");
+            ac("createDeck", json!({"deck": probe})).await.unwrap();
+            let pids = add_cards(&probe, "probe", 1).await;
+            set_due(&pids, "0").await;
+            let today = infos(&pids).await.values().next().unwrap()["due"].as_i64().unwrap();
+            let _ = ac("deleteDecks", json!({"decks": [probe], "cardsToo": true})).await;
+
+            let mut errs: Vec<String> = Vec::new();
+            let mut p = |_: usize, _: usize, _: usize| {};
+            let tracked: Vec<i64> = c1_fut.iter().chain(c1_due.iter()).chain(c2_fut.iter()).chain(c_other.iter()).copied().collect();
+            let before = infos(&tracked).await;
+            let susp_before = infos(&c2_susp).await;
+            let rev0 = reviewed_today().await;
+
+            // —— 1. 可抽池精确计数：d1+d2 应为 20（排除今天已到期 3 张、暂停 2 张、非目标 5 张）——
+            let pool_cnt = find_today_added_count(Some(vec![d1.clone(), d2.clone()]), Some("future_review".to_string())).await.unwrap();
+            if pool_cnt != 20 {
+                errs.push(format!("可抽池计数应为 20，实际 {pool_cnt}"));
+            }
+            let bad_pool = find_today_added_count(None, Some("bogus".to_string())).await;
+            if bad_pool.is_ok() {
+                errs.push("未知 pool 口径应报错".into());
+            }
+
+            // —— 2. custom 范围只从 d1 抽 5 张：due-today=0、interval 25 不变、revlog 不变，其余不动 ——
+            let r1 = run_draw_today_pool_core(vec![d1.clone()], 5, false, DrawPool::TodayAddedFutureReview, &mut p).await.unwrap();
+            if r1.matched != 12 || r1.done != 5 || r1.failed != 0 {
+                errs.push(format!("场景A 返回异常: matched={} done={} failed={}", r1.matched, r1.done, r1.failed));
+            }
+            let after1 = infos(&tracked).await;
+            let mut moved1 = 0;
+            for cid in &c1_fut {
+                let a = &after1[cid];
+                let rel = a["due"].as_i64().unwrap() - today;
+                if rel == 0 {
+                    moved1 += 1;
+                    if a["interval"].as_i64() != Some(25) {
+                        errs.push(format!("场景A 抽中卡 {cid} 间隔被改动: {}", a["interval"]));
+                    }
+                } else if a["due"] != before[cid]["due"] {
+                    errs.push(format!("场景A 未抽中卡 {cid} due 被改动"));
+                }
+            }
+            if moved1 != 5 { errs.push(format!("场景A d1 实际变为今天到期 {moved1} 张（应 5 张）")); }
+            for cid in c1_due.iter().chain(c2_fut.iter()).chain(c_other.iter()) {
+                if after1[cid]["due"] != before[cid]["due"] || after1[cid]["interval"] != before[cid]["interval"] {
+                    errs.push(format!("场景A 非抽取对象卡 {cid} 被误改"));
+                }
+            }
+            if reviewed_today().await != rev0 { errs.push("场景A 后 revlog 数量变化".into()); }
+
+            // —— 3. custom 范围选 d2 抽 999（超额取全部）：8 张可抽全部变今天到期，d2 可抽池清零 ——
+            let r2 = run_draw_today_pool_core(vec![d2.clone()], 999, false, DrawPool::TodayAddedFutureReview, &mut p).await.unwrap();
+            if r2.matched != 8 || r2.done != 8 || r2.failed != 0 {
+                errs.push(format!("场景B 返回异常: matched={} done={} failed={}", r2.matched, r2.done, r2.failed));
+            }
+            let after2 = infos(&c2_fut).await;
+            for (cid, a) in &after2 {
+                if a["due"].as_i64().unwrap() - today != 0 || a["interval"].as_i64() != Some(40) {
+                    errs.push(format!("场景B 卡 {cid} 未按预期改为今天到期且保留间隔: due={} ivl={}", a["due"], a["interval"]));
+                }
+            }
+            let pool_cnt2 = find_today_added_count(Some(vec![d2.clone()]), Some("future_review".to_string())).await.unwrap();
+            if pool_cnt2 != 0 { errs.push(format!("场景B 抽完后 d2 可抽池应清零，实际 {pool_cnt2}")); }
+            let susp_after = infos(&c2_susp).await;
+            for (cid, b) in &susp_before {
+                if susp_after[cid]["queue"].as_i64() != b["queue"].as_i64() || susp_after[cid]["due"] != b["due"] {
+                    errs.push(format!("暂停卡 {cid} 被误改"));
+                }
+            }
+            if reviewed_today().await != rev0 { errs.push("场景B 后 revlog 数量变化".into()); }
+
+            // —— 4. 全库可抽池只读核验（不执行全库写）——
+            let cnt_all_pool = find_today_added_count(None, Some("future_review".to_string())).await.unwrap();
+            let raw_all_pool = find_ids(&today_added_draw_pool_query(&[])).await.unwrap().len();
+            if cnt_all_pool != raw_all_pool {
+                errs.push(format!("全库可抽池只读计数不一致: {cnt_all_pool} vs {raw_all_pool}"));
+            }
+
+            // —— 清理临时牌组并核验 ——
+            let _ = ac("deleteDecks", json!({"decks": all_decks, "cardsToo": true})).await;
+            let _ = ac("deleteDecks", json!({"decks": [base], "cardsToo": true})).await;
+            let names = ac("deckNames", json!({})).await.unwrap();
+            if names.as_array().map(|a| a.iter().any(|n| n.as_str().unwrap_or("").starts_with(base))).unwrap_or(true) {
+                errs.push(format!("临时牌组未清理干净: {names}"));
+            }
+
+            assert!(errs.is_empty(), "今日新增抽卡 E2E 失败项：\n{}", errs.join("\n"));
+            println!("e2e_draw_today_from_today_added_live_ankiconnect 全部通过，临时牌组已清理");
         });
     }
 

@@ -167,6 +167,12 @@ const todayAddedCustomLoading = ref(false)
 const taDeckOpen = ref(false)
 const taDeckSearch = ref('')
 const taDeckDraft = ref(new Set())
+// 从今日新增生成今日复习卡片：默认 100 张，范围跟随上方 todayAddedScopeMode / todayAddedDecks
+const taTodayCount = ref(100)
+const taTodayPoolCount = ref(0)
+const taTodayPoolReady = ref(false)
+const taTodayPoolLoading = ref(false)
+let taPoolSeq = 0
 let taAllSeq = 0
 let taCustomSeq = 0
 let taCountTimer = null
@@ -576,9 +582,104 @@ function scheduleTodayAddedCounts(immediate = false) {
     taCountTimer = null
     fetchTodayAddedAllCount()
     if (cardKind.value === 'today_added' && todayAddedScopeMode.value === 'custom') fetchTodayAddedCustomCount()
+    if (cardKind.value === 'today_added') fetchTodayAddedPoolCount()
   }
   if (immediate) runQ()
   else taCountTimer = setTimeout(runQ, 200)
+}
+
+// —— 从今日新增生成今日复习卡片（抽未来到期的今日新增复习卡 → 设为今天到期）——
+async function fetchTodayAddedPoolCount() {
+  const seq = ++taPoolSeq
+  const isCustom = todayAddedScopeMode.value === 'custom'
+  const names = isCustom ? [...todayAddedCustomNames.value] : []
+  if (isCustom && !names.length) {
+    taTodayPoolCount.value = 0
+    taTodayPoolReady.value = false
+    taTodayPoolLoading.value = false
+    return
+  }
+  taTodayPoolLoading.value = true
+  taTodayPoolReady.value = false
+  try {
+    const n = await invoke('find_today_added_count', {
+      decks: isCustom ? names : null,
+      pool: 'future_review',
+    })
+    if (seq === taPoolSeq) { taTodayPoolCount.value = Number(n || 0); taTodayPoolReady.value = true }
+  } catch (_) {
+    if (seq === taPoolSeq) { taTodayPoolCount.value = 0; taTodayPoolReady.value = false }
+  } finally { if (seq === taPoolSeq) taTodayPoolLoading.value = false }
+}
+const taTodayCountErr = computed(() => {
+  const n = taTodayCount.value
+  if (n === '' || n === null || !Number.isInteger(n) || n < 1 || n > 1000) return '今日数量需为 1–1000 的整数'
+  return ''
+})
+const taTodayScopeErr = computed(() => {
+  if (todayAddedScopeMode.value === 'custom' && !todayAddedCustomRoots.value.length) {
+    return '请先在上方「1 · 选择范围」选择目标牌组，或切回「全部今日卡片」'
+  }
+  return ''
+})
+const taTodayNum = computed(() => taTodayCountErr.value ? 0 : Number(taTodayCount.value))
+const taTodayExpected = computed(() => taTodayNum.value ? Math.min(taTodayNum.value, taTodayPoolCount.value) : 0)
+const taTodayErr = computed(() => {
+  if (taTodayScopeErr.value) return taTodayScopeErr.value
+  if (taTodayCountErr.value) return taTodayCountErr.value
+  if (taTodayPoolReady.value && !taTodayPoolLoading.value && taTodayPoolCount.value <= 0) {
+    return '当前范围没有未来到期的今日新增复习卡可抽（今天已到期或已抽完）'
+  }
+  return ''
+})
+const taTodayValid = computed(() => !taTodayErr.value && taTodayPoolReady.value && !taTodayPoolLoading.value)
+const taTodayBtnText = computed(() => {
+  if (run.value && run.value.active && run.value.title && run.value.title.startsWith('生成今日复习卡片 · 今日新增')) {
+    return `生成中 ${fmt(run.value.done)} / ${fmt(run.value.total)}…`
+  }
+  if (taTodayPoolLoading.value) return '正在查询可抽卡片数量…'
+  return `生成今日复习卡片 ${fmt(taTodayExpected.value)} 张`
+})
+async function doDrawTodayAdded() {
+  if (run.value && run.value.active) return
+  if (!taTodayValid.value) return message.warning(taTodayErr.value || '正在查询可抽卡片数量，请稍候')
+  const isCustom = todayAddedScopeMode.value === 'custom'
+  const names = [...todayAddedCustomNames.value]
+  const targetDecks = isCustom ? names : []
+  const n = taTodayNum.value
+  const pool = taTodayPoolCount.value
+  const expected = taTodayExpected.value
+  const batches = Math.max(1, Math.ceil(expected / 500))
+  const preview = names.slice(0, 3).join('、')
+  const scopeDesc = isCustom
+    ? `目标牌组 ${names.length} 个（${preview}${names.length > 3 ? ' 等' : ''}）`
+    : '全部今日卡片（全库）'
+  const confirmText = `范围：${scopeDesc}。从今日新增的未到期复习卡（可抽 ${fmt(pool)} 张）中随机抽取 ${fmt(n)} 张（不足取全部，预计实际抽取 ${fmt(expected)} 张），到期日改为今天（保留原间隔、不写 revlog、复习历史保留），分 ${batches} 批执行，执行前自动整库备份。`
+  const ok = await confirm('生成今日复习卡片 · 今日新增卡片', confirmText, false)
+  if (!ok) return
+  run.value = { active: true, done: 0, total: expected, failed: 0, title: '生成今日复习卡片 · 今日新增卡片' }
+  try {
+    const r = await invoke('draw_today', {
+      decks: targetDecks,
+      count: n,
+      perDeck: false,
+      fromTodayAdded: true,
+      todayAddedScope: todayAddedScopeMode.value,
+    })
+    run.value.active = false
+    const done = Number((r && r.done) || 0)
+    const failed = Number((r && r.failed) || 0)
+    const matched = Number((r && r.matched) || 0)
+    let msg = `完成：从今日新增中新增今日到期 ${fmt(done)} 张`
+    if (matched < n) msg += `（可抽未到期复习卡仅 ${fmt(matched)} 张，已全抽）`
+    if (failed) msg += `，失败 ${fmt(failed)} 张`
+    message.success(msg)
+    await refreshDecks()
+    scheduleTodayAddedCounts(true)
+  } catch (e) {
+    run.value.active = false
+    message.error(String(e))
+  }
 }
 watch([todayAddedScopeMode, todayAddedDecks], () => {
   if (cardKind.value === 'today_added') scheduleTodayAddedCounts(false)
@@ -2140,7 +2241,7 @@ onUnmounted(() => {
               <button :class="{ on: cardKind === 'mixed' }" @click="setKind('mixed')">新卡 + 复习卡 <b>{{ fmt(pickedNew + pickedDueToday) }}</b></button>
               <button :class="{ on: cardKind === 'today_added' }" title="今日按调度日历新增的卡片（Anki added:1，含已学成复习卡的），排除暂停与埋藏" @click="setKind('today_added')">今日新增卡片 <b>{{ todayAddedAllLoading && !todayAddedAllReady ? '…' : fmt(todayAddedTotalAll) }}</b></button>
             </div>
-            <span class="hint">{{ cardKind === 'new' ? '未学习卡（queue=0，is:new）' : cardKind === 'review' ? 'queue=2 且到期日 ≤ 今天（Anki is:due，不含学习中卡），未来到期卡不受影响' : cardKind === 'review_all' ? '全部复习卡（queue=2，is:review -is:learn，含未来到期）；仅开放随机排期 / 生成今日复习卡片，不评分、不重置' : cardKind === 'today_added' ? '今日新增（Anki added:1 调度日历口径，含已学复习卡，不叠加 is:new；排除暂停/埋藏）；默认全部今日卡片，也可指定目标牌组，仅支持随机排期' : '新卡与今日到期复习卡一起处理：新卡按 Easy，复习卡随机困难/良好/简单' }}</span>
+            <span class="hint">{{ cardKind === 'new' ? '未学习卡（queue=0，is:new）' : cardKind === 'review' ? 'queue=2 且到期日 ≤ 今天（Anki is:due，不含学习中卡），未来到期卡不受影响' : cardKind === 'review_all' ? '全部复习卡（queue=2，is:review -is:learn，含未来到期）；仅开放随机排期 / 生成今日复习卡片，不评分、不重置' : cardKind === 'today_added' ? '今日新增（Anki added:1 调度日历口径，含已学复习卡，不叠加 is:new；排除暂停/埋藏）；默认全部今日卡片，也可指定目标牌组；支持随机排期 / 生成今日复习卡片' : '新卡与今日到期复习卡一起处理：新卡按 Easy，复习卡随机困难/良好/简单' }}</span>
           </div>
 
           <div class="glass preset">
@@ -2335,7 +2436,32 @@ onUnmounted(() => {
                   <div v-if="todayErr" class="today-err">{{ todayErr }}</div>
                   <button class="btn primary today-btn" type="button" :disabled="!!(run && run.active) || !todayValid" @click="doDrawToday">{{ todayBtnText }}</button>
                 </div>
-                <div v-if="cardKind === 'today_added'" class="note info" style="margin-top:8px"><span>ⓘ</span><span>今日新增卡片仅开放「随机排期」，不开放评分 / 重置为新卡，避免改动学习记录或清空间隔；如需评分请先切到「今日到期复习卡」等处理对象。</span></div>
+                <div v-if="cardKind === 'today_added'" class="today-box ta-today-box">
+                  <div class="today-head">
+                    <b>今日复习卡片</b>
+                    <span>从今日新增未到期卡中抽 N 张 → 到期日改为今天</span>
+                  </div>
+                  <div class="today-target">
+                    <span class="lb">目标范围</span>
+                    <b :title="todayAddedScopeMode === 'custom' ? todayAddedCustomNames.join('\n') : ''">{{ todayAddedScopeMode === 'all' ? '全部今日卡片（全库）' : `目标牌组 ${todayAddedCustomRoots.length} 个` }}</b>
+                    <span class="ta-follow-tip">跟随上方范围</span>
+                  </div>
+                  <div class="today-row">
+                    <span class="lb">抽取数量</span>
+                    <input class="input today-in" :class="{ err: !!taTodayCountErr }" v-model.number="taTodayCount" type="number" min="1" max="1000" aria-label="今日新增抽卡数量" />
+                    <span class="u">张</span>
+                    <div class="ta-quick-chips">
+                      <button v-for="c in [50, 100, 200, 500]" :key="c" type="button" class="btn chip" :class="{ on: taTodayCount === c }" @click="taTodayCount = c">{{ c }}</button>
+                    </div>
+                  </div>
+                  <div class="today-split">
+                    <span v-if="taTodayPoolLoading">可抽未到期复习卡查询中…</span>
+                    <span v-else>可抽未到期复习卡 ≈ <b>{{ fmt(taTodayPoolCount) }}</b> 张<template v-if="taTodayPoolReady && taTodayPoolCount > 0"> · 本次预计抽 <b>{{ fmt(taTodayExpected) }}</b> 张</template></span>
+                  </div>
+                  <div v-if="taTodayErr" class="today-err">{{ taTodayErr }}</div>
+                  <button class="btn primary today-btn" type="button" :disabled="!!(run && run.active) || !taTodayValid" @click="doDrawTodayAdded">{{ taTodayBtnText }}</button>
+                </div>
+                <div v-if="cardKind === 'today_added'" class="note info" style="margin-top:8px"><span>ⓘ</span><span>今日新增卡片仅开放「随机排期」与「生成今日复习卡片」（从今日新增的未到期复习卡抽 N 张设为今天到期），均不评分、不写 revlog；如需评分请切回「今日到期复习卡」。</span></div>
                 <div class="note warn" style="margin-top:12px" :class="{ tight: cardKind === 'review_all' || cardKind === 'today_added' }"><span>⚠</span><span>{{ opReason }}</span></div>
               </div>
             </div>
