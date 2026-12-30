@@ -245,6 +245,19 @@ pub struct TargetStat {
     pub cards: usize,
 }
 
+/// 规则方案里引用的旧牌组名与当前集合中已改名牌组的自动适配记录。
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct DeckRenameHint {
+    /// 规则方案里写的旧前缀（如 `AI智能体`）
+    pub from: String,
+    /// 当前集合中匹配到的新前缀（如 `AI 智能工程师`）
+    pub to: String,
+    /// 被自动适配的规则目标牌组（旧名）
+    pub target_decks: Vec<String>,
+    /// 被自动适配的保护/来源/排除前缀（旧名）
+    pub prefixes: Vec<String>,
+}
+
 #[derive(Serialize, Clone, Debug)]
 pub struct RuleStat {
     pub rule_id: String,
@@ -300,6 +313,8 @@ pub struct PreviewSummary {
     pub invalid_target_notes: usize,
     pub orphan_notes: usize,
     pub missing_targets: Vec<String>,
+    /// 扫描时自动适配的改名牌组映射（规则方案未改动也能正常扫描；可一键写回方案）
+    pub deck_renames: Vec<DeckRenameHint>,
     pub by_target: Vec<TargetStat>,
     pub by_rule: Vec<RuleStat>,
     pub warnings: Vec<String>,

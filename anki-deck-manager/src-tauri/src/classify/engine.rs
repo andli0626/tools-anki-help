@@ -1,12 +1,12 @@
 //! 分类调整：只读快照扫描、规则匹配与预览内核。
 
 use super::ledger;
-use super::rules::{validate_rule_set, KEEP_TARGET};
+use super::rules::{apply_deck_rename_to_rule_set, remap_deck_prefix, validate_rule_set, KEEP_TARGET};
 use super::*;
 use crate::collection;
 use regex::Regex;
 use rusqlite::params_from_iter;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::sync::{Mutex, OnceLock};
 
@@ -1335,6 +1335,155 @@ pub(crate) fn build_preview_on_conn(
 
 /// 生产预览核心（不写 JOBS、不写台账/缓存、不碰 AnkiConnect）：
 /// 在线预览与离线只读评测 example 共用 parse + match + decide 同一套逻辑。
+fn deck_segments(name: &str) -> Vec<&str> {
+    name.split("::").map(str::trim).filter(|s| !s.is_empty()).collect()
+}
+
+/// 归一化牌组名（仅保留字母/数字/汉字，忽略大小写与空格符号），用于识别「仅空格或符号变化」的改名。
+fn deck_key(s: &str) -> String {
+    s.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(|c| c.to_lowercase())
+        .collect()
+}
+
+/// 推断规则方案中「已改名」的牌组前缀（扫描期自动适配，避免改名牌组后整套规则报缺失目标）：
+/// 对每个被引用但当前集合不存在的牌组名，找层级相同、尾部层级完全一致且唯一的现有牌组候选；
+/// 仅当同一组「旧前缀→新前缀」被至少 2 个引用名共同印证（或仅空格/符号差异）时才采纳，
+/// 且同一旧前缀出现多个新前缀候选时全部丢弃，避免把不相关牌组误配。
+pub(crate) fn infer_deck_prefix_renames(
+    existing: &HashSet<String>,
+    referenced: &BTreeSet<String>,
+) -> Vec<(String, String)> {
+    let mut votes: BTreeMap<(String, String), BTreeSet<String>> = BTreeMap::new();
+    for raw in referenced {
+        let name = raw.trim();
+        if name.is_empty() || existing.contains(name) {
+            continue;
+        }
+        let ts = deck_segments(name);
+        let d = ts.len();
+        if d == 0 {
+            continue;
+        }
+        let mut best: Vec<String> = Vec::new();
+        let mut max_k = 0usize;
+        for e in existing {
+            let es = deck_segments(e);
+            if es.len() != d {
+                continue;
+            }
+            let k = ts.iter().rev().zip(es.iter().rev()).take_while(|(a, b)| a == b).count();
+            if k == 0 || k == d {
+                continue;
+            }
+            if k > max_k {
+                max_k = k;
+                best.clear();
+            }
+            if k == max_k {
+                best.push(e.clone());
+            }
+        }
+        if best.len() != 1 {
+            continue;
+        }
+        let cs = deck_segments(&best[0]);
+        let old_prefix = ts[..d - max_k].join("::");
+        let new_prefix = cs[..d - max_k].join("::");
+        if old_prefix.is_empty() || new_prefix.is_empty() {
+            continue;
+        }
+        votes.entry((old_prefix, new_prefix)).or_default().insert(name.to_string());
+    }
+    let mut new_by_old: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for (old, new) in votes.keys() {
+        new_by_old.entry(old.clone()).or_default().insert(new.clone());
+    }
+    votes
+        .into_iter()
+        .filter(|((old, new), names)| {
+            let conflict_free = new_by_old.get(old).map(|s| s.len() == 1).unwrap_or(false);
+            conflict_free && (names.len() >= 2 || deck_key(old) == deck_key(new))
+        })
+        .map(|((old, new), _)| (old, new))
+        .collect()
+}
+
+/// 调用方负责的「规则方案牌组引用自动适配」：返回 (有效方案, 改名映射说明)。
+/// 若方案中引用的牌组在当前集合缺失、但能按改名推断唯一匹配到现有牌组，则在副本上改写目标牌组与
+/// 保护/来源/排除前缀（原方案对象不动，由界面决定是否写回保存）。
+pub(crate) fn adapt_rule_set_to_deck_renames(
+    rs: &RuleSet,
+    existing: &HashSet<String>,
+) -> (RuleSet, Vec<DeckRenameHint>) {
+    let mut referenced: BTreeSet<String> = BTreeSet::new();
+    for p in &rs.defaults.protected_deck_prefixes {
+        let p = p.trim().trim_end_matches("::");
+        if !p.is_empty() {
+            referenced.insert(p.to_string());
+        }
+    }
+    for r in &rs.rules {
+        let t = r.target_deck.trim();
+        if !t.is_empty() && t != KEEP_TARGET {
+            referenced.insert(t.to_string());
+        }
+        for p in r
+            .match_rule
+            .exclude_deck_prefixes
+            .iter()
+            .chain(r.match_rule.source_deck_prefixes.iter())
+        {
+            let p = p.trim().trim_end_matches("::");
+            if !p.is_empty() {
+                referenced.insert(p.to_string());
+            }
+        }
+    }
+    let pairs = infer_deck_prefix_renames(existing, &referenced);
+    if pairs.is_empty() {
+        return (rs.clone(), Vec::new());
+    }
+    let mut hints: Vec<DeckRenameHint> = Vec::new();
+    for (old, new) in &pairs {
+        let mut targets: Vec<String> = Vec::new();
+        let mut prefixes: Vec<String> = Vec::new();
+        for p in rs
+            .defaults
+            .protected_deck_prefixes
+            .iter()
+            .chain(rs.rules.iter().flat_map(|r| {
+                r.match_rule
+                    .exclude_deck_prefixes
+                    .iter()
+                    .chain(r.match_rule.source_deck_prefixes.iter())
+            }))
+        {
+            if remap_deck_prefix(p, old, new).is_some() && !prefixes.contains(p) {
+                prefixes.push(p.clone());
+            }
+        }
+        for r in &rs.rules {
+            let t = r.target_deck.trim();
+            if t != KEEP_TARGET && remap_deck_prefix(t, old, new).is_some() && !targets.contains(&t.to_string()) {
+                targets.push(t.to_string());
+            }
+        }
+        hints.push(DeckRenameHint {
+            from: old.clone(),
+            to: new.clone(),
+            target_decks: targets,
+            prefixes,
+        });
+    }
+    let mut adapted = rs.clone();
+    for (old, new) in &pairs {
+        apply_deck_rename_to_rule_set(&mut adapted, old, new);
+    }
+    (adapted, hints)
+}
+
 pub(crate) fn build_preview_on_conn_v2(
     conn: &rusqlite::Connection,
     req: &PreviewRequest,
@@ -1348,14 +1497,8 @@ pub(crate) fn build_preview_on_conn_v2(
     if req.decks.is_empty() {
         return Err("请先选择源牌组".into());
     }
-    let compiled = compile_rules(&req.rule_set)?;
-    if compiled.is_empty() {
-        return Err("当前方案没有启用的规则，请先添加或启用规则".into());
-    }
-    let rs = req.rule_set.clone();
     let include_children = req.include_children;
     let selected = req.decks.clone();
-    let rule_set_name = rs.name.clone();
     let reclassify = req.reclassify_history;
 
     let mut deck_stmt = conn.prepare("SELECT id, name FROM decks").map_err(|e| e.to_string())?;
@@ -1369,6 +1512,28 @@ pub(crate) fn build_preview_on_conn_v2(
     }
     let existing: HashSet<String> = ui_by_did.values().cloned().collect();
     let did_by_ui: HashMap<String, i64> = ui_by_did.iter().map(|(d, n)| (n.clone(), *d)).collect();
+
+    // 改名牌组自动适配：规则方案里写的旧牌组名若在当前集合缺失但能唯一匹配现有牌组，
+    // 在内存副本上按改名映射生效（保护前缀 / 目标牌组 / 来源与排除前缀一起适配），不修改方案文件。
+    let (rs, deck_renames) = adapt_rule_set_to_deck_renames(&req.rule_set, &existing);
+    let effective_hash: Option<String> = if deck_renames.is_empty() {
+        None
+    } else {
+        Some(super::rules::rule_pack_hash(&rs))
+    };
+    let effective_pack_hash = effective_hash.as_deref().unwrap_or(rule_pack_hash);
+    let effective_version = effective_hash
+        .as_ref()
+        .map(|h| format!("{}:{}", rs.id.chars().take(16).collect::<String>(), &h[..12]))
+        .unwrap_or_else(|| rule_set_version.to_string());
+    let rule_set_name = rs.name.clone();
+    let compiled = compile_rules(&rs)?;
+    if compiled.is_empty() {
+        return Err("当前方案没有启用的规则，请先添加或启用规则".into());
+    }
+    // 改名适配生效时规则包内容与原方案不同，旧未命中缓存不可复用（退回全量评估，避免误跳过）。
+    let empty_cache: HashMap<i64, String> = HashMap::new();
+    let cache_map: &HashMap<i64, String> = if deck_renames.is_empty() { cache_map } else { &empty_cache };
 
     let mut source_dids: HashSet<i64> = HashSet::new();
     for (did, ui) in &ui_by_did {
@@ -1415,8 +1580,8 @@ pub(crate) fn build_preview_on_conn_v2(
         cache_map,
         source_dids: &source_dids,
         reclassify,
-        rule_set_version,
-        rule_pack_hash,
+        rule_set_version: &effective_version,
+        rule_pack_hash: effective_pack_hash,
         parser_version: PARSER_VERSION,
         scanned_notes: 0,
         kept_notes: 0,
@@ -1636,6 +1801,7 @@ pub(crate) fn build_preview_on_conn_v2(
         invalid_target_notes,
         orphan_notes: orphan_notes as usize,
         missing_targets: missing_vec,
+        deck_renames,
         by_target,
         by_rule,
         warnings,
@@ -1646,8 +1812,8 @@ pub(crate) fn build_preview_on_conn_v2(
         ledger_marks,
         cache_marks,
         external_marks,
-        rule_pack_hash: rule_pack_hash.to_string(),
-        rule_set_version: rule_set_version.to_string(),
+        rule_pack_hash: effective_pack_hash.to_string(),
+        rule_set_version: effective_version.to_string(),
     })
 }
 
@@ -1702,7 +1868,7 @@ pub(crate) fn build_preview(req: PreviewRequest) -> Result<PreviewSummary, Strin
     if !core.cache_marks.is_empty() {
         let mut failed: Option<String> = None;
         for chunk in core.cache_marks.chunks(5000) {
-            if let Err(e) = ledger::save_cache_batch(&pack_hash, PARSER_VERSION, chunk) {
+            if let Err(e) = ledger::save_cache_batch(&core.rule_pack_hash, PARSER_VERSION, chunk) {
                 failed = Some(e);
                 break;
             }
@@ -2518,4 +2684,101 @@ mod tests {
         jobs().lock().unwrap().remove(&jid);
     }
 
+    #[test]
+    fn infer_deck_prefix_renames_requires_consistent_unique_tail_match() {
+        let existing: HashSet<String> = [
+            "未分类",
+            "AI 智能工程师",
+            "AI 智能工程师::01-提示词",
+            "AI 智能工程师::04-智能体",
+            "AI 智能工程师::04-智能体::三方平台::Dify",
+            "AI 智能工程师::开发基础::LangChain",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let referenced: BTreeSet<String> = [
+            "AI智能体::01-提示词",
+            "AI智能体::04-智能体",
+            "AI智能体::04-智能体::三方平台::Dify",
+            "AI智能体::开发基础::LangChain",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        assert_eq!(
+            infer_deck_prefix_renames(&existing, &referenced),
+            vec![("AI智能体".to_string(), "AI 智能工程师".to_string())]
+        );
+
+        // 仅一个孤立引用（无第二处印证，且不是纯空格差异）→ 不采纳，避免误配
+        let single: BTreeSet<String> = ["AI智能体::01-提示词"].iter().map(|s| s.to_string()).collect();
+        assert!(infer_deck_prefix_renames(&existing, &single).is_empty());
+
+        // 纯空格/符号差异即使只有单个引用也可采纳
+        assert_eq!(
+            infer_deck_prefix_renames(
+                &HashSet::from(["AI 智能工程师::01-提示词".to_string()]),
+                &BTreeSet::from(["AI智能工程师::01-提示词".to_string()])
+            ),
+            vec![("AI智能工程师".to_string(), "AI 智能工程师".to_string())]
+        );
+
+        // 同一旧前缀出现两个不同新前缀候选 → 冲突，全部不采纳
+        let conflict_existing: HashSet<String> = ["A 1::x", "A 2::y"].iter().map(|s| s.to_string()).collect();
+        let conflict_ref: BTreeSet<String> = ["A::x", "A::y"].iter().map(|s| s.to_string()).collect();
+        assert!(infer_deck_prefix_renames(&conflict_existing, &conflict_ref).is_empty());
+    }
+
+    #[test]
+    fn preview_auto_adapts_renamed_target_and_protected_prefix() {
+        let rs = mk_v2_ruleset(
+            vec![
+                mk_v2_rule("prompt-move", "提示词", "AI智能体::01-提示词", "auto", |m| {
+                    m.stem_terms_any = vec!["提示词".into()];
+                }),
+                mk_v2_rule("agent-move", "智能体", "AI智能体::04-智能体", "auto", |m| {
+                    m.stem_terms_any = vec!["MCP".into()];
+                }),
+            ],
+            &["AI智能体"],
+        );
+        let conn = mk_test_conn(
+            &[(1, "未分类"), (2, "AI 智能工程师"), (3, "AI 智能工程师::01-提示词"), (4, "AI 智能工程师::04-智能体")],
+            &[
+                (200, "", "提示词工程怎么写？\x1f答案"),
+                (201, "", "MCP 工具调用是什么？\x1f答案"),
+            ],
+            &[(2000, 200, 1), (2001, 201, 4)],
+        );
+        let req = PreviewRequest {
+            decks: vec!["未分类".into(), "AI 智能工程师".into()],
+            include_children: true,
+            rule_set: rs.clone(),
+            reclassify_history: false,
+        };
+        let core = build_preview_on_conn_v2(&conn, &req, &HashMap::new(), &HashMap::new(), Vec::new(), "h", "v").unwrap();
+        let s = &core.summary;
+        assert_eq!(s.deck_renames.len(), 1);
+        assert_eq!(s.deck_renames[0].from, "AI智能体");
+        assert_eq!(s.deck_renames[0].to, "AI 智能工程师");
+        assert_eq!(
+            s.deck_renames[0].target_decks,
+            vec!["AI智能体::01-提示词".to_string(), "AI智能体::04-智能体".to_string()]
+        );
+        assert!(s.deck_renames[0].prefixes.contains(&"AI智能体".to_string()));
+        assert!(s.missing_targets.is_empty(), "改名牌组应被自动适配，不再报缺失目标");
+        assert_eq!(s.protected_notes, 1, "旧保护前缀 AI智能体 应自动适配为 AI 智能工程师，继续保护子牌组");
+        assert_eq!(s.to_move_notes, 1);
+        let row = core.entries.iter().find(|e| e.row.nid == 200).unwrap();
+        assert_eq!(row.row.target_deck, "AI 智能工程师::01-提示词");
+        assert!(core.entries.iter().all(|e| e.row.nid != 201));
+        assert_eq!(
+            s.by_rule.iter().find(|r| r.rule_id == "prompt-move").unwrap().target_deck,
+            "AI 智能工程师::01-提示词"
+        );
+        // 适配后规则包内容已变化：摘要/版本号随之变化，不复用旧缓存
+        assert_ne!(core.rule_pack_hash, "h");
+        assert_ne!(core.rule_set_version, "v");
+    }
 }

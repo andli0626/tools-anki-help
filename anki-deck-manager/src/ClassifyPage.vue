@@ -155,9 +155,61 @@ const canPreview = computed(() => !!ruleSet.value && effectiveDecks.value.length
 const canExecute = computed(() => !!preview.value && !previewStale.value && !isBusy.value
   && preview.value.to_move_notes > 0
   && approvedNoteCount.value > 0
-  && (!preview.value.missing_targets || preview.value.missing_targets.length === 0))
+  && approvedMissingTargets.value.length === 0)
 
 const missingTargets = computed(() => preview.value?.missing_targets || [])
+// 扫描期自动适配的改名牌组映射（规则方案里写了旧牌组名，但当前集合中能唯一匹配到新名）
+const deckRenames = computed(() => preview.value?.deck_renames || [])
+const unmatchedMissingCount = computed(() => Number(preview.value?.invalid_target_notes || 0))
+const existingDeckSet = computed(() => new Set(deckList.value.map(d => d.full)))
+// 仅当「已勾选批准」的笔记里有人指向缺失目标时才阻止执行；未勾选的缺失目标笔记不影响其他笔记执行
+const approvedMissingTargets = computed(() => approvedByTarget.value
+  .map(t => t.target_deck)
+  .filter(t => !existingDeckSet.value.has(t)))
+function mapDeckByRenames(name, renames) {
+  const raw = String(name || '')
+  for (const rn of renames || []) {
+    if (!rn?.from || !rn?.to) continue
+    if (raw === rn.from) return rn.to
+    if (raw.startsWith(rn.from + '::')) return rn.to + raw.slice(rn.from.length)
+  }
+  return raw
+}
+async function writeBackDeckRenames() {
+  if (!ruleSet.value || !deckRenames.value.length) return
+  const renames = deckRenames.value
+  const rs = JSON.parse(JSON.stringify(ruleSet.value))
+  rs.rules = (rs.rules || []).map(r => {
+    const out = { ...r }
+    if (out.target_deck && out.target_deck !== '__keep__') out.target_deck = mapDeckByRenames(out.target_deck, renames)
+    if (out.match) {
+      out.match = {
+        ...out.match,
+        exclude_deck_prefixes: (out.match.exclude_deck_prefixes || []).map(p => mapDeckByRenames(p, renames)),
+        source_deck_prefixes: (out.match.source_deck_prefixes || []).map(p => mapDeckByRenames(p, renames)),
+      }
+    }
+    return out
+  })
+  rs.defaults = {
+    ...(rs.defaults || {}),
+    protected_deck_prefixes: ((rs.defaults || {}).protected_deck_prefixes || []).map(p => mapDeckByRenames(p, renames)),
+  }
+  try {
+    const saved = await invoke('classify_rule_set_save', { ruleSet: rs })
+    const idx = ruleSets.value.findIndex(x => x.id === saved.id)
+    if (idx >= 0) ruleSets.value.splice(idx, 1, saved)
+    else ruleSets.value.push(saved)
+    ruleSets.value = [...ruleSets.value]
+    ruleSet.value = JSON.parse(JSON.stringify(saved))
+    currentId.value = saved.id
+    dirty.value = false
+    message.success(`已把改名牌组映射写回规则方案（${renames.length} 组），正在重新扫描…`)
+    await runPreview()
+  } catch (e) {
+    message.error(String(e))
+  }
+}
 const extraWarnings = computed(() => {
   const list = preview.value?.warnings || []
   // 缺失目标已有红色主提示，去掉后端重复的“存在 N 个缺失目标牌组”告警行
@@ -192,7 +244,12 @@ const heroState = computed(() => {
   if (executing.value) return { label: '正在执行…', tone: 'info', hint: progress.value?.message || '备份 → 迁移 → 自动校验' }
   if (rollingBack.value) return { label: '正在回滚…', tone: 'warn', hint: progress.value?.message || '按快照把卡片迁回原牌组' }
   if (preview.value && previewStale.value) return { label: '预览已过期', tone: 'warn', hint: '规则、范围或保护前缀已变化，请重新扫描' }
-  if (preview.value && missingTargets.value.length) return { label: '存在缺失目标', tone: 'danger', hint: `请先创建目标牌组：${missingTargets.value.join('、')}` }
+  if (preview.value && missingTargets.value.length) {
+    if (preview.value.to_move_notes > 0) {
+      return { label: '部分笔记未纳入迁移', tone: 'warn', hint: `有 ${fmt(unmatchedMissingCount.value)} 条笔记因目标牌组缺失未纳入迁移；已勾选批准的 ${fmt(approvedNoteCount.value)} 条可正常执行` }
+    }
+    return { label: '存在缺失目标', tone: 'danger', hint: `有 ${fmt(unmatchedMissingCount.value)} 条笔记的目标牌组不存在：${missingTargets.value.join('、')}` }
+  }
   if (preview.value && preview.value.to_move_notes === 0) return { label: '无需迁移', tone: 'muted', hint: '扫描完成，当前范围内没有需要迁移的笔记' }
   if (isLegacyExample.value) return { label: '旧版示例高风险', tone: 'warn', hint: '当前是旧版示例方案：历史样本风险高，不推荐执行；如仍要执行会额外二次确认' }
   if (preview.value) return { label: '扫描完成', tone: 'success', hint: `拟迁移 ${fmt(preview.value.to_move_notes)} 条笔记 / ${fmt(preview.value.to_move_cards)} 张卡片；已勾选批准 ${fmt(approvedNoteCount.value)} 条 / ${fmt(approvedCards.value)} 张，可执行批准子集` }
@@ -1389,7 +1446,8 @@ onUnmounted(() => {
       </div>
 
       <div v-if="previewStale" class="note warn stale-note"><span>⚠</span><span>规则、扫描范围或保护前缀已变更，当前结果仅作参考；请点击上方「{{ primaryLabel }}」后再执行。</span></div>
-      <div v-if="missingTargets.length" class="note danger"><span>✕</span><span><b>缺失目标牌组：</b>{{ missingTargets.join('、') }}。请先在 Anki 创建这些牌组，或修正规则后重新扫描；本模块不会自动新建牌组。</span></div>
+      <div v-if="deckRenames.length" class="note info"><span>ⓘ</span><span><b>已自动适配改名牌组：</b><template v-for="(rn, i) in deckRenames" :key="rn.from + '->' + rn.to"><template v-if="i">；</template>「{{ rn.from }}」→「{{ rn.to }}」（{{ rn.target_decks.length }} 个目标牌组<template v-if="rn.prefixes.length">、{{ rn.prefixes.length }} 个前缀</template>）</template>。本次扫描已按新名称生效，无需先改规则。<button class="link-btn" @click="writeBackDeckRenames">写回规则方案并重新扫描</button></span></div>
+      <div v-if="missingTargets.length" class="note danger"><span>✕</span><span><b>缺失目标牌组：</b>{{ missingTargets.join('、') }}（涉及 {{ fmt(unmatchedMissingCount) }} 条笔记，未纳入迁移）。请先在 Anki 创建这些牌组，或修正规则后重新扫描；本模块不会自动新建牌组。已勾选的其他目标笔记不受影响，仍可执行。</span></div>
 
       <div class="kpi-grid">
         <div class="kpi">
@@ -1988,11 +2046,11 @@ onUnmounted(() => {
     <!-- 吸底执行栏 -->
     <div v-if="preview && !isBusy" class="glass exec-dock">
       <div class="dock-info">
-        <span class="dock-dot" :class="{ warn: previewStale || missingTargets.length }"></span>
+        <span class="dock-dot" :class="{ warn: previewStale || missingTargets.length || approvedMissingTargets.length }"></span>
         <div>
           <b v-if="!previewStale">已勾选批准 {{ fmt(approvedNoteCount) }} 条 / {{ fmt(approvedCards) }} 张卡片<template v-if="approvedKeepCount">（另 {{ fmt(approvedKeepCount) }} 条改为保留原位）</template></b>
           <b v-else>规则或范围已变更</b>
-          <span class="muted small">{{ previewStale ? '请重新扫描后再执行' : (missingTargets.length ? '存在缺失目标，暂不能执行' : (!approvedNoteCount ? '请在「确认迁移范围」中勾选要迁移的笔记' : `拟迁共 ${fmt(preview.to_move_notes)} 条，只执行已勾选批准子集；执行前 SQLite Backup API 快照 + 整库备份，按目标每批 ≤200 卡迁移并自动校验`)) }}</span>
+          <span class="muted small">{{ previewStale ? '请重新扫描后再执行' : (approvedMissingTargets.length ? '已勾选的笔记包含缺失目标，暂不能执行' : (!approvedNoteCount ? '请在「确认迁移范围」中勾选要迁移的笔记' : (missingTargets.length ? `另有 ${fmt(unmatchedMissingCount)} 条笔记因目标牌组缺失未纳入迁移；本次只执行已勾选批准子集（${fmt(approvedNoteCount)} 条），执行前自动快照 + 整库备份并校验` : `拟迁共 ${fmt(preview.to_move_notes)} 条，只执行已勾选批准子集；执行前 SQLite Backup API 快照 + 整库备份，按目标每批 ≤200 卡迁移并自动校验`))) }}</span>
         </div>
       </div>
       <label class="chk-inline"><input type="checkbox" v-model="syncAfter" /> 成功后同步当前服务</label>

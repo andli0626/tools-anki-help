@@ -2665,6 +2665,26 @@ where
     Ok(RunResult { matched: total, done, failed, error: None, skipped: 0 })
 }
 
+/// 牌组改名/挂载/合并成功后，同步分类调整的规则方案与台账里的旧牌组名（best-effort，不影响主流程）。
+fn sync_classify_after_deck_rename(old: &str, new: &str) -> String {
+    let mut notes: Vec<String> = Vec::new();
+    match crate::classify::rules::remap_saved_rule_sets(old, new) {
+        Ok(n) if n > 0 => notes.push(format!("已同步分类规则 {n} 处牌组引用")),
+        Ok(_) => {}
+        Err(e) => notes.push(format!("分类规则方案同步失败（可在分类调整中一键适配）：{e}")),
+    }
+    match crate::classify::ledger::remap_deck_names(old, new) {
+        Ok(n) if n > 0 => notes.push(format!("已同步分类台账 {n} 条牌组名")),
+        Ok(_) => {}
+        Err(e) => notes.push(format!("分类台账牌组名同步失败：{e}")),
+    }
+    if notes.is_empty() {
+        String::new()
+    } else {
+        format!(" · {}", notes.join(" · "))
+    }
+}
+
 #[tauri::command]
 pub async fn rename_online(
     app: AppHandle,
@@ -2677,12 +2697,13 @@ pub async fn rename_online(
     let backup = make_backup().await?;
     let mut cb = |d: usize, t: usize, f: usize| emit_progress(&app, d, t, f);
     let result = rename_online_core(old.trim(), new.trim(), &mut cb).await?;
+    let sync_note = sync_classify_after_deck_rename(old.trim(), new.trim());
     let _ = app.emit("deck-refresh", json!({}));
     write_log(
         "牌组重命名（在线）",
         &format!("{} → {}", old, new),
         result.done as i64,
-        &format!("成功 {} / 失败 {} · 备份 {}", result.done, result.failed, backup),
+        &format!("成功 {} / 失败 {} · 备份 {}{}", result.done, result.failed, backup, sync_note),
     );
     Ok(result)
 }
@@ -2729,16 +2750,18 @@ pub async fn mount_deck(
     let backup = make_backup().await?;
     let mut cb = |d: usize, t: usize, f: usize| emit_progress(&app, d, t, f);
     let result = rename_online_core(&deck, &new_name, &mut cb).await?;
+    let sync_note = sync_classify_after_deck_rename(&deck, &new_name);
     let _ = app.emit("deck-refresh", json!({}));
     write_log(
         "牌组挂载",
         &format!("{} → {}", deck, new_name),
         result.done as i64,
         &format!(
-            "成功 {} / 失败 {} · 备份 {}",
+            "成功 {} / 失败 {} · 备份 {}{}",
             result.done,
             result.failed,
-            backup
+            backup,
+            sync_note
         ),
     );
     Ok(result)
@@ -2865,6 +2888,12 @@ pub async fn merge_group(
 ) -> Result<RunResult, String> {
     let mut cb = |d: usize, t: usize, f: usize| emit_progress(&app, d, t, f);
     let result = merge_group_core(&source, &target, &mut cb).await;
+    if result.is_ok() {
+        let sync_note = sync_classify_after_deck_rename(&source, &target);
+        if !sync_note.is_empty() {
+            write_log("整组合并·分类同步", &format!("{} → {}", source, target), 0, sync_note.trim_start_matches(" · "));
+        }
+    }
     let _ = app.emit("deck-refresh", json!({}));
     result
 }
@@ -2927,8 +2956,9 @@ pub async fn rename_offline(
     .await
     .map_err(|e| e.to_string())??;
     collection::invalidate_snapshot_cache();
+    let sync_note = sync_classify_after_deck_rename(&old, &new);
     let _ = app.emit("deck-refresh", json!({}));
-    write_log("牌组重命名（离线）", &format!("{} → {}", old, new), 1, "已改名");
+    write_log("牌组重命名（离线）", &format!("{} → {}", old, new), 1, &format!("已改名{sync_note}"));
     Ok("改名完成，请重新打开 Anki 校验".into())
 }
 

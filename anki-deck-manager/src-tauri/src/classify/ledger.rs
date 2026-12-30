@@ -222,6 +222,44 @@ fn open() -> Result<Connection, String> {
     Ok(conn)
 }
 
+/// 牌组改名/挂载/合并后同步台账里记录的牌组名（仅影响展示与旧版空摘要回退比较，
+/// 不改卡片摘要、锁定状态与来源字段）。
+pub(crate) fn remap_deck_names(old: &str, new: &str) -> Result<usize, String> {
+    if !ledger_path().exists() {
+        return Ok(0);
+    }
+    let conn = open()?;
+    let mut targets: Vec<(i64, String)> = Vec::new();
+    {
+        let mut stmt = conn
+            .prepare("SELECT nid, deck FROM placement_ledger")
+            .map_err(|e| format!("读取分类台账失败：{e}"))?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+            .map_err(|e| format!("读取分类台账失败：{e}"))?;
+        for row in rows {
+            let (nid, deck) = row.map_err(|e| format!("读取分类台账失败：{e}"))?;
+            if let Some(nm) = super::rules::remap_deck_prefix(&deck, old, new) {
+                if nm != deck {
+                    targets.push((nid, nm));
+                }
+            }
+        }
+    }
+    if targets.is_empty() {
+        return Ok(0);
+    }
+    let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+    for (nid, nm) in &targets {
+        tx.execute("UPDATE placement_ledger SET deck = ?1 WHERE nid = ?2", params![nm, nid])
+            .map_err(|e| format!("更新分类台账牌组名失败：{e}"))?;
+        tx.execute("UPDATE ledger SET deck = ?1 WHERE nid = ?2", params![nm, nid])
+            .map_err(|e| format!("更新分类台账牌组名失败：{e}"))?;
+    }
+    tx.commit().map_err(|e| format!("提交分类台账牌组名更新失败：{e}"))?;
+    Ok(targets.len())
+}
+
 /// 兼容旧接口：nid → 记录牌组（不包含未锁定的手动确认行）。
 pub(crate) fn load_map() -> Result<HashMap<i64, String>, String> {
     let map = load_placements()?;

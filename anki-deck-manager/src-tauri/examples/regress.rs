@@ -2,6 +2,8 @@
 mod collection;
 #[path = "../src/anki.rs"]
 mod anki;
+#[path = "../src/classify/mod.rs"]
+mod classify;
 
 /// 回归入口：cargo run --example regress -- "牌组A" "牌组B"
 fn main() {

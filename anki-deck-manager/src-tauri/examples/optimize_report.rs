@@ -2,6 +2,8 @@
 mod collection;
 #[path = "../src/anki.rs"]
 mod anki;
+#[path = "../src/classify/mod.rs"]
+mod classify;
 #[path = "../src/optimize/mod.rs"]
 mod optimize;
 

@@ -5,7 +5,7 @@
   "description": "供阶段2 schema_v2 引擎接入使用的草案：stem_regex 只匹配题干主干、category_regex 用干净分类、exclude_stem_regex 只排题干、meta 区分 auto/review 池与分类轴。",
   "defaults": {
     "protected_deck_prefixes": [
-      "AI智能体",
+      "AI 智能工程师",
       "管团队::AI工具",
       "管团队::AI Native",
       "管个人::一人公司::AI视频",
@@ -128,7 +128,7 @@
       "id": "v3-dify",
       "name": "Dify 平台配置 / 工作流 / 模型插件",
       "enabled": true,
-      "target_deck": "AI智能体::04-智能体::三方平台::Dify",
+      "target_deck": "AI 智能工程师::04-智能体::三方平台::Dify",
       "match": {
         "stem_regex": "(?i)(?:^|[^a-z])dify(?:[^a-z]|$)",
         "category_regex": "",
@@ -154,7 +154,7 @@
       "id": "v3-langchain",
       "name": "LangChain 框架与组件开发",
       "enabled": true,
-      "target_deck": "AI智能体::开发基础::LangChain",
+      "target_deck": "AI 智能工程师::开发基础::LangChain",
       "match": {
         "stem_regex": "(?:LangChain|RunnableConfig|trim_messages|AIMessageChunk)",
         "category_regex": "",
@@ -168,19 +168,19 @@
         "exclude_deck_prefixes": [],
         "source_deck_prefixes": []
       },
-      "note": "现有 AI智能体::开发基础::LangChain（637 直挂）就是 LangChain Python API/组件主题，优先级高于宽泛 04-智能体；路径按最新快照。",
+      "note": "现有 AI 智能工程师::开发基础::LangChain（637 直挂）就是 LangChain Python API/组件主题，优先级高于宽泛 04-智能体；路径按最新快照。",
       "meta": {
         "axis": "framework_langchain",
         "pool": "auto",
         "priority_rank": 60,
-        "rationale": "现有 AI智能体::开发基础::LangChain（637 直挂）就是 LangChain Python API/组件主题，优先级高于宽泛 04-智能体；路径按最新快照。"
+        "rationale": "现有 AI 智能工程师::开发基础::LangChain（637 直挂）就是 LangChain Python API/组件主题，优先级高于宽泛 04-智能体；路径按最新快照。"
       }
     },
     {
       "id": "v3-kb-rag",
       "name": "知识库检索 / RAG / 文本切片与召回",
       "enabled": true,
-      "target_deck": "AI智能体::04-智能体::知识库",
+      "target_deck": "AI 智能工程师::04-智能体::知识库",
       "match": {
         "stem_regex": "(?i)\\A[\\s\\S]{0,40}?(?:\\bRAG\\b|检索增强(?:生成)?|混合检索|知识库(?:检索|切片|分段|召回|评测|问答)|(?:文档|文本|知识库)切片|向量检索|向量数据库|rerank|重排(?:模型|算法)|LLMWiki|LLM\\s*Wiki)",
         "category_regex": "",
@@ -206,7 +206,7 @@
       "id": "v3-skill",
       "name": "Skills / SKILL.md / 技能包设计",
       "enabled": true,
-      "target_deck": "AI智能体::02-Skills",
+      "target_deck": "AI 智能工程师::02-Skills",
       "match": {
         "stem_regex": "(?:SOUL\\.md|SKILL\\.md|(?:Claude|Agent|Codex|Cursor|TRAE|OpenCode)\\s*Skills?|技能包(?:[^含括]|$)|技能(?:装配|设计|开发|体系|复用|编排|编写|沉淀|目录)|渐进式披露|Superpowers)",
         "category_regex": "",
@@ -232,7 +232,7 @@
       "id": "v3-harness",
       "name": "Harness / 上下文工程与规则记忆加载",
       "enabled": true,
-      "target_deck": "AI智能体::03-Harness",
+      "target_deck": "AI 智能工程师::03-Harness",
       "match": {
         "stem_regex": "(?:(?i:harness)|上下文工程|Context\\s*Engineering|上下文压缩|上下文管理|上下文溢出|提示词缓存|Prompt\\s*Cach|context\\s*rot|记忆文件|(?:Agent|智能体|模型|会话)[\\s\\S]{0,10}上下文隔离|上下文隔离[\\s\\S]{0,10}(?:Agent|智能体|模型|会话)|(?:AGENTS|CLAUDE)\\.md[\\s\\S]{0,24}(?:上下文|规则|记忆|加载|注入|优先级|覆盖|层级|治理)|(?:上下文|记忆文件|规则注入|规则加载)[\\s\\S]{0,24}(?:AGENTS|CLAUDE)\\.md)",
         "category_regex": "",
@@ -258,7 +258,7 @@
       "id": "v3-prompt",
       "name": "提示词工程 / 系统提示词 / 结构化提示",
       "enabled": true,
-      "target_deck": "AI智能体::01-提示词",
+      "target_deck": "AI 智能工程师::01-提示词",
       "match": {
         "stem_regex": "(?:提示词工程(?:[^师]|$)|Prompt\\s*Engineering|系统提示词|System\\s*Prompt|提示词模板|提示词框架|结构化提示词|提示词(?:设计|写法|编写|优化|技巧|公式|注入|攻击|库)|Few-?shot|少样本提示|思维链(?:提示|模板|示例)|(?:角色设定|角色扮演)[\\s\\S]{0,12}(?:提示词|Prompt)|(?:提示词|Prompt)[\\s\\S]{0,12}(?:角色设定|角色扮演))",
         "category_regex": "",
@@ -284,7 +284,7 @@
       "id": "v3-agent-core",
       "name": "智能体核心机制 / 多Agent / MCP / 工具调用",
       "enabled": true,
-      "target_deck": "AI智能体::04-智能体",
+      "target_deck": "AI 智能工程师::04-智能体",
       "match": {
         "stem_regex": "(?:模型上下文协议|(?:^|[^A-Za-z])MCP(?:[^A-Za-z]|$)|工具调用|Tool\\s*(?:Calling|Use)|Function\\s*Calling|子代理|子智能体|Subagents?|多\\s*智能体|多\\s*Agent|Multi-?Agent|AutoGen|CrewAI|MetaGPT|OpenHands|ReAct|(?:^|[^A-Za-z0-9])A2A(?:[^A-Za-z0-9]|$)|(?:AI|Agent|LLM|大模型)\\s*数字员工|(?:Agent|Agents|智能体)[\\s\\S]{0,10}(?:循环|记忆|上下文|规划|工具|边界|约束|异常|评测|评估|设计|实现|组成|分工|协同|协作|调度|工作流|通信|协议|编排|策略|架构|机制|原理|执行|状态|沙箱|权限|指令)|(?:循环|记忆|上下文|规划|评测|评估|协同|协作|调度|协议|编排|架构|机制)[\\s\\S]{0,10}(?:Agent|智能体)|(?:什么是|何谓)\\s*(?:AI\\s*)?(?:Agent|智能体)|(?:Agent|智能体)(?:由哪|有哪|包括|分为))",
         "category_regex": "",
@@ -310,7 +310,7 @@
       "id": "v3-rev-coze-n8n",
       "name": "扣子 / Coze / n8n 工作流 → 04-智能体",
       "enabled": false,
-      "target_deck": "AI智能体::04-智能体",
+      "target_deck": "AI 智能工程师::04-智能体",
       "match": {
         "stem_regex": "(?:扣子(?:平台|空间|智能体|工作流|Bot|bot|开发)|Coze|n8n)",
         "category_regex": "",
@@ -362,7 +362,7 @@
       "id": "v3-rev-local-llm",
       "name": "本地模型推理部署 → 本地模型",
       "enabled": false,
-      "target_deck": "AI智能体::本地模型",
+      "target_deck": "AI 智能工程师::本地模型",
       "match": {
         "stem_regex": "(?i:Ollama|vLLM|llama\\.cpp|LM\\s*Studio|LMStudio|GGUF|本地大模型部署|量化推理)",
         "category_regex": "",
@@ -376,12 +376,12 @@
         "exclude_deck_prefixes": [],
         "source_deck_prefixes": []
       },
-      "note": "现有 AI智能体::本地模型 牌组近期卡片混有杰文斯悖论/AI 算力成本趋势内容，语义未完全收敛，本地部署推理题默认进确认池，待拍板后开启。",
+      "note": "现有 AI 智能工程师::本地模型 牌组近期卡片混有杰文斯悖论/AI 算力成本趋势内容，语义未完全收敛，本地部署推理题默认进确认池，待拍板后开启。",
       "meta": {
         "axis": "local_llm",
         "pool": "review",
         "priority_rank": 140,
-        "rationale": "现有 AI智能体::本地模型 牌组近期卡片混有杰文斯悖论/AI 算力成本趋势内容，语义未完全收敛，本地部署推理题默认进确认池，待拍板后开启。"
+        "rationale": "现有 AI 智能工程师::本地模型 牌组近期卡片混有杰文斯悖论/AI 算力成本趋势内容，语义未完全收敛，本地部署推理题默认进确认池，待拍板后开启。"
       }
     },
     {
@@ -444,7 +444,7 @@
       "id": "v3-rev-langgraph",
       "name": "LangGraph 图编排 → LangChain 牌组",
       "enabled": false,
-      "target_deck": "AI智能体::开发基础::LangChain",
+      "target_deck": "AI 智能工程师::开发基础::LangChain",
       "match": {
         "stem_regex": "LangGraph",
         "category_regex": "",

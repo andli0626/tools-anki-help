@@ -5,7 +5,7 @@
   "description": "经随机抽样校准的归类方案：保护已归属专题牌组；按「视频→生图→写作→Skills→Harness→提示词→智能体」顺序匹配；匹配锚定题干行（\\A[^\\n]*?）以避开答案正文与「分类/生成/来源」元信息尾部；去掉裸词并加排除项。",
   "defaults": {
     "protected_deck_prefixes": [
-      "AI智能体",
+      "AI 智能工程师",
       "管团队::AI工具",
       "管团队::AI Native",
       "管个人::一人公司::AI视频",
@@ -92,7 +92,7 @@
       "id": "v2-skill",
       "name": "Skills / 技能包",
       "enabled": true,
-      "target_deck": "AI智能体::02-Skills",
+      "target_deck": "AI 智能工程师::02-Skills",
       "match": {
         "deck_regex": "",
         "category_regex": "",
@@ -109,7 +109,7 @@
       "id": "v2-harness",
       "name": "Harness / 上下文工程",
       "enabled": true,
-      "target_deck": "AI智能体::03-Harness",
+      "target_deck": "AI 智能工程师::03-Harness",
       "match": {
         "deck_regex": "",
         "category_regex": "",
@@ -126,7 +126,7 @@
       "id": "v2-prompt",
       "name": "提示词工程",
       "enabled": true,
-      "target_deck": "AI智能体::01-提示词",
+      "target_deck": "AI 智能工程师::01-提示词",
       "match": {
         "deck_regex": "",
         "category_regex": "",
@@ -143,7 +143,7 @@
       "id": "v2-agent",
       "name": "智能体 / MCP / 多智能体 / Agent 工作流",
       "enabled": true,
-      "target_deck": "AI智能体::04-智能体",
+      "target_deck": "AI 智能工程师::04-智能体",
       "match": {
         "deck_regex": "",
         "category_regex": "",

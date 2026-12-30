@@ -236,7 +236,7 @@ pub(crate) fn builtin_v2_rule_set() -> RuleSet {
     rs.updated_at = "2026-12-27 22:20:00".into();
     rs.defaults = RuleDefaults {
         protected_deck_prefixes: vec![
-            "AI智能体".into(),
+            "AI 智能工程师".into(),
             "管团队::AI工具".into(),
             "管团队::AI Native".into(),
             "管个人::一人公司::AI视频".into(),
@@ -297,7 +297,7 @@ pub(crate) fn builtin_v2_rule_set() -> RuleSet {
         mk_rule(
             "v2-skill",
             "Skills / 技能包",
-            "AI智能体::02-Skills",
+            "AI 智能工程师::02-Skills",
             MatchRule {
                 question_regex: r"\A[^\n]*?(?:SOUL\.md|SKILL\.md|(?:Claude|Agent|Codex|Cursor|TRAE|OpenCode)\s*Skills?|技能包(?:[^含括]|$)|技能(?:装配|设计|开发|体系|复用|编排|编写|沉淀|目录)|渐进式披露|Superpowers)".into(),
                 ..Default::default()
@@ -307,7 +307,7 @@ pub(crate) fn builtin_v2_rule_set() -> RuleSet {
         mk_rule(
             "v2-harness",
             "Harness / 上下文工程",
-            "AI智能体::03-Harness",
+            "AI 智能工程师::03-Harness",
             MatchRule {
                 question_regex: r"\A[^\n]*?(?:(?i:harness)|上下文工程|Context\s*Engineering|上下文压缩|上下文管理|上下文溢出|提示词缓存|Prompt\s*Cach|记忆文件|context\s*rot|CLAUDE\.md|AGENTS\.md)".into(),
                 exclude_regex: r"工具还是工作台|该选谁|Agent\s*选型".into(),
@@ -318,7 +318,7 @@ pub(crate) fn builtin_v2_rule_set() -> RuleSet {
         mk_rule(
             "v2-prompt",
             "提示词工程",
-            "AI智能体::01-提示词",
+            "AI 智能工程师::01-提示词",
             MatchRule {
                 question_regex: r"\A[^\n]*?(?:提示词工程(?:[^师]|$)|Prompt\s*Engineering|系统提示词|System\s*Prompt|提示词模板|提示词框架|结构化提示词|提示词(?:设计|写法|编写|优化|技巧|公式)|Few-?shot|少样本提示|思维链(?:提示|模板|示例)|(?:角色设定|角色扮演|人设).{0,10}(?:提示词|Prompt)|(?:提示词|Prompt).{0,10}(?:角色设定|角色扮演|人设))".into(),
                 ..Default::default()
@@ -328,7 +328,7 @@ pub(crate) fn builtin_v2_rule_set() -> RuleSet {
         mk_rule(
             "v2-agent",
             "智能体 / MCP / 多智能体 / Agent 工作流",
-            "AI智能体::04-智能体",
+            "AI 智能工程师::04-智能体",
             MatchRule {
                 question_regex: r"\A[^\n]*?(?:智能体(?:[^系]|$)|(?:^|[^A-Za-z])Agent(?:[^A-Za-z]|$)|MCP|模型上下文协议|多\s*Agent|Subagent|子代理|子智能体|数字员工|工具调用|Tool\s*(?:Calling|Use)|Function\s*Calling|ReAct|ReACT|Dify|Coze|(?:^|[^缝])扣子|n8n|LangChain|LangGraph|AutoGen|CrewAI|MetaGPT|OpenHands|A2A|(?:AI|Agent|LLM|大模型|RAG)[^\n]{0,6}工作流|工作流[^\n]{0,6}(?:Agent|智能体|LLM|大模型|Dify|Coze|n8n|编排))".into(),
                 exclude_regex: r"(?i:User-?Agent|UserAgent|getAllAgent|JavaAgent|Agentic\s*Mode|AgentUsers)".into(),
@@ -405,7 +405,7 @@ fn builtin_rule_sets() -> Vec<RuleSet> {
         mk_rule(
             "ex-prompt",
             "提示词工程",
-            "AI智能体::01-提示词",
+            "AI 智能工程师::01-提示词",
             sample_match(
                 None,
                 Some(r"(提示词工程|Prompt\s*Engineering|系统提示词|System\s*Prompt|提示词模板|提示词技巧|结构化提示词|提示词设计|提示词写法|Few-?shot|思维链|角色设定)"),
@@ -415,21 +415,21 @@ fn builtin_rule_sets() -> Vec<RuleSet> {
         mk_rule(
             "ex-skill",
             "Skills / 技能包",
-            "AI智能体::02-Skills",
+            "AI 智能工程师::02-Skills",
             sample_match(None, Some(r"(SOUL\.md|SKILL\.md|Claude\s*Skills?|Agent\s*Skills?|技能装配|技能设计|技能开发|技能包|技能体系|技能复用|技能编排)")),
             "",
         ),
         mk_rule(
             "ex-harness",
             "Harness / 上下文工程",
-            "AI智能体::03-Harness",
+            "AI 智能工程师::03-Harness",
             sample_match(None, Some(r"(Harness|上下文工程|Context\s*Engineering|上下文窗口|上下文压缩|上下文管理|提示词缓存|Prompt\s*Cach|上下文溢出|记忆文件)")),
             "",
         ),
         mk_rule(
             "ex-agent",
             "智能体 / 工作流",
-            "AI智能体::04-智能体",
+            "AI 智能工程师::04-智能体",
             sample_match(None, Some(r"(智能体|Agent|MCP|扣子|Coze|Dify|n8n|多智能体|Subagent|数字员工|工具调用|Tool\s*Calling|工作流)")),
             "",
         ),
@@ -437,6 +437,126 @@ fn builtin_rule_sets() -> Vec<RuleSet> {
     let mut v2 = builtin_v2_rule_set();
     v2.schema_version = 1;
     vec![blank, v2, builtin_v3_rule_set(), demo]
+}
+
+/// 牌组名改名映射：`name` 等于 `old` 或在 `old::` 子树下时，改写为 `new` 对应名称；否则返回 None。
+pub(crate) fn remap_deck_prefix(name: &str, old: &str, new: &str) -> Option<String> {
+    let name = name.trim();
+    let old = old.trim().trim_end_matches("::");
+    let new = new.trim().trim_end_matches("::");
+    if name.is_empty() || old.is_empty() || new.is_empty() || old == new {
+        return None;
+    }
+    if name == old {
+        return Some(new.to_string());
+    }
+    name.strip_prefix(&format!("{old}::"))
+        .map(|suffix| format!("{new}::{suffix}"))
+}
+
+/// 把规则方案里引用旧牌组前缀的目标牌组 / 保护前缀 / 来源与排除前缀改写为新名，返回改动处数。
+pub(crate) fn apply_deck_rename_to_rule_set(rs: &mut RuleSet, old: &str, new: &str) -> usize {
+    let mut changed = 0usize;
+    for p in rs.defaults.protected_deck_prefixes.iter_mut() {
+        if let Some(n) = remap_deck_prefix(p, old, new) {
+            if n != *p {
+                *p = n;
+                changed += 1;
+            }
+        }
+    }
+    for r in rs.rules.iter_mut() {
+        let t = r.target_deck.trim();
+        if t != KEEP_TARGET {
+            if let Some(n) = remap_deck_prefix(t, old, new) {
+                if n != t {
+                    r.target_deck = n;
+                    changed += 1;
+                }
+            }
+        }
+        for p in r.match_rule.exclude_deck_prefixes.iter_mut() {
+            if let Some(n) = remap_deck_prefix(p, old, new) {
+                if n != *p {
+                    *p = n;
+                    changed += 1;
+                }
+            }
+        }
+        for p in r.match_rule.source_deck_prefixes.iter_mut() {
+            if let Some(n) = remap_deck_prefix(p, old, new) {
+                if n != *p {
+                    *p = n;
+                    changed += 1;
+                }
+            }
+        }
+    }
+    changed
+}
+
+/// 牌组改名/挂载/整组合并成功后，同步已保存的所有规则方案（内置副本与用户自建方案一并修正），
+/// 避免方案里残留旧牌组名导致扫描报「缺失目标牌组」或保护前缀失效。
+pub(crate) fn remap_saved_rule_sets(old: &str, new: &str) -> Result<usize, String> {
+    let mut list = load_rule_sets()?;
+    let mut total = 0usize;
+    let now = super::now_iso();
+    for rs in list.iter_mut() {
+        let n = apply_deck_rename_to_rule_set(rs, old, new);
+        if n > 0 {
+            rs.updated_at = now.clone();
+            total += n;
+        }
+    }
+    if total > 0 {
+        save_rule_sets(&list)?;
+    }
+    Ok(total)
+}
+
+/// 官方内置方案里最后一次已知的牌组改名（旧名 → 当前库中的新名）。
+/// 用于把用户本地尚未改动过的旧内置副本自动升级为新版官方方案。
+const LAST_KNOWN_DECK_RENAME: (&str, &str) = ("AI智能体", "AI 智能工程师");
+
+fn rule_set_content_value(rs: &RuleSet) -> serde_json::Value {
+    serde_json::to_value((&rs.defaults, &rs.rules)).unwrap_or(serde_json::Value::Null)
+}
+
+fn legacy_builtin_v3_rule_set() -> RuleSet {
+    let raw = include_str!("assets/builtin_v3.json").replace(LAST_KNOWN_DECK_RENAME.1, LAST_KNOWN_DECK_RENAME.0);
+    let mut rs: RuleSet = serde_json::from_str(&raw).expect("内置 v3 旧版规则资产解析失败");
+    rs.id = BUILTIN_V3_ID.into();
+    rs.schema_version = 2;
+    rs
+}
+
+fn legacy_builtin_v2_rule_set() -> RuleSet {
+    let mut rs = builtin_v2_rule_set();
+    apply_deck_rename_to_rule_set(&mut rs, LAST_KNOWN_DECK_RENAME.1, LAST_KNOWN_DECK_RENAME.0);
+    rs
+}
+
+/// 内置方案自动升级：本地保存的内置副本若与旧版官方内容完全一致（用户未改动），
+/// 则替换为新版官方内容（仅内容，不改用户自建方案）。
+fn upgrade_untouched_builtin(list: &mut [RuleSet]) -> bool {
+    let mut changed = false;
+    for rs in list.iter_mut() {
+        if rs.id != BUILTIN_V2_ID && rs.id != BUILTIN_V3_ID {
+            continue;
+        }
+        let official = if rs.id == BUILTIN_V3_ID { builtin_v3_rule_set() } else { builtin_v2_rule_set() };
+        let legacy = if rs.id == BUILTIN_V3_ID { legacy_builtin_v3_rule_set() } else { legacy_builtin_v2_rule_set() };
+        let cur = rule_set_content_value(rs);
+        if cur != rule_set_content_value(&official) && cur == rule_set_content_value(&legacy) {
+            let id = rs.id.clone();
+            let created = rs.created_at.clone();
+            *rs = official;
+            rs.id = id;
+            rs.created_at = created;
+            changed = true;
+        }
+    }
+    changed
 }
 
 pub(crate) fn load_rule_sets() -> Result<Vec<RuleSet>, String> {
@@ -469,6 +589,10 @@ pub(crate) fn load_rule_sets() -> Result<Vec<RuleSet>, String> {
     }
     if !list.iter().any(|x| x.id == BUILTIN_V3_ID) {
         list.push(builtin_v3_rule_set());
+        changed = true;
+    }
+    // 旧版官方内置副本（未改动）自动升级到当前官方版
+    if upgrade_untouched_builtin(&mut list) {
         changed = true;
     }
     if changed {
@@ -842,4 +966,107 @@ mod tests {
         // 保留规则
         assert!(re("v2-keep-basic", "c").is_match("大模型通识"));
             }
+
+    fn unique_tmp_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "ankihub-rules-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(dir.join("classify")).unwrap();
+        dir
+    }
+
+    #[test]
+    fn builtin_targets_use_current_deck_names() {
+        for rs in [builtin_v2_rule_set(), builtin_v3_rule_set()] {
+            for p in &rs.defaults.protected_deck_prefixes {
+                assert!(!p.contains("AI智能体"), "内置保护前缀仍包含旧牌组名：{p}");
+            }
+            for r in &rs.rules {
+                assert!(!r.target_deck.contains("AI智能体"), "内置规则目标仍包含旧牌组名：{} → {}", r.id, r.target_deck);
+            }
+            assert!(rs.defaults.protected_deck_prefixes.iter().any(|p| p == "AI 智能工程师"));
+        }
+    }
+
+    #[test]
+    fn remap_deck_prefix_only_touches_exact_or_subtree_names() {
+        assert_eq!(remap_deck_prefix("AI智能体", "AI智能体", "AI 智能工程师").as_deref(), Some("AI 智能工程师"));
+        assert_eq!(
+            remap_deck_prefix("AI智能体::04-智能体::知识库", "AI智能体", "AI 智能工程师").as_deref(),
+            Some("AI 智能工程师::04-智能体::知识库")
+        );
+        assert_eq!(remap_deck_prefix("AI智能体2::x", "AI智能体", "AI 智能工程师"), None);
+        assert_eq!(remap_deck_prefix("AI 智能工程师::01-提示词", "AI智能体", "AI 智能工程师"), None);
+        assert_eq!(remap_deck_prefix("__keep__", "AI智能体", "AI 智能工程师"), None);
+    }
+
+    #[test]
+    fn apply_deck_rename_remaps_targets_and_all_prefix_fields() {
+        let mut rs = base();
+        rs.rules[0].target_deck = "旧体::01-提示词".into();
+        rs.rules[0].match_rule.exclude_deck_prefixes = vec!["旧体::排除".into(), "其他".into()];
+        rs.rules[0].match_rule.source_deck_prefixes = vec!["旧体".into()];
+        rs.rules.push(mk_rule("r2", "保留", KEEP_TARGET, sample_match(None, Some("y")), ""));
+        rs.rules.push(mk_rule("r3", "其他目标", "其他::目标", sample_match(None, Some("z")), ""));
+        rs.defaults.protected_deck_prefixes = vec!["旧体".into(), "其他".into()];
+        let changed = apply_deck_rename_to_rule_set(&mut rs, "旧体", "新体");
+        assert_eq!(changed, 4, "目标 1 + exclude 1 + source 1 + 保护前缀 1");
+        assert_eq!(rs.rules[0].target_deck, "新体::01-提示词");
+        assert_eq!(rs.rules[0].match_rule.exclude_deck_prefixes, vec!["新体::排除".to_string(), "其他".to_string()]);
+        assert_eq!(rs.rules[0].match_rule.source_deck_prefixes, vec!["新体".to_string()]);
+        assert_eq!(rs.rules[1].target_deck, KEEP_TARGET);
+        assert_eq!(rs.rules[2].target_deck, "其他::目标");
+        assert_eq!(rs.defaults.protected_deck_prefixes, vec!["新体".to_string(), "其他".to_string()]);
+        // 再执行一次不重复改动
+        assert_eq!(apply_deck_rename_to_rule_set(&mut rs, "旧体", "新体"), 0);
+    }
+
+    #[test]
+    fn untouched_builtin_copies_auto_upgrade_but_custom_ones_stay() {
+        let mut list = vec![
+            legacy_builtin_v3_rule_set(),
+            legacy_builtin_v2_rule_set(),
+            legacy_builtin_v3_rule_set(),
+        ];
+        list[2].rules[0].target_deck = "我的自定义牌组".into();
+        let changed = upgrade_untouched_builtin(&mut list);
+        assert!(changed);
+        assert_eq!(rule_set_content_value(&list[0]), rule_set_content_value(&builtin_v3_rule_set()));
+        assert_eq!(rule_set_content_value(&list[1]), rule_set_content_value(&builtin_v2_rule_set()));
+        assert_eq!(list[2].rules[0].target_deck, "我的自定义牌组", "用户改动过的副本不得被覆盖");
+        // 已是最新时不再重复升级
+        assert!(!upgrade_untouched_builtin(&mut list));
+    }
+
+    #[test]
+    fn load_rule_sets_upgrades_legacy_builtin_on_disk() {
+        let dir = unique_tmp_dir("upgrade-v3");
+        let legacy = vec![legacy_builtin_v3_rule_set()];
+        std::fs::write(
+            dir.join("classify").join("rule_sets.json"),
+            serde_json::to_string_pretty(&legacy).unwrap(),
+        )
+        .unwrap();
+        let _env_guard = crate::classify::TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::env::var("ANKIHUB_SETTINGS_DIR").ok();
+        std::env::set_var("ANKIHUB_SETTINGS_DIR", &dir);
+        let loaded = load_rule_sets().unwrap();
+        match prev {
+            Some(v) => std::env::set_var("ANKIHUB_SETTINGS_DIR", v),
+            None => std::env::remove_var("ANKIHUB_SETTINGS_DIR"),
+        }
+        let v3 = loaded.iter().find(|x| x.id == BUILTIN_V3_ID).expect("v3 方案存在");
+        assert_eq!(rule_set_content_value(v3), rule_set_content_value(&builtin_v3_rule_set()));
+        assert!(v3.rules.iter().all(|r| !r.target_deck.contains("AI智能体")));
+        let disk: Vec<RuleSet> =
+            serde_json::from_str(&std::fs::read_to_string(dir.join("classify").join("rule_sets.json")).unwrap()).unwrap();
+        let disk_v3 = disk.iter().find(|x| x.id == BUILTIN_V3_ID).unwrap();
+        assert_eq!(rule_set_content_value(disk_v3), rule_set_content_value(&builtin_v3_rule_set()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
