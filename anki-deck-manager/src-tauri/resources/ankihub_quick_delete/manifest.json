@@ -1,0 +1,8 @@
+{
+  "package": "ankihub_quick_delete",
+  "name": "AnkiHub 一键删卡",
+  "version": "1.0.1",
+  "min_point_version": 45,
+  "author": "AnkiHub Desktop",
+  "description": "处理笔记样式注入的「删除此卡」按钮：点击后确认并仅删除当前卡片，可撤销。"
+}

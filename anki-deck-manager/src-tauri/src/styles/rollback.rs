@@ -40,6 +40,8 @@ pub struct RollbackResult {
     pub verify_mismatch: Vec<String>,
     pub default_restored: Option<String>,
     pub tweak_restored: bool,
+    pub template_backup_id: Option<String>,
+    pub templates_restored: usize,
     pub scm_unchanged: bool,
     pub notes_count_unchanged: bool,
     pub cards_count_unchanged: bool,
@@ -107,6 +109,7 @@ pub fn preview(backup_id: &str) -> Result<Value, String> {
         "same": same,
         "diff": diff,
         "missing": missing,
+        "templateBackupId": payload.template_backup_id,
     }))
 }
 
@@ -151,6 +154,8 @@ pub async fn execute(app: Option<&AppHandle>, req: &RollbackReq) -> Result<Rollb
         verify_mismatch: Vec::new(),
         default_restored: None,
         tweak_restored: false,
+        template_backup_id: None,
+        templates_restored: 0,
         scm_unchanged: true,
         notes_count_unchanged: true,
         cards_count_unchanged: true,
@@ -177,8 +182,31 @@ pub async fn execute(app: Option<&AppHandle>, req: &RollbackReq) -> Result<Rollb
         Ok((payload.default_before.clone(), true))
     };
 
+    // 同次替换若改过模板（删除按钮注入/清理），一并回滚对应模板备份
+    if let Some(tid) = payload.template_backup_id.clone() {
+        result.template_backup_id = Some(tid.clone());
+        match crate::styles::template_ops::rollback(&tid, false).await {
+            Ok(v) => {
+                let restored_tpl = v["restored"].as_u64().unwrap_or(0) as usize;
+                result.templates_restored = restored_tpl;
+                let failed_n = v["failed"].as_array().map(|a| a.len()).unwrap_or(0);
+                let mismatch_n = v["verifyMismatch"].as_array().map(|a| a.len()).unwrap_or(0);
+                if failed_n > 0 || mismatch_n > 0 {
+                    result.failed.push(FailedType {
+                        name: "删除按钮模板".into(),
+                        error: format!("模板回滚：失败 {failed_n} 个 / 回读不一致 {mismatch_n} 个（模板备份 {tid}）"),
+                    });
+                }
+            }
+            Err(e) => result.failed.push(FailedType {
+                name: "删除按钮模板".into(),
+                error: format!("模板回滚失败（模板备份 {tid}）：{e}"),
+            }),
+        }
+    }
+
     // 无需写入：只恢复设置并标记
-    if to_restore.is_empty() && result.failed.is_empty() {
+    if to_restore.is_empty() && result.failed.is_empty() && result.template_backup_id.is_none() {
         let (d, t) = restore_settings()?;
         result.default_restored = d;
         result.tweak_restored = t;
@@ -272,7 +300,7 @@ pub async fn execute(app: Option<&AppHandle>, req: &RollbackReq) -> Result<Rollb
         let _ = backup::mark_restored(&meta.id);
     }
 
-    if req.sync_after && all_ok && planned > 0 {
+    if req.sync_after && all_ok && (planned > 0 || result.templates_restored > 0) {
         emit_progress(app, "sync", planned, planned, "回滚完成，正在触发 Anki 同步…");
         let st = Instant::now();
         match anki::sync_via_ankiconnect().await {

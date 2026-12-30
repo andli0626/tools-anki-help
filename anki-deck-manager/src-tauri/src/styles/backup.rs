@@ -56,6 +56,9 @@ pub struct BackupPayload {
     pub default_before: Option<String>,
     #[serde(default)]
     pub tweak_before: Option<TweakDoc>,
+    /// 同次替换若改了卡片模板（如删除按钮注入/清理），关联的模板备份 id（回滚时一并恢复）
+    #[serde(default)]
+    pub template_backup_id: Option<String>,
     pub items: Vec<BackupItem>,
 }
 
@@ -115,6 +118,7 @@ pub fn create_backup(
         asset_name: asset_name.to_string(),
         default_before,
         tweak_before,
+        template_backup_id: None,
         items: payload_items,
     };
     let meta = BackupMeta {
@@ -196,6 +200,19 @@ pub fn read_backup(id: &str) -> Result<(BackupMeta, BackupPayload), String> {
     let payload: BackupPayload =
         serde_json::from_str(&payload_text).map_err(|e| format!("解析备份内容失败：{e}"))?;
     Ok((meta, payload))
+}
+
+/// 把模板备份 id 关联进样式备份（供回滚时一并恢复被修改的模板）。
+pub fn attach_template_backup(id: &str, template_backup_id: &str) -> Result<(), String> {
+    if !valid_id(id) || !valid_id(template_backup_id) {
+        return Err("非法的备份 id".into());
+    }
+    let path = style_backup_root().join(id).join("styles-backup.json");
+    let text = fs::read_to_string(&path).map_err(|e| format!("读取样式备份内容失败：{e}"))?;
+    let mut payload: BackupPayload =
+        serde_json::from_str(&text).map_err(|e| format!("解析样式备份内容失败：{e}"))?;
+    payload.template_backup_id = Some(template_backup_id.to_string());
+    write_json(&path, &payload)
 }
 
 pub fn mark_restored(id: &str) -> Result<(), String> {

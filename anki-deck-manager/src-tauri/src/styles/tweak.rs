@@ -116,6 +116,29 @@ pub struct TweakParams {
     pub meta_before_px: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meta_after_px: Option<f64>,
+    // ---------------- v1.18 新增：卡片「删除此卡」按钮（仅 show_delete_button=Some(true) 输出规则） ----------------
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub show_delete_button: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete_button_style: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete_button_placement: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete_button_font_px: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete_button_radius: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete_button_padding_x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete_button_padding_y: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete_button_text_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete_button_bg_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete_button_border_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delete_button_opacity: Option<f64>,
 }
 
 impl TweakParams {
@@ -294,6 +317,19 @@ pub const DEFAULT_A_CARD_BG: &str = "#fffefb";
 pub const DEFAULT_PAGE_BG: &str = "#f6f3ea";
 pub const DEFAULT_ACCENT: &str = "#c8923f";
 pub const DEFAULT_FONT: &str = "default";
+// ---------------- v1.18 删除按钮默认值（折叠基准） ----------------
+pub const DEFAULT_DELETE_BUTTON_STYLE: &str = "soft";
+pub const DEFAULT_DELETE_BUTTON_PLACEMENT: &str = "below";
+pub const DEFAULT_DELETE_BUTTON_FONT_PX: f64 = 13.0;
+pub const DEFAULT_DELETE_BUTTON_RADIUS: f64 = 16.0;
+pub const DEFAULT_DELETE_BUTTON_PADDING_X: f64 = 14.0;
+pub const DEFAULT_DELETE_BUTTON_PADDING_Y: f64 = 5.0;
+pub const DEFAULT_DELETE_BUTTON_TEXT_COLOR: &str = "#b83227";
+pub const DEFAULT_DELETE_BUTTON_BG_COLOR: &str = "#fdeceb";
+pub const DEFAULT_DELETE_BUTTON_BORDER_COLOR: &str = "#f3c1bc";
+pub const DEFAULT_DELETE_BUTTON_OPACITY: f64 = 0.9;
+pub const DELETE_BUTTON_STYLES: &[&str] = &["soft", "outline", "ghost", "solid"];
+pub const DELETE_BUTTON_PLACEMENTS: &[&str] = &["below", "bottomRight", "bottomLeft", "topRight"];
 
 // ---------------- 字体栈白名单（常量，不接受用户输入拼接） ----------------
 
@@ -375,6 +411,37 @@ fn opt_color(raw: &str, default: &str) -> Result<Option<String>, String> {
         Ok(None)
     } else {
         Ok(Some(c))
+    }
+}
+
+/// 枚举选项（白名单）：与默认值相同的折叠为 None。
+fn opt_enum(
+    v: &Value,
+    key: &str,
+    allow: &[&str],
+    default: &str,
+) -> Result<Option<String>, String> {
+    let s = as_string(v, key)?.trim().to_string();
+    if !allow.contains(&s.as_str()) {
+        return Err(format!(
+            "不支持的选项（{key} 仅允许 {}）：{s}",
+            allow.join("/")
+        ));
+    }
+    if s == default {
+        Ok(None)
+    } else {
+        Ok(Some(s))
+    }
+}
+
+/// 0.4–1.0 透明度；默认 0.9 折叠为 None。
+fn opt_opacity(v: f64) -> Option<f64> {
+    let x = clamp_num(v, 0.4, 1.0, 2);
+    if (x - DEFAULT_DELETE_BUTTON_OPACITY).abs() < 1e-9 {
+        None
+    } else {
+        Some(x)
     }
 }
 
@@ -482,6 +549,18 @@ pub fn normalize(raw: &Value) -> Result<TweakParams, String> {
             "figureAfterPx" => p.figure_after_px = opt_int(as_f64(v, k)?, 0.0, 24.0),
             "metaBeforePx" => p.meta_before_px = opt_int(as_f64(v, k)?, 0.0, 24.0),
             "metaAfterPx" => p.meta_after_px = opt_int(as_f64(v, k)?, 0.0, 24.0),
+            // ---- v1.18 删除按钮 ----
+            "showDeleteButton" => p.show_delete_button = opt_bool(as_bool(v, k)?, false),
+            "deleteButtonStyle" => p.delete_button_style = opt_enum(v, k, DELETE_BUTTON_STYLES, DEFAULT_DELETE_BUTTON_STYLE)?,
+            "deleteButtonPlacement" => p.delete_button_placement = opt_enum(v, k, DELETE_BUTTON_PLACEMENTS, DEFAULT_DELETE_BUTTON_PLACEMENT)?,
+            "deleteButtonFontPx" => p.delete_button_font_px = opt_px(as_f64(v, k)?, 11.0, 18.0),
+            "deleteButtonRadius" => p.delete_button_radius = opt_int(as_f64(v, k)?, 0.0, 20.0),
+            "deleteButtonPaddingX" => p.delete_button_padding_x = opt_int(as_f64(v, k)?, 6.0, 28.0),
+            "deleteButtonPaddingY" => p.delete_button_padding_y = opt_int(as_f64(v, k)?, 2.0, 12.0),
+            "deleteButtonTextColor" => p.delete_button_text_color = opt_color(&as_str(v, k)?, DEFAULT_DELETE_BUTTON_TEXT_COLOR)?,
+            "deleteButtonBgColor" => p.delete_button_bg_color = opt_color(&as_str(v, k)?, DEFAULT_DELETE_BUTTON_BG_COLOR)?,
+            "deleteButtonBorderColor" => p.delete_button_border_color = opt_color(&as_str(v, k)?, DEFAULT_DELETE_BUTTON_BORDER_COLOR)?,
+            "deleteButtonOpacity" => p.delete_button_opacity = opt_opacity(as_f64(v, k)?),
             other => return Err(format!("不支持的微调参数：{other}")),
         }
     }
@@ -512,6 +591,22 @@ pub fn normalize(raw: &Value) -> Result<TweakParams, String> {
     }
     if p.card_padding == Some(DEFAULT_CARD_PADDING) {
         p.card_padding = None;
+    }
+    // v1.18 删除按钮：与默认值相同折叠为 None（保存时仍显式保留 showDeleteButton=true 开关）
+    if p.delete_button_font_px == Some(DEFAULT_DELETE_BUTTON_FONT_PX) {
+        p.delete_button_font_px = None;
+    }
+    if p.delete_button_radius == Some(DEFAULT_DELETE_BUTTON_RADIUS) {
+        p.delete_button_radius = None;
+    }
+    if p.delete_button_padding_x == Some(DEFAULT_DELETE_BUTTON_PADDING_X) {
+        p.delete_button_padding_x = None;
+    }
+    if p.delete_button_padding_y == Some(DEFAULT_DELETE_BUTTON_PADDING_Y) {
+        p.delete_button_padding_y = None;
+    }
+    if p.delete_button_opacity == Some(DEFAULT_DELETE_BUTTON_OPACITY) {
+        p.delete_button_opacity = None;
     }
     Ok(p)
 }
@@ -558,6 +653,18 @@ pub fn schema() -> Value {
         { "value": "default", "label": "默认（等宽 · 随基础样式）" },
         { "value": "mono", "label": "等宽（SF Mono / Menlo / Consolas）" },
         { "value": "sans", "label": "黑体（苹方 / 思源黑体 / 雅黑）" },
+    ]);
+    let delete_style_options = serde_json::json!([
+        { "value": "soft", "label": "柔和填充（推荐）" },
+        { "value": "outline", "label": "描边" },
+        { "value": "ghost", "label": "极简文字" },
+        { "value": "solid", "label": "实心警示" },
+    ]);
+    let delete_placement_options = serde_json::json!([
+        { "value": "below", "label": "答案卡下方居中" },
+        { "value": "bottomRight", "label": "右下角悬浮" },
+        { "value": "bottomLeft", "label": "左下角悬浮" },
+        { "value": "topRight", "label": "右上角悬浮" },
     ]);
     let gap_items: Vec<Value> = TEXT_GAP_RULES
         .iter()
@@ -673,6 +780,23 @@ pub fn schema() -> Value {
                     { "key": "showAnswerBadge", "label": "「答案」胶囊", "control": "bool", "default": true, "hint": "关闭后恢复答卡顶部的分隔线" },
                     { "key": "metaItalic", "label": "辅助信息斜体", "control": "bool", "default": true, "hint": "分类 / 生成时间 / 来源" },
                     { "key": "optionsPerLine", "label": "选择题选项逐行", "control": "bool", "default": true, "hint": "关闭后题干空白折叠，A/B/C/D 会连排（不建议）" },
+                ],
+            },
+            {
+                "id": "deleteButton",
+                "label": "删除按钮",
+                "items": [
+                    { "key": "showDeleteButton", "label": "显示「删除此卡」按钮", "control": "bool", "default": false, "hint": "答案面末尾注入按钮（需配套 Anki 插件 ankihub_quick_delete；手机端 AnkiDroid/AnkiMobile 不支持插件，按钮会自动隐藏，仅桌面 Anki 显示；一键替换时同步写入模板，关闭后自动清理）" },
+                    { "key": "deleteButtonStyle", "label": "按钮风格", "control": "select", "default": DEFAULT_DELETE_BUTTON_STYLE, "options": delete_style_options, "hint": "柔和填充为浅红底红字；实心警示以文字色作底色" },
+                    { "key": "deleteButtonPlacement", "label": "按钮位置", "control": "select", "default": DEFAULT_DELETE_BUTTON_PLACEMENT, "options": delete_placement_options, "hint": "下方居中随答案卡排布；悬浮位置固定在视口角落" },
+                    { "key": "deleteButtonFontPx", "label": "按钮字号", "control": "range", "min": 11, "max": 18, "step": 1, "unit": "px", "default": DEFAULT_DELETE_BUTTON_FONT_PX },
+                    { "key": "deleteButtonRadius", "label": "圆角", "control": "range", "min": 0, "max": 20, "step": 1, "unit": "px", "default": DEFAULT_DELETE_BUTTON_RADIUS },
+                    { "key": "deleteButtonPaddingX", "label": "左右内边距", "control": "range", "min": 6, "max": 28, "step": 1, "unit": "px", "default": DEFAULT_DELETE_BUTTON_PADDING_X },
+                    { "key": "deleteButtonPaddingY", "label": "上下内边距", "control": "range", "min": 2, "max": 12, "step": 1, "unit": "px", "default": DEFAULT_DELETE_BUTTON_PADDING_Y },
+                    { "key": "deleteButtonTextColor", "label": "文字颜色", "control": "color", "default": DEFAULT_DELETE_BUTTON_TEXT_COLOR },
+                    { "key": "deleteButtonBgColor", "label": "底色（浅色模式）", "control": "color", "default": DEFAULT_DELETE_BUTTON_BG_COLOR, "hint": "柔和填充风格生效；夜间模式自动深色适配" },
+                    { "key": "deleteButtonBorderColor", "label": "描边颜色", "control": "color", "default": DEFAULT_DELETE_BUTTON_BORDER_COLOR },
+                    { "key": "deleteButtonOpacity", "label": "透明度", "control": "range", "min": 0.4, "max": 1, "step": 0.05, "unit": "×", "default": DEFAULT_DELETE_BUTTON_OPACITY },
                 ],
             },
         ],
@@ -935,6 +1059,99 @@ pub fn override_css(asset_id: &str, params: &TweakParams) -> String {
                 "{} {{ margin-bottom: 0; }}",
                 with_pseudo(rule.selectors, ":last-child")
             ));
+        }
+    }
+
+    // ======== v1.18 追加段：卡片「删除此卡」按钮（仅显式开启时输出；样式参数在白名单内） ========
+    if params.show_delete_button == Some(true) {
+        let style = params
+            .delete_button_style
+            .as_deref()
+            .filter(|s| DELETE_BUTTON_STYLES.contains(s))
+            .unwrap_or(DEFAULT_DELETE_BUTTON_STYLE);
+        let placement = params
+            .delete_button_placement
+            .as_deref()
+            .filter(|s| DELETE_BUTTON_PLACEMENTS.contains(s))
+            .unwrap_or(DEFAULT_DELETE_BUTTON_PLACEMENT);
+        let text = params
+            .delete_button_text_color
+            .as_deref()
+            .filter(|c| normalize_color(c).is_ok())
+            .unwrap_or(DEFAULT_DELETE_BUTTON_TEXT_COLOR);
+        let bg = params
+            .delete_button_bg_color
+            .as_deref()
+            .filter(|c| normalize_color(c).is_ok())
+            .unwrap_or(DEFAULT_DELETE_BUTTON_BG_COLOR);
+        let border = params
+            .delete_button_border_color
+            .as_deref()
+            .filter(|c| normalize_color(c).is_ok())
+            .unwrap_or(DEFAULT_DELETE_BUTTON_BORDER_COLOR);
+        let font_px = params
+            .delete_button_font_px
+            .unwrap_or(DEFAULT_DELETE_BUTTON_FONT_PX);
+        let radius = params
+            .delete_button_radius
+            .unwrap_or(DEFAULT_DELETE_BUTTON_RADIUS);
+        let pad_x = params
+            .delete_button_padding_x
+            .unwrap_or(DEFAULT_DELETE_BUTTON_PADDING_X);
+        let pad_y = params
+            .delete_button_padding_y
+            .unwrap_or(DEFAULT_DELETE_BUTTON_PADDING_Y);
+        let opacity = params
+            .delete_button_opacity
+            .unwrap_or(DEFAULT_DELETE_BUTTON_OPACITY);
+
+        rules.push(format!(
+            ".ah-del-card {{ display: inline-flex; align-items: center; justify-content: center; gap: 4px; box-sizing: border-box; font-family: inherit; font-size: {}px; font-weight: 600; line-height: 1; padding: {}px {}px; border-radius: {}px; cursor: pointer; opacity: {}; -webkit-tap-highlight-color: transparent; transition: opacity .15s ease, transform .1s ease; user-select: none; }}",
+            fmt_num(font_px),
+            fmt_num(pad_y),
+            fmt_num(pad_x),
+            fmt_num(radius),
+            fmt_num(opacity)
+        ));
+        let variant = match style {
+            "outline" => format!(
+                ".ah-del-card {{ background: transparent; color: {text}; border: 1px solid {text}; }}"
+            ),
+            "ghost" => format!(
+                ".ah-del-card {{ background: transparent; color: {text}; border: 1px solid transparent; }}"
+            ),
+            "solid" => format!(
+                ".ah-del-card {{ background: {text}; color: {}; border: 1px solid {text}; }}",
+                contrast_text(text)
+            ),
+            _ => format!(
+                ".ah-del-card {{ background: {bg}; color: {text}; border: 1px solid {border}; }}"
+            ),
+        };
+        rules.push(variant);
+        let pos = match placement {
+            "bottomRight" => ".ah-del-card { position: fixed; right: 12px; bottom: 14px; z-index: 99; }",
+            "bottomLeft" => ".ah-del-card { position: fixed; left: 12px; bottom: 14px; z-index: 99; }",
+            "topRight" => ".ah-del-card { position: fixed; right: 12px; top: 10px; z-index: 99; }",
+            _ => ".ah-del-card { display: flex; width: fit-content; margin: 12px auto 0; }",
+        };
+        rules.push(pos.into());
+        rules.push(".ah-del-card:hover { opacity: 1; }".into());
+        rules.push(".ah-del-card:active { transform: scale(.97); }".into());
+        // 移动端（AnkiDroid / AnkiMobile）不支持桌面插件：按平台 body 类兜底隐藏按钮
+        rules.push(
+            ".android .ah-del-card, .iphone .ah-del-card, .ipad .ah-del-card, .mobile .ah-del-card { display: none !important; }"
+                .into(),
+        );
+        // 夜间模式自动深色适配：仅当用户未自定义配色且非实心风格时追加，保证深色背景下可读
+        let using_default_colors = params.delete_button_text_color.is_none()
+            && params.delete_button_bg_color.is_none()
+            && params.delete_button_border_color.is_none();
+        if style != "solid" && using_default_colors {
+            rules.push(
+                ".nightMode .ah-del-card, .night_mode .ah-del-card { background: #3a2220; color: #ff9a8f; border-color: #6b3a36; }"
+                    .into(),
+            );
         }
     }
 
@@ -1243,6 +1460,9 @@ mod tests {
             "tableBeforePx", "tableAfterPx",
             "figureBeforePx", "figureAfterPx",
             "metaBeforePx", "metaAfterPx",
+            "showDeleteButton", "deleteButtonStyle", "deleteButtonPlacement",
+            "deleteButtonFontPx", "deleteButtonRadius", "deleteButtonPaddingX", "deleteButtonPaddingY",
+            "deleteButtonTextColor", "deleteButtonBgColor", "deleteButtonBorderColor", "deleteButtonOpacity",
         ];
         let mut a = keys.clone();
         a.sort();
@@ -1414,5 +1634,75 @@ mod tests {
         let css = override_css("paper-sheet-v2", &q);
         assert!(!css.contains("*/ } body"));
         assert!(css.contains("* / } body"));
+    }
+
+    // ---------------- v1.18 删除按钮 ----------------
+
+    #[test]
+    fn delete_button_off_by_default_and_byte_stable() {
+        // 未开启时：即使带了按钮参数也不输出任何规则；旧参数覆盖层字节不变
+        let p = normalize(&serde_json::json!({
+            "showDeleteButton": false, "deleteButtonStyle": "solid", "deleteButtonFontPx": 16
+        }))
+        .unwrap();
+        assert!(p.show_delete_button.is_none());
+        assert_eq!(override_css("paper-sheet-v2", &p), "");
+        let old = normalize(&serde_json::json!({
+            "qFontPx": 21, "qLineHeight": 1.55, "aFontPx": 18.5, "cardPadding": 16,
+            "pageBg": "#f0ece0", "accent": "#2e6f5e", "showQBar": false,
+            "showAnswerBadge": false, "metaItalic": false, "optionsPerLine": false
+        }))
+        .unwrap();
+        assert_eq!(override_css("paper-sheet-v2", &old), OLD_PARAMS_GOLDEN);
+    }
+
+    #[test]
+    fn delete_button_normalize_and_render() {
+        let p = normalize(&serde_json::json!({
+            "showDeleteButton": true, "deleteButtonStyle": "outline",
+            "deleteButtonPlacement": "bottomRight", "deleteButtonFontPx": 99,
+            "deleteButtonRadius": 4, "deleteButtonPaddingX": 20, "deleteButtonPaddingY": 1,
+            "deleteButtonTextColor": "#AA0000", "deleteButtonBgColor": "#FFEEEE",
+            "deleteButtonBorderColor": "#CC8888", "deleteButtonOpacity": 0.01
+        }))
+        .unwrap();
+        assert_eq!(p.show_delete_button, Some(true));
+        assert_eq!(p.delete_button_style.as_deref(), Some("outline"));
+        assert_eq!(p.delete_button_placement.as_deref(), Some("bottomRight"));
+        assert_eq!(p.delete_button_font_px, Some(18.0));
+        assert_eq!(p.delete_button_padding_x, Some(20.0));
+        assert_eq!(p.delete_button_padding_y, Some(2.0));
+        assert_eq!(p.delete_button_text_color.as_deref(), Some("#aa0000"));
+        assert_eq!(p.delete_button_opacity, Some(0.4));
+        let css = override_css("paper-sheet-v2", &p);
+        assert!(css.contains("font-size: 18px;"));
+        assert!(css.contains("padding: 2px 20px;"));
+        assert!(css.contains("border-radius: 4px;"));
+        assert!(css.contains("opacity: 0.4;"));
+        assert!(css.contains(".ah-del-card { background: transparent; color: #aa0000; border: 1px solid #aa0000; }"));
+        assert!(css.contains(".ah-del-card { position: fixed; right: 12px; bottom: 14px; z-index: 99; }"));
+        // 自定义配色时不追加夜间默认配色
+        assert!(!css.contains(".nightMode .ah-del-card"));
+
+        // 默认配置：软填充 + 下方居中 + 夜间深色适配
+        let d = normalize(&serde_json::json!({ "showDeleteButton": true })).unwrap();
+        assert_eq!(d.delete_button_style, None);
+        assert_eq!(d.delete_button_placement, None);
+        assert_eq!(d.delete_button_font_px, None);
+        let css_d = override_css("paper-sheet-v2", &d);
+        assert!(css_d.contains(".ah-del-card { background: #fdeceb; color: #b83227; border: 1px solid #f3c1bc; }"));
+        assert!(css_d.contains("margin: 12px auto 0;"));
+        assert!(css_d.contains(".nightMode .ah-del-card"));
+
+        // 实心风格使用文字色作底、对比色作文字
+        let s = normalize(&serde_json::json!({ "showDeleteButton": true, "deleteButtonStyle": "solid" })).unwrap();
+        let css_s = override_css("paper-sheet-v2", &s);
+        assert!(css_s.contains(".ah-del-card { background: #b83227; color: #ffffff; border: 1px solid #b83227; }"));
+        assert!(!css_s.contains(".nightMode .ah-del-card"));
+
+        // 白名单拒绝非法风格与位置
+        assert!(normalize(&serde_json::json!({"deleteButtonStyle": "x"})).unwrap_err().contains("不支持的选项"));
+        assert!(normalize(&serde_json::json!({"deleteButtonPlacement": "top"})).unwrap_err().contains("不支持的选项"));
+        assert!(normalize(&serde_json::json!({"deleteButtonTextColor": "red"})).unwrap_err().contains("#RRGGBB"));
     }
 }

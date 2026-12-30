@@ -27,6 +27,8 @@ pub enum Filter {
     NewAndDueToday,
     /// 全部复习卡（queue=2，含未来到期，不含学习中/重学中）
     ReviewAll,
+    /// 未来到期的复习卡（queue=2 且 due > today，排除今日到期/逾期与学习中）
+    ReviewFuture,
     All,
 }
 
@@ -120,18 +122,33 @@ fn try_backup_snapshot(src: &std::path::Path) -> Result<Snapshot, String> {
         Ok(c) => c,
         Err(e) => return Err(fail(&tmp, format!("只读打开源库失败：{e}"))),
     };
-    let _ = src_conn.busy_timeout(std::time::Duration::from_millis(2500));
+    let _ = src_conn.busy_timeout(std::time::Duration::from_millis(300));
     let mut dst = match Connection::open(&to) {
         Ok(c) => c,
         Err(e) => return Err(fail(&tmp, format!("创建快照文件失败：{e}"))),
     };
     {
+        use rusqlite::backup::StepResult;
         let backup = match Backup::new(&src_conn, &mut dst) {
             Ok(b) => b,
             Err(e) => return Err(fail(&tmp, format!("初始化备份失败：{e}"))),
         };
-        if let Err(e) = backup.run_to_completion(256, std::time::Duration::from_millis(0), None) {
-            return Err(fail(&tmp, format!("备份中断：{e}")));
+        // 源库被 Anki 独占加锁时 sqlite3_backup_step 会一直返回 BUSY/LOCKED；
+        // 原 run_to_completion 会无限重试把整个快照卡死，这里限时等待，超时交给「复制主库 + WAL」回退路径。
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+        loop {
+            match backup.step(256) {
+                Ok(StepResult::Done) => break,
+                Ok(StepResult::More) => {}
+                Ok(StepResult::Busy) | Ok(StepResult::Locked) => {
+                    if std::time::Instant::now() >= deadline {
+                        return Err(fail(&tmp, "源库被占用（等待数据库锁超时）".into()));
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(120));
+                }
+                Ok(_) => {}
+                Err(e) => return Err(fail(&tmp, format!("备份中断：{e}"))),
+            }
         }
     }
     drop(src_conn);
@@ -506,6 +523,7 @@ pub fn card_ids_in(
             Filter::DueToday => q == 2 && due <= today,
             Filter::NewAndDueToday => q == 0 || (q == 2 && due <= today),
             Filter::ReviewAll => q == 2,
+            Filter::ReviewFuture => q == 2 && due > today,
             Filter::All => true,
         };
         if keep {
@@ -638,6 +656,32 @@ mod tests {
         snap.conn.execute("UPDATE cards SET queue = 3 WHERE id = 5", []).unwrap();
         let ids = card_ids_in(&snap, &["A".to_string()], Filter::ReviewAll, None).unwrap();
         assert_eq!(sorted(ids), vec![2, 3]);
+    }
+
+    #[test]
+    fn review_future_only_returns_future_review_cards() {
+        let snap = temp_snapshot();
+        let today = today_number(&snap).unwrap();
+        let rows = [
+            (101i64, 1i64, 2i64, today - 1), // 逾期 → 不选
+            (102, 1, 2, today),              // 今日到期 → 不选
+            (103, 1, 2, today + 1),          // 未来到期 → 选中
+            (104, 1, 2, today + 30),         // 未来到期 → 选中
+            (105, 1, 0, today + 5),          // 新卡 → 不选
+            (106, 1, 1, today + 5),          // 学习中 → 不选
+            (107, 1, 3, today + 5),          // 重学中 → 不选
+            (108, 1, -1, today + 5),         // 暂停 → 不选
+        ];
+        for (id, did, queue, due) in rows {
+            snap.conn
+                .execute(
+                    "INSERT INTO cards (id, did, queue, due) VALUES (?1, ?2, ?3, ?4)",
+                    rusqlite::params![id, did, queue, due],
+                )
+                .unwrap();
+        }
+        let ids = card_ids_in(&snap, &["A".to_string()], Filter::ReviewFuture, None).unwrap();
+        assert_eq!(sorted(ids), vec![103, 104]);
     }
 
     #[test]

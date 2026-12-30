@@ -316,6 +316,57 @@ body{
 .sb-est{margin-left:auto;font-size:calc(11px * var(--fs-scale, 1));color:#0b4f9e;background:rgba(10,132,255,.08);border-radius:8px;padding:4px 9px;white-space:nowrap}
 .sb-est b{font-weight:650;font-variant-numeric:tabular-nums}
 .sb-err{margin-left:auto;font-size:calc(11px * var(--fs-scale, 1));color:#c0271e;background:rgba(255,69,58,.08);border-radius:8px;padding:4px 9px;white-space:nowrap}
+/* 状态设置 · 今日复习卡片 */
+.today-box{margin-top:10px;padding:10px;border:1px solid rgba(10,132,255,.16);border-radius:12px;background:rgba(10,132,255,.045);display:flex;flex-direction:column;gap:8px}
+.today-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.today-head b{font-size:calc(12px * var(--fs-scale, 1));color:#0b3c7d;font-weight:650;white-space:nowrap}
+.today-head span{font-size:calc(10px * var(--fs-scale, 1));color:var(--text-3);line-height:1.4}
+.today-target{display:flex;align-items:center;gap:6px;min-width:0;font-size:calc(11px * var(--fs-scale, 1));color:var(--text-2)}
+.today-target .lb{flex:none;color:var(--text-3);font-size:calc(10.5px * var(--fs-scale, 1))}
+.today-target b{flex:1;min-width:0;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.today-target .btn.mini{flex:none}
+.today-split{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 8px;border-radius:8px;background:rgba(10,132,255,.06);font-size:calc(10.5px * var(--fs-scale, 1));color:var(--text-2);line-height:1.4}
+.today-split label{display:inline-flex;align-items:center;gap:5px;font-weight:600;color:#0b4f9e;cursor:pointer;white-space:nowrap}
+.today-split input[type=checkbox]{width:13px;height:13px;margin:0;accent-color:#0a84ff;cursor:pointer}
+.today-split span{color:var(--text-3);min-width:0}
+.today-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:calc(11px * var(--fs-scale, 1));color:var(--text-2)}
+.today-row .lb,.today-row .u{color:var(--text-3);font-size:calc(10.5px * var(--fs-scale, 1))}
+.today-in{width:56px;height:28px;padding:0 5px;text-align:center;font-size:calc(12px * var(--fs-scale, 1));border-radius:7px;font-variant-numeric:tabular-nums;flex:none}
+.today-in.err{border-color:rgba(255,69,58,.6);color:#c0271e}
+.today-est{margin-left:auto;font-size:calc(10.5px * var(--fs-scale, 1));color:#0b4f9e;white-space:nowrap}
+.today-est b{font-weight:650;font-variant-numeric:tabular-nums}
+.today-short{color:#b25b00;font-weight:600}
+.today-err{font-size:calc(10.5px * var(--fs-scale, 1));color:#c0271e;line-height:1.4}
+.today-btn{width:100%;min-height:32px;padding:6px 10px;font-size:calc(12px * var(--fs-scale, 1));font-weight:600}
+.status-page .status-side .today-box{padding:9px 10px;gap:7px}
+.status-page .status-side .today-btn{min-height:30px}
+/* 今日复习 · 目标牌组选择弹层 */
+.today-deck-modal{width:min(720px,100%)}
+.today-deck-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.today-deck-search{flex:1 1 200px;max-width:none;min-width:160px;height:30px;font-size:calc(11.5px * var(--fs-scale, 1));padding:0 10px}
+.today-deck-count{font-size:calc(10.5px * var(--fs-scale, 1));color:var(--text-3);font-variant-numeric:tabular-nums;white-space:nowrap}
+.today-deck-summary{display:flex;align-items:center;gap:12px;flex-wrap:wrap;padding:7px 10px;margin-bottom:8px;border-radius:9px;background:rgba(10,132,255,.06);font-size:calc(11px * var(--fs-scale, 1));color:var(--text-2)}
+.today-deck-summary b{color:#0b4f9e;font-variant-numeric:tabular-nums}
+.today-deck-list{max-height:min(420px,calc(100vh - 300px));min-height:180px;overflow-y:auto;border:1px solid rgba(15,23,42,.08);border-radius:10px;background:rgba(255,255,255,.66)}
+.today-deck-row{display:flex;align-items:center;gap:8px;padding:7px 10px;border-bottom:1px dashed rgba(15,23,42,.07);cursor:pointer;font-size:calc(11.5px * var(--fs-scale, 1));line-height:1.4;transition:background .12s}
+.today-deck-row:last-child{border-bottom:none}
+.today-deck-row:hover{background:rgba(10,132,255,.045)}
+.today-deck-row.on{background:rgba(10,132,255,.10)}
+.today-deck-row.covered{background:rgba(10,132,255,.045)}
+.today-deck-row.covered .chk{opacity:.55}
+.today-deck-row .chk{cursor:inherit}
+.today-deck-row .nm{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)}
+.today-deck-row.covered .nm{color:var(--text-2)}
+.today-deck-row .meta{flex:none;font-size:calc(10.5px * var(--fs-scale, 1));color:var(--text-3);white-space:nowrap;font-variant-numeric:tabular-nums}
+.today-deck-row .meta b{font-weight:600;color:var(--text-2)}
+.today-deck-row.off{opacity:.45;cursor:not-allowed}
+.today-deck-row.off:hover{background:transparent}
+.today-deck-foot{flex-wrap:wrap}
+@media (max-width:640px){
+  .today-deck-row{flex-wrap:wrap;row-gap:2px}
+  .today-deck-row .meta{margin-left:24px;white-space:normal}
+  .today-deck-tools .btn{margin-left:0}
+}
 .ops.single{grid-template-columns:1fr}
 .status-side .op .s{line-height:1.45}
 /* 状态设置信息密度收紧（随机排期展开后同样生效），保证 1280×860 一屏不滚动 */

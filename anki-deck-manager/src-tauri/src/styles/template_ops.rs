@@ -215,7 +215,7 @@ pub fn dry_run() -> Result<Value, String> {
     }))
 }
 
-async fn update_model_templates(name: &str, templates: &[(String, String, String)]) -> Result<(), String> {
+pub async fn update_model_templates(name: &str, templates: &[(String, String, String)]) -> Result<(), String> {
     // templates: [(模板名, qfmt, afmt)]
     // 本机 AnkiConnect（新版）legacy 适配层使用 Front/Back 键接收模板内容
     let mut map = serde_json::Map::new();

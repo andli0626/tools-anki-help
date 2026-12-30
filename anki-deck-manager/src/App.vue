@@ -45,7 +45,7 @@ const statusOpen = ref(new Set())
 // 选择范围筛选：关键词（匹配完整路径）+ 仅看有卡牌
 const statusQuery = ref('')
 const statusOnlyCards = ref(false)
-const health = ref({ connected: false, api: 0, collection: '', deckCount: 0, endpoint: '127.0.0.1:8765' })
+const health = ref({ connected: false, api: 0, collection: '', endpoint: '127.0.0.1:8765' })
 // 自建同步服务状态（全局联动：侧栏连接卡 / 标题栏胶囊 / 概览环境与安全 / 牌组页脚）
 const selfsync = ref(null)
 const targetInfo = computed(() => selfsync.value?.current_target || null)
@@ -146,6 +146,15 @@ const spreadMin = ref(1)
 const spreadMax = ref(30)
 const spreadReset = ref(false)
 const spreadMode = ref('random')
+// 今日复习卡片：从目标牌组的未来复习卡固定新增 N 张，到期日改为今天
+const todayCount = ref(100)
+const todayTargetMode = ref('selected') // selected=沿用左侧已选 | custom=自定义目标牌组
+const todayDecks = ref(new Set())
+const todayDeckOpen = ref(false)
+const todayDeckSearch = ref('')
+const todayDeckDraft = ref(new Set())
+// 全部一级牌组被选中时，默认按每个一级牌组分别抽 N 张（可取消改为合并抽取）
+const todayPerDeck = ref(true)
 
 const groupMode = ref('cards')
 const moveSel = ref(new Set())
@@ -359,6 +368,87 @@ const spreadPerDay = computed(() => spreadValid.value ? pickedCount.value / Math
 // 复习卡（今日到期 / 全部复习卡）可勾选 `!` 连间隔一起重置；新卡不需要，Anki 会自动按随机天数设初始间隔
 const spreadHasReset = computed(() => cardKind.value === 'review' || cardKind.value === 'review_all')
 
+// —— 今日复习卡片：目标牌组解析与校验 ——
+const todayCustomRoots = computed(() => {
+  const fullSet = new Set(flatAll.value.map(d => d.full))
+  const s = dedupeSelection(new Set([...todayDecks.value].filter(f => fullSet.has(f))))
+  return flatAll.value.filter(d => s.has(d.full))
+})
+const todayTargetRoots = computed(() => todayTargetMode.value === 'custom' ? todayCustomRoots.value : selectedRoots.value)
+const todayTargetNames = computed(() => todayTargetRoots.value.map(d => d.full))
+const todayTopRoots = computed(() => todayTargetRoots.value.filter(d => !d.full.includes('::')))
+const todayPerDeckRoots = computed(() => todayTopRoots.value.filter(d => Math.max(0, d.due - d.due_today) > 0))
+// 「勾选了全部」：目标范围覆盖了所有有未来复习卡的一级牌组（左侧全选 / 弹层全选 / 手动选满一级牌组）
+const todayAllScope = computed(() => {
+  if (!todayTopRoots.value.length) return false
+  const names = new Set(todayTargetNames.value)
+  const tops = decks.value.filter(d => Math.max(0, d.due - d.due_today) > 0)
+  return tops.length > 0 && tops.every(d => names.has(d.full))
+})
+const todayPerDeckActive = computed(() => todayAllScope.value && todayPerDeck.value)
+const todayTargetLabel = computed(() => todayAllScope.value ? '全部一级牌组' : (todayTargetMode.value === 'custom' ? '自定义' : '沿用左侧已选'))
+const todayNum = computed(() => {
+  const n = Number(todayCount.value)
+  return todayCount.value !== '' && todayCount.value !== null && Number.isInteger(n) && n >= 1 && n <= 1000 ? n : 0
+})
+const todayPerDeckExpected = computed(() => todayPerDeckRoots.value.reduce(
+  (a, d) => a + Math.min(todayNum.value, Math.max(0, d.due - d.due_today)), 0
+))
+const todayShortDecks = computed(() => todayPerDeckRoots.value.filter(
+  d => Math.max(0, d.due - d.due_today) < todayNum.value
+).length)
+const todayReviewAll = computed(() => todayTargetRoots.value.reduce((a, d) => a + d.due, 0))
+const todayDueToday = computed(() => todayTargetRoots.value.reduce((a, d) => a + d.due_today, 0))
+const pickedReviewFuture = computed(() => Math.max(0, todayReviewAll.value - todayDueToday.value))
+const todayTargetErr = computed(() => todayTargetRoots.value.length ? '' : '请选择目标牌组')
+const todayCountErr = computed(() => {
+  const n = todayCount.value
+  if (n === '' || n === null || !Number.isInteger(n) || n < 1 || n > 1000) return '今日数量需为 1–1000 的整数'
+  return ''
+})
+const todayErr = computed(() => {
+  if (todayTargetErr.value) return todayTargetErr.value
+  if (todayCountErr.value) return todayCountErr.value
+  if (pickedReviewFuture.value <= 0) return '目标牌组没有未来到期复习卡可抽'
+  return ''
+})
+const todayValid = computed(() => !todayErr.value)
+const todayBtnText = computed(() => {
+  if (run.value && run.value.active && run.value.title && run.value.title.startsWith('生成今日复习')) {
+    return `生成中 ${fmt(run.value.done)} / ${fmt(run.value.total)}…`
+  }
+  if (todayPerDeckActive.value) {
+    return `按一级牌组生成今日卡片（每组 ${fmt(todayNum.value)} 张 · 预计 ${fmt(todayPerDeckExpected.value)} 张）`
+  }
+  return `生成今日复习卡片 ${fmt(todayNum.value)} 张`
+})
+
+// 目标牌组弹层：草稿、可见行、父子覆盖去重
+const todayDraftRoots = computed(() => {
+  const fullSet = new Set(flatAll.value.map(d => d.full))
+  const s = dedupeSelection(new Set([...todayDeckDraft.value].filter(f => fullSet.has(f))))
+  return flatAll.value.filter(d => s.has(d.full))
+})
+const todayDraftFuture = computed(() => todayDraftRoots.value.reduce((a, d) => a + Math.max(0, d.due - d.due_today), 0))
+const todayDraftCoveredSet = computed(() => {
+  const s = new Set(todayDeckDraft.value)
+  for (const d of flatAll.value) {
+    if (s.has(d.full)) continue
+    const parts = d.full.split('::')
+    let prefix = ''
+    for (let i = 0; i < parts.length - 1; i++) {
+      prefix = prefix ? `${prefix}::${parts[i]}` : parts[i]
+      if (todayDeckDraft.value.has(prefix)) { s.add(d.full); break }
+    }
+  }
+  return s
+})
+const todayDeckRows = computed(() => {
+  const k = todayDeckSearch.value.trim().toLocaleLowerCase('zh-CN')
+  if (!k) return statusFlatRows.value
+  return statusFlatRows.value.filter(d => d.full.toLocaleLowerCase('zh-CN').includes(k))
+})
+
 // 处理动作：Easy 适合「确实太简单」的卡；清到期复习卡积压用「重置为新卡」——
 // 只把卡退回未学习队列，不写 revlog、不打 ease=4，不会把间隔放大 4 倍、也不污染记忆曲线。
 // 随机排期：走 Anki 原生「更改到期日」语义——新卡转复习卡、初始间隔=随机天数；复习卡默认只改到期日。
@@ -391,7 +481,7 @@ const opReason = computed(() => {
         : '按时写入 revlog、等同一次真实作答；复习卡间隔按 Easy 系数放大，且不可静默撤销。'
 })
 const opTitle = computed(() => `${opLabel.value} · ${kindLabel.value}`)
-const isOpRun = r => !!r && (r.title.startsWith('标记简单') || r.title.startsWith('重置为新卡') || r.title.startsWith('混合处理') || r.title.startsWith('随机评分') || r.title.startsWith('随机排期'))
+const isOpRun = r => !!r && (r.title.startsWith('标记简单') || r.title.startsWith('重置为新卡') || r.title.startsWith('混合处理') || r.title.startsWith('随机评分') || r.title.startsWith('随机排期') || r.title.startsWith('生成今日复习'))
 // 切换处理对象 / 勾选牌组时清掉上一轮结果，避免「已完成 77 / 77」和新命中数同屏被误读
 function clearRun () {
   if (run.value && !run.value.active) run.value = null
@@ -402,6 +492,92 @@ function setKind (k) {
   // 「全部复习卡」只开放随机排期，避免误把未来复习计划评分 / 重置
   op.value = k === 'mixed' ? 'mix' : k === 'review_all' ? 'spread' : k === 'review' ? 'random' : 'easy'
   clearRun()
+}
+
+// —— 今日复习卡片：目标牌组选择弹层与执行 ——
+function openTodayDeckPicker() {
+  const src = todayTargetMode.value === 'custom' ? todayDecks.value : selected.value
+  const fullSet = new Set(flatAll.value.map(d => d.full))
+  todayDeckDraft.value = dedupeSelection(new Set([...src].filter(f => fullSet.has(f))))
+  todayDeckSearch.value = ''
+  todayDeckOpen.value = true
+}
+function todayDeckToggle(full) {
+  const node = flatAll.value.find(d => d.full === full)
+  if (!node || node.due <= 0) return
+  const s = new Set(todayDeckDraft.value)
+  if (s.has(full)) {
+    s.delete(full)
+  } else {
+    // 父子互斥：选父级清掉子孙，选子级清掉祖先，避免重复计数
+    for (const f of [...s]) if (f.startsWith(full + '::')) s.delete(f)
+    const parts = full.split('::')
+    let prefix = ''
+    for (let i = 0; i < parts.length - 1; i++) {
+      prefix = prefix ? `${prefix}::${parts[i]}` : parts[i]
+      s.delete(prefix)
+    }
+    s.add(full)
+  }
+  todayDeckDraft.value = s
+}
+function todayDeckUseLeft() {
+  todayTargetMode.value = 'selected'
+  todayDeckOpen.value = false
+  clearRun()
+}
+function todayDeckAll() {
+  const names = todayDeckRows.value.filter(d => d.due > 0).map(d => d.full)
+  todayDeckDraft.value = dedupeSelection(new Set(names))
+}
+function todayDeckClear() {
+  todayDeckDraft.value = new Set()
+}
+function todayDeckConfirm() {
+  const s = dedupeSelection(new Set(todayDeckDraft.value))
+  if (!s.size) return
+  todayDecks.value = new Set(s)
+  todayTargetMode.value = 'custom'
+  todayDeckOpen.value = false
+  clearRun()
+}
+async function doDrawToday() {
+  if (run.value && run.value.active) return
+  if (todayErr.value) return message.warning(todayErr.value)
+  const perDeck = todayPerDeckActive.value
+  const targetDecks = perDeck ? todayPerDeckRoots.value.map(d => d.full) : [...todayTargetNames.value]
+  const n = Number(todayCount.value)
+  const future = pickedReviewFuture.value
+  const expected = perDeck ? todayPerDeckExpected.value : Math.min(n, future)
+  const shortDecks = perDeck ? todayShortDecks.value : 0
+  const batches = Math.max(1, Math.ceil(expected / 100))
+  const preview = targetDecks.slice(0, 3).join('、')
+  const extra = targetDecks.length > 3 ? ` 等 ${targetDecks.length} 个` : ''
+  const targetNote = todayTargetMode.value === 'custom' ? `（${preview}${extra}）` : ''
+  const confirmText = perDeck
+    ? `按一级牌组分别生成：共 ${targetDecks.length} 个一级牌组${targetDecks.length > 3 ? `（${preview}${extra}）` : ''}，每个一级牌组随机抽取 ${fmt(n)} 张（不足取全部${shortDecks ? `，${shortDecks} 个一级牌组可抽不足` : ''}，预计共 ${fmt(expected)} 张），到期日改为今天（不改间隔、不写 revlog、复习历史保留），分 ${batches} 批执行，执行前自动整库备份。`
+    : `从目标牌组 ${targetDecks.length} 个${targetNote}（可抽未来复习卡 ${fmt(future)} 张）中随机抽取 ${fmt(n)} 张，到期日改为今天（不改间隔、不写 revlog、复习历史保留），分 ${batches} 批执行，执行前自动整库备份。`
+  const ok = await confirm('生成今日复习卡片', confirmText, false)
+  if (!ok) return
+  run.value = { active: true, done: 0, total: expected, failed: 0, title: '生成今日复习卡片 · 全部复习卡' }
+  try {
+    const r = await invoke('draw_today', { decks: targetDecks, count: n, perDeck })
+    run.value.active = false
+    const done = Number((r && r.done) || 0)
+    const failed = Number((r && r.failed) || 0)
+    const matched = Number((r && r.matched) || 0)
+    let msg = perDeck
+      ? `完成：${fmt(targetDecks.length)} 个一级牌组共新增今日到期 ${fmt(done)} 张（每组目标 ${fmt(n)} 张）`
+      : `完成：新增今日到期 ${fmt(done)} 张`
+    if (perDeck && shortDecks) msg += `，${shortDecks} 个一级牌组可抽不足`
+    if (!perDeck && matched < n) msg += `（目标牌组可抽未来复习卡仅 ${fmt(matched)} 张）`
+    if (failed) msg += `，失败 ${fmt(failed)} 张`
+    message.success(msg)
+    await refreshDecks()
+  } catch (e) {
+    run.value.active = false
+    message.error(String(e))
+  }
 }
 
 function findNode(full, nodes = decks.value) {
@@ -610,6 +786,8 @@ async function doRefreshDecks() {
     statusOpen.value = new Set([...statusOpen.value].filter(id => idSet.has(id)))
     selected.value = dedupeSelection(new Set([...prevSelected].filter(f => fullSet.has(f))))
     if (!selected.value.size && best) selected.value = new Set([best.full])
+    todayDecks.value = new Set([...todayDecks.value].filter(f => fullSet.has(f)))
+    todayDeckDraft.value = new Set([...todayDeckDraft.value].filter(f => fullSet.has(f)))
     delSel.value = new Set([...prevDel].filter(f => fullSet.has(f)))
 
     moveSel.value = new Set([...moveSel.value].filter(f => fullSet.has(f)))
@@ -678,6 +856,7 @@ async function syncDecks() {
 }
 
 function onKeydown(e) {
+  if (e.key === 'Escape' && todayDeckOpen.value) { todayDeckOpen.value = false; return }
   if (e.key === 'Escape' && showAa.value) { showAa.value = false; return }
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'r') {
     e.preventDefault()
@@ -700,10 +879,46 @@ function onKeydown(e) {
 async function refreshHealth() {
   try {
     const h = await invoke('health')
-    health.value = { connected: true, api: h.api_version, collection: h.collection, deckCount: h.deck_count, endpoint: h.endpoint || health.value.endpoint }
+    health.value = { connected: true, api: h.api_version, collection: h.collection, endpoint: h.endpoint || health.value.endpoint }
   } catch (e) {
-    health.value = { connected: false, api: 0, collection: health.value.collection, deckCount: 0, endpoint: health.value.endpoint }
+    health.value = { connected: false, api: 0, collection: health.value.collection, endpoint: health.value.endpoint }
   }
+}
+
+// 轻量轮询 AnkiConnect：只调 version（1.5s 超时、不生成集合快照），
+// 避免 Anki 启动较慢 / 重开 Anki 后一直停在过期的「未连接」状态。
+// 断连时每 4 秒探测一次，已连接时每 15 秒确认一次；连接状态变化时刷新完整 health 与同步目标状态。
+let healthPollTimer = null
+async function pollHealth() {
+  const was = health.value.connected
+  try {
+    const api = await invoke('ankiconnect_ping')
+    const apiVer = Number(api) || health.value.api
+    if (was && apiVer === health.value.api) return
+    await refreshHealth()
+    if (!health.value.connected) health.value = { ...health.value, connected: true, api: apiVer }
+    await loadSelfSync()
+  } catch (e) {
+    if (was) {
+      health.value = { ...health.value, connected: false, api: 0 }
+      await loadSelfSync()
+    }
+  }
+}
+function scheduleHealthPoll() {
+  if (healthPollTimer) clearTimeout(healthPollTimer)
+  healthPollTimer = setTimeout(async () => {
+    healthPollTimer = null
+    if (document.visibilityState === 'visible') await pollHealth()
+    scheduleHealthPoll()
+  }, health.value.connected ? 15000 : 4000)
+}
+async function onVisibilityChange() {
+  // 从后台切回前台时立刻探测一次，不等下一轮定时
+  if (document.visibilityState !== 'visible') return
+  if (healthPollTimer) { clearTimeout(healthPollTimer); healthPollTimer = null }
+  await pollHealth()
+  scheduleHealthPoll()
 }
 
 // 读取自建同步服务状态（脚本缺失 / 未部署时 Rust 侧返回 undeployed 载荷）
@@ -720,8 +935,11 @@ async function loadSelfSync() {
 async function waitAnkiConnected(maxSec = 45) {
   const deadline = Date.now() + maxSec * 1000
   for (;;) {
-    await refreshHealth()
-    if (health.value.connected) return true
+    try {
+      await invoke('ankiconnect_ping')
+      await refreshHealth()
+      return health.value.connected
+    } catch (e) {}
     if (Date.now() >= deadline) return false
     await new Promise(r => setTimeout(r, 1500))
   }
@@ -1040,6 +1258,7 @@ function setSettingsTab(tab) {
   if (tab === 'backup') reloadLogsPage()
 }
 function go(k, sub) {
+  todayDeckOpen.value = false
   showAa.value = false
   if (LEGACY_SETTINGS_TAB[k]) {
     view.value = 'settings'
@@ -1464,10 +1683,18 @@ onMounted(async () => {
     }
   }))
   window.addEventListener('keydown', onKeydown)
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  scheduleHealthPoll()
   await Promise.all([refreshDecks(), refreshHealth(), loadSelfSync(), loadLogs(), loadBackups(), loadRetention()])
   initUpdater()
 })
-onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.forEach(f => f()); window.removeEventListener('keydown', onKeydown) })
+onUnmounted(() => {
+  if (autoSyncTimer) clearTimeout(autoSyncTimer)
+  if (healthPollTimer) clearTimeout(healthPollTimer)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+  unlisten.forEach(f => f())
+  window.removeEventListener('keydown', onKeydown)
+})
 </script>
 
 <template>
@@ -1475,7 +1702,7 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
   <div class="titlebar" :data-tauri-drag-region="isMac ? null : 'deep'" @mousedown="onTitleDown">
     <div class="t">AnkiHub</div>
     <div class="meta">
-      <span class="pill"><span class="dot" :class="health.connected ? '' : (syncActive ? 'warn' : 'off')"></span>{{ health.connected ? `AnkiConnect v${health.api}` : (syncActive ? 'Anki 未连接' : '未连接') }}</span>
+      <span v-if="health.connected || !syncActive" class="pill"><span class="dot" :class="health.connected ? '' : 'off'"></span>{{ health.connected ? `AnkiConnect v${health.api}` : '未连接' }}</span>
       <span v-if="targetInfo" class="pill" :class="{ ok: isSelfHostedTarget }" :title="`当前同步目标：${targetInfo.display_url || targetShortLabel}，点击查看同步服务`" @click="go('settings', 'sync')"><span class="dot" :class="{ warn: targetKind === 'other' }"></span>{{ targetShortLabel }}</span>
       <span v-if="upd.downloading" class="pill upd" @click="go('settings')">更新下载 {{ updPercent }}%</span>
       <span v-else-if="upd.available" class="pill upd" @click="go('settings')">{{ upd.installed ? '待重启更新' : `发现 v${upd.version}` }}</span>
@@ -1502,7 +1729,7 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
           <span class="dot" :class="health.connected || syncActive ? '' : 'off'"></span>
           <span class="lbl">{{ health.connected ? '已连接' : (syncActive ? syncShortLabel : '未连接') }}</span>
         </div>
-        <div class="sub">{{ health.connected ? health.endpoint : (syncActive ? (selfsync?.anki_running ? 'Anki 已运行，等待 AnkiConnect…' : '服务在线 · Anki 未运行') : '请启动 Anki + AnkiConnect') }}</div>
+        <div class="sub">{{ health.connected ? `AnkiConnect v${health.api} · ${health.endpoint}` : (syncActive ? (selfsync?.anki_running ? 'Anki 已运行 · 等待 AnkiConnect 就绪…' : 'Anki 未运行 · 打开 Anki 后可写入并同步') : '请启动 Anki + AnkiConnect') }}</div>
         <div class="sub" style="cursor:pointer">同步目标：{{ targetShortLabel }}<template v-if="syncActive"> · {{ syncAddr }}</template></div>
         <div class="sub">牌组 {{ deckCount }} 个 · 卡片 {{ fmt(stats.t) }} 张</div>
       </div>
@@ -1629,7 +1856,7 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
       <template v-else-if="view === 'status'">
         <div class="status-page">
           <div class="page-hd">
-            <div><h1>状态设置</h1><div class="desc">选中牌组的新卡 / 今日到期复习卡 / 全部复习卡（含未来到期）→ 标记简单、随机评分、重置为新卡、随机排期或混合处理，写操作前自动整库备份</div></div>
+            <div><h1>状态设置</h1><div class="desc">选中牌组的新卡 / 今日到期复习卡 / 全部复习卡（含未来到期）→ 标记简单、随机评分、重置为新卡、随机排期、生成今日复习卡片或混合处理，写操作前自动整库备份</div></div>
             <div class="right"><button class="btn" @click="go('settings', 'backup')">操作日志</button></div>
           </div>
 
@@ -1641,7 +1868,7 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
               <button :class="{ on: cardKind === 'review_all' }" @click="setKind('review_all')">全部复习卡 <b>{{ fmt(pickedReviewAll) }}</b></button>
               <button :class="{ on: cardKind === 'mixed' }" @click="setKind('mixed')">新卡 + 复习卡 <b>{{ fmt(pickedNew + pickedDueToday) }}</b></button>
             </div>
-            <span class="hint">{{ cardKind === 'new' ? '未学习卡（queue=0，is:new）' : cardKind === 'review' ? 'queue=2 且到期日 ≤ 今天（Anki is:due，不含学习中卡），未来到期卡不受影响' : cardKind === 'review_all' ? '全部复习卡（queue=2，is:review -is:learn，含未来到期）；仅开放随机排期，不评分、不重置' : '新卡与今日到期复习卡一起处理：新卡按 Easy，复习卡随机困难/良好/简单' }}</span>
+            <span class="hint">{{ cardKind === 'new' ? '未学习卡（queue=0，is:new）' : cardKind === 'review' ? 'queue=2 且到期日 ≤ 今天（Anki is:due，不含学习中卡），未来到期卡不受影响' : cardKind === 'review_all' ? '全部复习卡（queue=2，is:review -is:learn，含未来到期）；仅开放随机排期 / 生成今日复习卡片，不评分、不重置' : '新卡与今日到期复习卡一起处理：新卡按 Easy，复习卡随机困难/良好/简单' }}</span>
           </div>
 
           <div class="glass preset">
@@ -1749,7 +1976,31 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
                     <div class="op" style="opacity:.5;cursor:not-allowed"><div class="t"><span class="chk"></span><span>重回学习中</span></div><div class="s">后续版本启用</div></div>
                   </template>
                 </div>
-                <div v-if="cardKind === 'review_all'" class="note info" style="margin-top:8px"><span>ⓘ</span><span>全部复习卡只开放「随机排期」，避免误改未来复习计划；评分 / 重置请切回「今日到期复习卡」。</span></div>
+                <div v-if="cardKind === 'review_all'" class="note info" style="margin-top:8px"><span>ⓘ</span><span>全部复习卡支持「随机排期」与「生成今日复习卡片」，不评分、不重置，避免误改未来复习计划；评分 / 重置请切回「今日到期复习卡」。</span></div>
+                <div v-if="cardKind === 'review_all'" class="today-box">
+                  <div class="today-head">
+                    <b>今日复习卡片</b>
+                    <span>固定新增 N 张 · 从未来复习卡随机抽取 → 到期日改为今天</span>
+                  </div>
+                  <div class="today-target">
+                    <span class="lb">目标牌组</span>
+                    <b :title="todayTargetNames.join('\n')">{{ todayTargetLabel }}（{{ todayAllScope ? todayPerDeckRoots.length : todayTargetRoots.length }} 个）</b>
+                    <button class="btn mini" type="button" @click="openTodayDeckPicker">更改</button>
+                  </div>
+                  <div v-if="todayAllScope" class="today-split">
+                    <label><input type="checkbox" v-model="todayPerDeck" /> 按一级牌组分别生成</label>
+                    <span>{{ todayPerDeck ? '默认：每个一级牌组独立分配名额，互不挤占' : '取消勾选：所有牌组合并为一个池抽取' }}</span>
+                  </div>
+                  <div class="today-row">
+                    <span class="lb">{{ todayPerDeckActive ? '每组新增' : '新增' }}</span>
+                    <input class="input today-in" :class="{ err: !!todayCountErr }" v-model.number="todayCount" type="number" min="1" max="1000" aria-label="今日复习新增数量" />
+                    <span class="u">张</span>
+                    <span v-if="todayPerDeckActive" class="today-est">共 {{ todayPerDeckRoots.length }} 个一级牌组 · 预计 <b>{{ fmt(todayPerDeckExpected) }}</b> 张<span v-if="todayShortDecks" class="today-short">（{{ todayShortDecks }} 个不足）</span></span>
+                    <span v-else-if="todayTargetRoots.length" class="today-est">可抽未来 ≈ <b>{{ fmt(pickedReviewFuture) }}</b> 张</span>
+                  </div>
+                  <div v-if="todayErr" class="today-err">{{ todayErr }}</div>
+                  <button class="btn primary today-btn" type="button" :disabled="!!(run && run.active) || !todayValid" @click="doDrawToday">{{ todayBtnText }}</button>
+                </div>
                 <div class="note warn" style="margin-top:12px" :class="{ tight: cardKind === 'review_all' }"><span>⚠</span><span>{{ opReason }}</span></div>
               </div>
             </div>
@@ -2456,6 +2707,47 @@ onUnmounted(() => { if (autoSyncTimer) clearTimeout(autoSyncTimer); unlisten.for
         </div>
       </template>
     </main>
+  </div>
+
+  <!-- 今日复习目标牌组弹层 -->
+  <div v-if="todayDeckOpen" class="opt-modal-mask today-deck-mask" @click.self="todayDeckOpen = false">
+    <div class="opt-modal opt-deck-modal today-deck-modal" role="dialog" aria-modal="true" aria-labelledby="today-deck-title">
+      <div class="opt-modal-head">
+        <div>
+          <h3 id="today-deck-title">选择今日复习目标牌组</h3>
+          <p>仅从目标牌组的未来复习卡中随机抽取；勾选父级即包含其全部子牌组，父子自动去重；<b>全选时默认按每个一级牌组分别生成今日卡片（每组数量可调）</b>，自定义选择独立于左侧随机排期勾选</p>
+        </div>
+        <button type="button" class="opt-modal-close" aria-label="关闭" @click="todayDeckOpen = false">×</button>
+      </div>
+      <div class="opt-modal-body opt-deck-modal-body">
+        <div class="today-deck-tools">
+          <input class="input opt-deck-search today-deck-search" v-model="todayDeckSearch" placeholder="搜索牌组完整名称…" />
+          <span class="today-deck-count">{{ todayDeckRows.length }} / {{ deckCount }} 个</span>
+          <button type="button" class="btn small" @click="todayDeckUseLeft">沿用左侧已选</button>
+          <button type="button" class="btn small" :disabled="!todayDeckRows.some(d => d.due > 0)" @click="todayDeckAll">全选</button>
+          <button type="button" class="btn small" :disabled="!todayDeckDraft.size" @click="todayDeckClear">清空</button>
+        </div>
+        <div class="today-deck-summary">
+          <span>已选 <b>{{ todayDraftRoots.length }}</b> 个牌组</span>
+          <span>可抽未来 <b>{{ fmt(todayDraftFuture) }}</b> 张</span>
+          <span v-if="todayDeckDraft.size !== todayDraftRoots.length" class="muted">父子已去重</span>
+        </div>
+        <div class="today-deck-list">
+          <div v-for="d in todayDeckRows" :key="d.id" class="today-deck-row"
+            :class="{ on: todayDeckDraft.has(d.full), covered: !todayDeckDraft.has(d.full) && todayDraftCoveredSet.has(d.full), off: d.due <= 0 }"
+            :style="{ paddingLeft: (12 + d.depth * 18) + 'px' }" :title="d.full" @click="todayDeckToggle(d.full)">
+            <span class="chk" :class="{ on: todayDeckDraft.has(d.full) || todayDraftCoveredSet.has(d.full) }"></span>
+            <span class="nm">{{ d.full }}</span>
+            <span class="meta">复习卡 <b>{{ fmt(d.due) }}</b> · 今日到期 {{ fmt(d.due_today) }}</span>
+          </div>
+          <div v-if="!todayDeckRows.length" class="scope-empty">没有匹配的牌组，试试换个关键词</div>
+        </div>
+      </div>
+      <div class="opt-modal-foot today-deck-foot">
+        <button type="button" class="btn" @click="todayDeckOpen = false">取消</button>
+        <button type="button" class="btn primary" :disabled="!todayDraftRoots.length" @click="todayDeckConfirm">确定（已选 {{ todayDraftRoots.length }} 个）</button>
+      </div>
+    </div>
   </div>
 </div>
 </template>

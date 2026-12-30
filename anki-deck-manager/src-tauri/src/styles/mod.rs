@@ -18,6 +18,7 @@ pub mod backup;
 pub mod commands;
 pub mod detect;
 pub mod hash;
+pub mod quick_delete;
 pub mod skill_publish;
 pub mod rollback;
 pub mod scope;

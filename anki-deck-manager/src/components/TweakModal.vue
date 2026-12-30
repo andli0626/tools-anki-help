@@ -30,6 +30,7 @@ const NAV_LABEL = {
   spacing: '页边距',
   card: '外观',
   switches: '开关',
+  deleteButton: '删除按钮',
 }
 const savedParams = computed(() => props.view?.params || {})
 const savedKeyCount = computed(() => Object.keys(savedParams.value || {}).length)
@@ -488,6 +489,9 @@ watch(baseMode, loadBaseCss)
 watch(sparseForm, scheduleRender, { deep: true })
 
 const afterCss = computed(() => rendered.value?.css || '')
+// 开启删除按钮时，预览的「微调后」样卡末尾同步追加按钮（与一键替换注入模板的按钮一致）
+const DELETE_BTN_PREVIEW = '<button type="button" class="ah-del-card" onclick="return false;">删除此卡</button>'
+const withDeleteBtn = (body) => (form.showDeleteButton ? `${body}\n${DELETE_BTN_PREVIEW}` : body)
 
 // ---------------- 尺寸 / 响应式 ----------------
 
@@ -833,7 +837,7 @@ onUnmounted(() => {
                     <span class="psub">{{ rendering ? '渲染中…' : (baseDiff.length ? `含 ${baseDiff.length} 处改动` : '与基准一致') }}</span>
                   </div>
                   <div class="device">
-                    <StylePreviewFrame :css="afterCss" :body="curSample.body" :width="previewWidth" :height="frameHeight" :scale="frameScale" :night="previewNight" interactive />
+                    <StylePreviewFrame :css="afterCss" :body="withDeleteBtn(curSample.body)" :width="previewWidth" :height="frameHeight" :scale="frameScale" :night="previewNight" interactive />
                   </div>
                 </div>
               </div>
@@ -858,7 +862,7 @@ onUnmounted(() => {
                     </div>
                     <div class="af">
                       <span class="ptag after sm">微调后</span>
-                      <StylePreviewFrame :css="afterCss" :body="s.body" :width="390" :height="500" :scale="allScale" :night="previewNight" />
+                      <StylePreviewFrame :css="afterCss" :body="withDeleteBtn(s.body)" :width="390" :height="500" :scale="allScale" :night="previewNight" />
                     </div>
                   </div>
                 </div>

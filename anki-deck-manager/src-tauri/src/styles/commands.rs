@@ -410,8 +410,11 @@ pub fn style_simulate(asset_id: String, params: Option<Value>, scope: Option<Sco
     let col_mod: i64 = snap.conn.query_row("SELECT mod FROM col", [], |r| r.get(0)).unwrap_or_default();
     drop(snap);
 
-    let plan = apply::plan_types(&types, &sc, &rendered.css, scope_req.include_empty_types);
+    let delete_button_on = tparams.show_delete_button == Some(true);
+    let plan = apply::plan_types(&types, &sc, &rendered.css, scope_req.include_empty_types, delete_button_on);
     let changed: Vec<&PlannedType> = plan.iter().filter(|p| p.changed).collect();
+    let css_change_types = plan.iter().filter(|p| p.css_changed).count();
+    let template_change_types = plan.iter().filter(|p| p.template_changed).count();
     let already: Vec<&PlannedType> = plan.iter().filter(|p| !p.changed).collect();
     let selected_notes: i64 = plan.iter().map(|p| p.scope_notes).sum();
     let change_notes: i64 = changed.iter().map(|p| p.scope_notes).sum();
@@ -543,6 +546,9 @@ pub fn style_simulate(asset_id: String, params: Option<Value>, scope: Option<Sco
         "selectedNotes": selected_notes,
         "changeTypes": changed.len(),
         "changeNotes": change_notes,
+        "cssChangeTypes": css_change_types,
+        "templateChangeTypes": template_change_types,
+        "deleteButtonOn": delete_button_on,
         "alreadyTypes": already.len(),
         "alreadyNotes": already_notes,
         "nonPaperTypes": non_paper_types,
@@ -631,12 +637,20 @@ pub async fn style_real_card_sample(
         .and_then(|v| v.as_str())
         .unwrap_or(&t.name)
         .to_string();
+    let delete_button_on = tp.show_delete_button == Some(true);
+    let answer_after = if delete_button_on {
+        format!("{}{}", answer, crate::styles::quick_delete::DELETE_BUTTON_HTML)
+    } else {
+        answer.clone()
+    };
     Ok(json!({
         "notetype": model,
         "notetypeId": t.id,
         "cardId": cards[0],
         "question": question,
         "answer": answer,
+        "answerAfter": answer_after,
+        "deleteButtonOn": delete_button_on,
         "css": rendered.css,
         "beforeCss": t.css,
         "cssMd5": rendered.md5,
@@ -843,6 +857,20 @@ pub fn style_template_rollback_preview(backup_id: String) -> Result<Value, Strin
 #[tauri::command]
 pub async fn style_template_rollback(backup_id: String, sync_after: Option<bool>) -> Result<Value, String> {
     template_ops::rollback(&backup_id, sync_after.unwrap_or(true)).await
+}
+
+// ---------------------------------------------------------------- 删除按钮配套插件
+
+/// 查看「删除此卡」配套 Anki 插件（ankihub_quick_delete）安装状态。
+#[tauri::command]
+pub fn style_quick_delete_status() -> Value {
+    crate::styles::quick_delete::addon_status()
+}
+
+/// 安装/更新「删除此卡」配套 Anki 插件到 addons21。
+#[tauri::command]
+pub fn style_quick_delete_install() -> Result<Value, String> {
+    crate::styles::quick_delete::install_addon()
 }
 
 #[cfg(test)]

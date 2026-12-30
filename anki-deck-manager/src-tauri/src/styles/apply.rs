@@ -81,6 +81,9 @@ pub struct ApplyResult {
     pub scm_unchanged: bool,
     pub notes_count_unchanged: bool,
     pub cards_count_unchanged: bool,
+    pub template_backup_id: Option<String>,
+    pub template_written: usize,
+    pub delete_button_on: bool,
     pub verify_checked: usize,
     pub verify_ok: usize,
     pub verify_mismatch: Vec<String>,
@@ -96,7 +99,13 @@ pub struct ApplyResult {
 #[derive(Clone, Debug)]
 pub struct PlannedType {
     pub name: String,
+    /// CSS 或模板任一需要变更
     pub changed: bool,
+    pub css_changed: bool,
+    pub template_changed: bool,
+    pub delete_button_on: bool,
+    /// 需要写回的模板 [(模板名, qfmt, afmt)]；None 表示模板不需要变更
+    pub desired_templates: Option<Vec<(String, String, String)>>,
     pub total_notes: i64,
     pub scope_notes: i64,
     pub outside_notes: i64,
@@ -107,10 +116,16 @@ pub struct PlannedType {
     pub current_css: String,
 }
 
-/// 依据范围统计与目标 CSS，得到范围内需要替换的类型清单。
+/// 依据范围统计与目标 CSS / 删除按钮开关，得到范围内需要替换的类型清单。
 /// 口径：范围内至少有 1 条笔记的类型才纳入；`include_empty && 全库` 时额外纳入「无笔记的历史类型」
-/// （total_notes == 0），让所有笔记类型都统一 CSS。CSS 与目标字节完全一致 → 已应用（changed=false）。
-pub fn plan_types(types: &[TypeInfo], sc: &ScopeData, target_css: &str, include_empty: bool) -> Vec<PlannedType> {
+/// （total_notes == 0），让所有笔记类型都统一 CSS。CSS 与目标字节完全一致且模板无需变更 → 已应用（changed=false）。
+pub fn plan_types(
+    types: &[TypeInfo],
+    sc: &ScopeData,
+    target_css: &str,
+    include_empty: bool,
+    delete_button_on: bool,
+) -> Vec<PlannedType> {
     let mut out = Vec::new();
     for t in types {
         let scope_notes = sc.in_scope_by_mid.get(&t.id).copied().unwrap_or(0);
@@ -122,9 +137,30 @@ pub fn plan_types(types: &[TypeInfo], sc: &ScopeData, target_css: &str, include_
         let outside_notes = sc.outside_notes_by_mid.get(&t.id).copied().unwrap_or(0);
         let outside_cards = sc.outside_cards_by_mid.get(&t.id).copied().unwrap_or(0);
         let paper_family = detect::is_paper_family(&t.name, t.has_sheet_template);
+        let css_changed = t.css != target_css;
+        let current: Vec<(String, String, String)> = t
+            .templates
+            .iter()
+            .map(|(_, n, q, a)| (n.clone(), q.clone(), a.clone()))
+            .collect();
+        let (template_changed, desired_templates) = if t.templates.is_empty() {
+            (false, None)
+        } else if delete_button_on {
+            let desired = crate::styles::quick_delete::templates_with_delete_button(&t.templates);
+            (desired != current, if desired != current { Some(desired) } else { None })
+        } else if crate::styles::quick_delete::templates_need_cleanup(&t.templates) {
+            let desired = crate::styles::quick_delete::templates_without_delete_button(&t.templates);
+            (desired != current, if desired != current { Some(desired) } else { None })
+        } else {
+            (false, None)
+        };
         out.push(PlannedType {
             name: t.name.clone(),
-            changed: t.css != target_css,
+            changed: css_changed || template_changed,
+            css_changed,
+            template_changed,
+            delete_button_on,
+            desired_templates,
             total_notes,
             scope_notes,
             outside_notes,
@@ -231,7 +267,8 @@ pub async fn execute(app: Option<&AppHandle>, req: &ApplyReq) -> Result<ApplyRes
     let (scm_before, notes_before, cards_before) = read_col_stats(&snap.conn);
     drop(snap);
 
-    let plan = plan_types(&types, &sc, &target_css, scope_req.include_empty_types);
+    let delete_button_on = params.show_delete_button == Some(true);
+    let plan = plan_types(&types, &sc, &target_css, scope_req.include_empty_types, delete_button_on);
     if plan.is_empty() {
         return Err(format!(
             "范围「{}」内没有任何带笔记的笔记类型（范围内笔记数 {}），无需替换",
@@ -292,6 +329,9 @@ pub async fn execute(app: Option<&AppHandle>, req: &ApplyReq) -> Result<ApplyRes
         scm_unchanged: true,
         notes_count_unchanged: true,
         cards_count_unchanged: true,
+        template_backup_id: None,
+        template_written: 0,
+        delete_button_on,
         verify_checked: 0,
         verify_ok: 0,
         verify_mismatch: Vec::new(),
@@ -378,6 +418,47 @@ pub async fn execute(app: Option<&AppHandle>, req: &ApplyReq) -> Result<ApplyRes
     let keep = settings.style_backup_keep_count.max(1) as usize;
     result.pruned = backup::prune_backups(keep);
 
+    // 模板变更（删除按钮注入/清理）单独存一份模板备份（复用模板统一备份目录，支持回滚）
+    let template_changed: Vec<&PlannedType> = changed
+        .iter()
+        .filter(|p| p.template_changed && p.desired_templates.is_some())
+        .collect();
+    if !template_changed.is_empty() {
+        let mut items: Vec<crate::styles::template_ops::TplBackupItem> = Vec::new();
+        for p in &template_changed {
+            let Some(desired) = &p.desired_templates else { continue };
+            let Some(t) = types.iter().find(|t| t.name == p.name) else { continue };
+            let mut tpls: Vec<crate::styles::template_fix::AdaptedTemplate> = Vec::new();
+            for (ord, (_tord, name, q, a)) in t.templates.iter().enumerate() {
+                let (after_q, after_a) = desired
+                    .iter()
+                    .find(|(n, _, _)| n == name)
+                    .map(|(_, dq, da)| (dq.clone(), da.clone()))
+                    .unwrap_or((q.clone(), a.clone()));
+                tpls.push(crate::styles::template_fix::AdaptedTemplate {
+                    ord: ord as i64,
+                    name: name.clone(),
+                    before_qfmt: q.clone(),
+                    before_afmt: a.clone(),
+                    after_qfmt: after_q,
+                    after_afmt: after_a,
+                    changed: true,
+                });
+            }
+            items.push(crate::styles::template_ops::TplBackupItem {
+                name: p.name.clone(),
+                templates: tpls,
+            });
+        }
+        let tpl_notes: i64 = template_changed.iter().map(|p| p.scope_notes.max(0)).sum();
+        if let Ok(meta) = crate::styles::template_ops::create_template_backup(items, tpl_notes) {
+            if let Some(style_backup_id) = &result.backup_id {
+                let _ = backup::attach_template_backup(style_backup_id, &meta.id);
+            }
+            result.template_backup_id = Some(meta.id);
+        }
+    }
+
     // Anki 自带备份：失败不阻塞（样式备份已落盘），但把原因如实返回给前端；
     // 当前 AnkiConnect 不支持 createBackup 时回退为样式备份目录内的整库快照。
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
@@ -406,35 +487,64 @@ pub async fn execute(app: Option<&AppHandle>, req: &ApplyReq) -> Result<ApplyRes
             &format!("正在替换 {} / {}：{}", i + 1, total, p.name),
         );
         let mut last_err = String::new();
-        let mut ok = false;
-        for attempt in 0..2 {
-            match update_model_css(&p.name, &target_css).await {
-                Ok(()) => {
-                    ok = true;
-                    break;
+        let mut css_ok = !p.css_changed;
+        if p.css_changed {
+            for attempt in 0..2 {
+                match update_model_css(&p.name, &target_css).await {
+                    Ok(()) => {
+                        css_ok = true;
+                        break;
+                    }
+                    Err(e) => {
+                        last_err = e;
+                        if attempt == 0 {
+                            tokio::time::sleep(Duration::from_millis(250)).await;
+                        }
+                    }
                 }
-                Err(e) => {
-                    last_err = e;
-                    if attempt == 0 {
-                        tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+            if !css_ok {
+                // 空类型模板本身不合法（多个模板完全相同）时 Anki 会拒绝写入 CSS：
+                // 自动按字段适配为合法双卡模板（重复模板改为反向）后再写一次 CSS。
+                if p.scope_notes == 0 && (last_err.contains("内容模板") || last_err.contains("模板")) {
+                    match crate::styles::template_ops::repair_invalid_empty_template(&p.name, &target_css).await {
+                        Ok(_) => {
+                            css_ok = true;
+                            last_err.clear();
+                        }
+                        Err(e) => last_err = format!("{last_err}；自动修复模板失败：{e}"),
                     }
                 }
             }
         }
-        if !ok {
-            // 空类型模板本身不合法（多个模板完全相同）时 Anki 会拒绝写入 CSS：
-            // 自动按字段适配为合法双卡模板（重复模板改为反向）后再写一次 CSS。
-            if p.scope_notes == 0 && (last_err.contains("内容模板") || last_err.contains("模板")) {
-                match crate::styles::template_ops::repair_invalid_empty_template(&p.name, &target_css).await {
-                    Ok(_) => {
-                        ok = true;
-                        last_err.clear();
+        // 模板变更：删除按钮注入或关闭后清理（失败按类型记录）
+        let mut tpl_ok = !p.template_changed;
+        if p.template_changed {
+            if let Some(desired) = &p.desired_templates {
+                for attempt in 0..2 {
+                    match crate::styles::template_ops::update_model_templates(&p.name, desired).await {
+                        Ok(()) => {
+                            tpl_ok = true;
+                            result.template_written += 1;
+                            break;
+                        }
+                        Err(e) => {
+                            last_err = if last_err.is_empty() {
+                                format!("模板写入失败：{e}")
+                            } else {
+                                format!("{last_err}；模板写入失败：{e}")
+                            };
+                            if attempt == 0 {
+                                tokio::time::sleep(Duration::from_millis(250)).await;
+                            }
+                        }
                     }
-                    Err(e) => last_err = format!("{last_err}；自动修复模板失败：{e}"),
                 }
+            } else {
+                tpl_ok = true;
             }
         }
-        if ok {
+        if css_ok && tpl_ok {
             written += 1;
         } else {
             failed.push(FailedType {
@@ -458,9 +568,25 @@ pub async fn execute(app: Option<&AppHandle>, req: &ApplyReq) -> Result<ApplyRes
     let after_map: HashMap<&str, &TypeInfo> = after_types.iter().map(|t| (t.name.as_str(), t)).collect();
     let mut mismatched: Vec<String> = Vec::new();
     for p in &changed {
-        match after_map.get(p.name.as_str()) {
-            Some(t) if t.css == target_css => {}
-            _ => mismatched.push(p.name.clone()),
+        let Some(t) = after_map.get(p.name.as_str()) else {
+            mismatched.push(p.name.clone());
+            continue;
+        };
+        let mut ok = t.css == target_css;
+        if let Some(desired) = &p.desired_templates {
+            for (n, dq, da) in desired {
+                let cur = t.templates.iter().find(|(_, tn, _, _)| tn == n);
+                match cur {
+                    Some((_, _, q, a)) if q == dq && a == da => {}
+                    _ => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+        }
+        if !ok {
+            mismatched.push(p.name.clone());
         }
     }
     result.verify_ok = total.saturating_sub(mismatched.len());
@@ -625,7 +751,7 @@ mod tests {
         sc.in_scope_by_mid.insert(3, 2);
         sc.outside_notes_by_mid.insert(1, 6);
         sc.outside_cards_by_mid.insert(1, 7);
-        let plan = plan_types(&types, &sc, "target", false);
+        let plan = plan_types(&types, &sc, "target", false, false);
         assert_eq!(plan.len(), 3);
         let p1 = plan.iter().find(|p| p.name == "1_paper-sheet_问答").unwrap();
         assert!(p1.changed && p1.paper_family && p1.template_ok);
@@ -636,6 +762,38 @@ mod tests {
         assert!(!p2.changed);
         let p3 = plan.iter().find(|p| p.name == "Zettelkasten-卡片").unwrap();
         assert!(!p3.paper_family && p3.group == "Zettelkasten" && !p3.template_ok);
+    }
+
+    #[test]
+    fn plan_marks_template_changes_for_delete_button() {
+        let mut t = ty(1, "paper-sheet", "target", true);
+        t.templates = vec![(0, "Card 1".into(), "{{Q}}".into(), "{{A}}".into())];
+        let mut sc = ScopeData::default();
+        sc.totals_by_mid.insert(1, 3);
+        sc.in_scope_by_mid.insert(1, 3);
+        sc.is_all = true;
+        // 开关关闭且模板干净 → 无需变更
+        let p0 = plan_types(&[t.clone()], &sc, "target", true, false);
+        assert!(!p0[0].changed && !p0[0].template_changed);
+        // 开关打开 → CSS 已一致但模板需注入
+        let p1 = plan_types(&[t.clone()], &sc, "target", true, true);
+        assert!(p1[0].changed && p1[0].template_changed && !p1[0].css_changed);
+        let desired = p1[0].desired_templates.as_ref().unwrap();
+        assert!(desired[0].2.contains(crate::styles::quick_delete::MARKER_START));
+        // 已注入 → 不再变化（幂等）
+        let mut t2 = ty(1, "paper-sheet", "target", true);
+        t2.templates = vec![(
+            0,
+            "Card 1".into(),
+            "{{Q}}".into(),
+            crate::styles::quick_delete::inject_delete_block("{{A}}"),
+        )];
+        let p2 = plan_types(&[t2.clone()], &sc, "target", true, true);
+        assert!(!p2[0].changed);
+        // 关闭开关 → 清理模板
+        let p3 = plan_types(&[t2], &sc, "target", true, false);
+        assert!(p3[0].changed && p3[0].template_changed);
+        assert_eq!(p3[0].desired_templates.as_ref().unwrap()[0].2, "{{A}}");
     }
 
     #[test]

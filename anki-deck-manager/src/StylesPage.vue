@@ -42,6 +42,12 @@ const riskChecked = ref(false)
 const syncAfter = ref(true)
 const retryingApplySync = ref(false)
 const retryingTplSync = ref(false)
+// 删除按钮配套 Anki 插件状态（ankihub_quick_delete）
+const quickDeletePlug = ref({ loading: false, installing: false, data: null, err: '' })
+const installPluginChecked = ref(true)
+const DEL_BTN_PREVIEW = '<button type="button" class="ah-del-card" onclick="return false;">删除此卡</button>'
+const quickDeleteInstalled = computed(() => !!quickDeletePlug.value.data?.installed && !!quickDeletePlug.value.data?.inSync)
+const quickDeleteNeedsInstall = computed(() => !quickDeleteInstalled.value)
 
 // 一键替换（按已设置的默认样式 + 全库）：独立模拟结果与确认上下文
 const ALL_SCOPE = { mode: 'all', deckIds: [], deckNames: [], includeEmptyTypes: true }
@@ -159,6 +165,7 @@ async function init(silent = false) {
   err.value = ''
   try {
     const [, tree] = await Promise.all([loadCatalogAndBackups(), invoke('deck_tree').catch(() => [])])
+    loadQuickDeleteStatus()
     deckTree.value = tree || []
     deckList.value = flatten(tree || [])
     if (!activeAssetId.value) activeAssetId.value = effectiveDefault.value
@@ -181,10 +188,41 @@ async function refreshInventoryAndBackups() {
   } catch (e) { err.value = String(e) }
 }
 
+async function loadQuickDeleteStatus() {
+  quickDeletePlug.value.loading = true
+  quickDeletePlug.value.err = ''
+  try {
+    quickDeletePlug.value.data = await invoke('style_quick_delete_status')
+  } catch (e) {
+    quickDeletePlug.value.err = String(e)
+  } finally {
+    quickDeletePlug.value.loading = false
+  }
+}
+
+async function installQuickDeleteAddon(silent = false) {
+  if (quickDeletePlug.value.installing) return false
+  quickDeletePlug.value.installing = true
+  quickDeletePlug.value.err = ''
+  try {
+    const r = await invoke('style_quick_delete_install')
+    quickDeletePlug.value.data = r
+    if (!silent) message.success(r?.message || '配套插件已安装，请重启 Anki 后生效')
+    return true
+  } catch (e) {
+    quickDeletePlug.value.err = String(e)
+    if (!silent) message.error(String(e))
+    return false
+  } finally {
+    quickDeletePlug.value.installing = false
+  }
+}
+
 // 变更后统一刷新：catalog/盘点/备份 + 一键替换汇总 + 自定义模拟与样卡
 async function refreshAllData() {
   await refreshInventoryAndBackups()
   await Promise.all([refreshQuickSim(), refreshSim(), refreshSample(), loadTemplateData()])
+  loadQuickDeleteStatus()
 }
 
 // 一键替换汇总：始终针对「默认样式 + 已保存微调 + 全库」，与 activeAsset / 范围选择无关
@@ -375,8 +413,10 @@ const realBeforeDoc = computed(() => {
 const realAfterDoc = computed(() => {
   const s = sample.value
   if (!s) return ''
-  return buildPreviewDoc(s.css || '', stripStyles(s.answer))
+  return buildPreviewDoc(s.css || '', stripStyles(s.answerAfter || s.answer))
 })
+// 模拟题型「替换后」：若开启了删除按钮，答案末尾追加按钮（与写入模板的按钮一致）
+const afterBody = (body) => (sim.value?.deleteButtonOn ? `${body}\n${DEL_BTN_PREVIEW}` : body)
 
 const mockTypes = [...STYLE_SAMPLES.map(s => ({ k: s.id, label: s.label })), { k: 'all', label: '全部题型' }]
 const curMockSample = computed(() => STYLE_SAMPLE_MAP[mockType.value] || STYLE_SAMPLES[0])
@@ -425,6 +465,7 @@ function openQuickConfirm() {
   applyCtx.value = { assetId: effectiveDefault.value, asset: defaultAsset.value, sim: s, scope: ALL_SCOPE, quick: true }
   riskChecked.value = s.templateRisk?.typeCount === 0
   syncAfter.value = true
+  installPluginChecked.value = true
   applyErr.value = ''
   showConfirm.value = true
 }
@@ -436,6 +477,7 @@ async function doApply() {
   applyErr.value = ''
   progress.value = { phase: 'prepare', done: 0, total: ctx.sim.changeTypes, message: '准备执行…' }
   showConfirm.value = false
+  const wantInstall = !!ctx.sim.deleteButtonOn && installPluginChecked.value && quickDeleteNeedsInstall.value
   try {
     const res = await invoke('style_apply', {
       req: {
@@ -446,6 +488,14 @@ async function doApply() {
         allowTemplateRisk: (ctx.sim.templateRisk?.typeCount || 0) > 0,
       },
     })
+    if (wantInstall) {
+      const ok = await installQuickDeleteAddon(true)
+      if (ok) {
+        const msg = quickDeletePlug.value.data?.message || '配套插件已安装，请重启 Anki 后生效'
+        res.defaultNote = `${res.defaultNote || ''} · ${msg}`
+        message.info(msg)
+      }
+    }
     applyResult.value = res
     const verb = ctx.quick ? '已按默认样式替换' : '已替换'
     if (res.written > 0 && res.failed.length === 0) {
@@ -761,6 +811,7 @@ onUnmounted(() => {
       <div class="result-grid">
         <div><span class="k">已替换类型</span><b>{{ fmt(applyResult.written) }} / 计划 {{ fmt(applyResult.changed) }} 个</b></div>
         <div><span class="k">影响笔记</span><b>{{ fmt(applyResult.changedNotes) }} 条</b></div>
+        <div v-if="applyResult.deleteButtonOn"><span class="k">删除按钮模板</span><b>已更新 {{ fmt(applyResult.templateWritten || 0) }} 个类型 · 模板备份 <span class="mono">{{ applyResult.templateBackupId || '—' }}</span></b></div>
         <div><span class="k">原本已是目标样式</span><b>{{ fmt(applyResult.already) }} 个类型 / {{ fmt(applyResult.alreadyNotes) }} 条</b></div>
         <div><span class="k">回读校验</span><b :class="applyResult.verifyOk === applyResult.verifyChecked ? 'ok-txt' : 'bad-txt'">{{ applyResult.verifyOk }} / {{ applyResult.verifyChecked }} 一致</b></div>
         <div><span class="k">scm（未抬升）</span><b :class="applyResult.scmUnchanged ? 'ok-txt' : 'bad-txt'">{{ applyResult.scmBefore }} → {{ applyResult.scmAfter }}</b></div>
@@ -859,6 +910,22 @@ onUnmounted(() => {
         </div>
       </div>
       <div v-else-if="quickSim?.emptyScope" class="note warn quick-note"><span>!</span><span>库内暂无可替换的笔记类型（请确认 Anki 集合可读取）。</span></div>
+
+      <div v-if="quickSim?.deleteButtonOn" class="note quick-note" :class="quickDeleteInstalled ? 'info' : 'warn'">
+        <span>🗑</span>
+        <div>
+          <b>已开启「删除此卡」按钮：</b>本次一键替换将写入按钮样式（微调覆盖层），并为 {{ fmt(quickSim.templateChangeTypes || 0) }} 个类型更新卡片模板（答案面末尾注入按钮标记）。
+          <template v-if="!quickDeleteInstalled">
+            <div class="small" style="margin-top:4px">尚未安装/更新配套 Anki 插件「{{ quickDeletePlug.data?.name || 'AnkiHub 一键删卡' }}」：按钮可见但点击无效，需安装并重启 Anki 后才能真正删除当前卡片。</div>
+            <div style="margin-top:6px; display:flex; gap:8px; align-items:center; flex-wrap:wrap">
+              <button class="btn small primary" :disabled="quickDeletePlug.installing" @click="installQuickDeleteAddon()">{{ quickDeletePlug.installing ? '安装中…' : (quickDeletePlug.data?.installed ? '更新配套插件' : '安装配套插件') }}</button>
+              <span v-if="quickDeletePlug.err" class="small bad-txt">{{ quickDeletePlug.err }}</span>
+              <span v-else class="small muted">目标目录：{{ quickDeletePlug.data?.dir || '—' }}</span>
+            </div>
+          </template>
+          <div v-else class="small" style="margin-top:4px">配套插件已安装 v{{ quickDeletePlug.data?.version || '—' }}（需重启 Anki 加载新插件）。</div>
+        </div>
+      </div>
 
       <div class="quick-actions">
         <button class="btn primary quick-go" :disabled="!quickReady || applying" @click="openQuickConfirm">
@@ -1237,7 +1304,7 @@ onUnmounted(() => {
               </div>
               <div class="phone-col">
                 <div class="phone-hd"><span class="tag green">替换后</span><span class="muted small">{{ activeAsset?.shortName }} · md5 {{ sim.targetMd5.slice(0, 8) }}<template v-if="sim.tweakOverridden"> · 含微调</template></span></div>
-                <StylePreviewFrame :css="sim.targetCss || ''" :body="curMockSample.body" :width="previewWidth" :height="mockPairHeight" :scale="mockPairScale" :night="previewNight" />
+                <StylePreviewFrame :css="sim.targetCss || ''" :body="afterBody(curMockSample.body)" :width="previewWidth" :height="mockPairHeight" :scale="mockPairScale" :night="previewNight" />
               </div>
             </div>
             <div class="mock-tip">该题型最能看出：{{ curMockSample.highlights.join(' · ') }}</div>
@@ -1252,7 +1319,7 @@ onUnmounted(() => {
                 </div>
                 <div class="all-frames">
                   <div class="af"><span class="tag outline">替换前</span><StylePreviewFrame :css="mockBeforeCss" :body="s.body" :width="390" :height="480" :scale="mockAllScale" :night="previewNight" /></div>
-                  <div class="af"><span class="tag green">替换后</span><StylePreviewFrame :css="sim.targetCss || ''" :body="s.body" :width="390" :height="480" :scale="mockAllScale" :night="previewNight" /></div>
+                  <div class="af"><span class="tag green">替换后</span><StylePreviewFrame :css="sim.targetCss || ''" :body="afterBody(s.body)" :width="390" :height="480" :scale="mockAllScale" :night="previewNight" /></div>
                 </div>
               </div>
             </div>
@@ -1556,6 +1623,22 @@ onUnmounted(() => {
             <div><span class="k">已是目标样式</span><b>{{ fmt(confirmSim.alreadyTypes) }} 个类型 / {{ fmt(confirmSim.alreadyNotes) }} 条笔记</b></div>
             <div><span class="k">目标 CSS</span><b class="mono">{{ fmt(confirmSim.targetChars) }} 字符 · md5 {{ confirmSim.targetMd5.slice(0, 8) }} · sha1 {{ confirmSim.targetSha1_8 }}</b></div>
             <div><span class="k">样式备份保留</span><b>{{ confirmSim.keepCount }} 份（超出清理最旧）</b></div>
+            <div v-if="confirmSim.deleteButtonOn"><span class="k">删除按钮</span><b>写入按钮样式 · 更新 {{ fmt(confirmSim.templateChangeTypes || 0) }} 个类型模板</b></div>
+          </div>
+
+          <div v-if="confirmSim.deleteButtonOn && quickDeleteNeedsInstall" class="note warn" style="margin-top:10px">
+            <span>!</span>
+            <div>
+              <b>尚未安装/更新配套 Anki 插件「{{ quickDeletePlug.data?.name || 'AnkiHub 一键删卡' }}」</b>：不安装则按钮点击无反应。
+              <label class="chk-inline" style="margin-top:6px">
+                <input type="checkbox" v-model="installPluginChecked" />
+                <span>替换成功后同时安装配套 Anki 插件（写入 Anki addons21，需重启 Anki 生效）</span>
+              </label>
+            </div>
+          </div>
+          <div v-else-if="confirmSim.deleteButtonOn && quickDeleteInstalled" class="note info" style="margin-top:10px">
+            <span>✓</span>
+            <span>配套插件已安装 v{{ quickDeletePlug.data?.version || '—' }}；本次会同步写入按钮样式与模板标记，关闭开关后再一键替换会自动清理。</span>
           </div>
 
           <template v-if="confirmSim.groups?.length">
@@ -1615,7 +1698,7 @@ onUnmounted(() => {
           <template v-else-if="rb.preview && !rb.result">
             <div class="note info" style="margin-top:10px">
               <span>↺</span>
-              <span>将写回 <b>{{ rb.preview.diff }}</b> 个类型；<b>{{ rb.preview.same }}</b> 个已与备份一致（跳过）<template v-if="rb.preview.missing">；<b>{{ rb.preview.missing }}</b> 个类型在当前库中已不存在（跳过）</template>。回滚成功后会恢复替换前的默认样式与微调参数，并按需触发 Anki 同步。</span>
+              <span>将写回 <b>{{ rb.preview.diff }}</b> 个类型；<b>{{ rb.preview.same }}</b> 个已与备份一致（跳过）<template v-if="rb.preview.missing">；<b>{{ rb.preview.missing }}</b> 个类型在当前库中已不存在（跳过）</template>。回滚成功后会恢复替换前的默认样式与微调参数<template v-if="rb.preview.templateBackupId">，并一并回滚同次替换写入的模板变更（删除按钮注入/清理）</template>，并按需触发 Anki 同步。</span>
             </div>
           </template>
 
@@ -1632,6 +1715,7 @@ onUnmounted(() => {
                 <b>已恢复 {{ fmt(rb.result.restored) }} 个类型</b>（{{ fmt(rb.result.unchanged) }} 个原本一致<template v-if="rb.result.planned">，计划恢复 {{ fmt(rb.result.planned) }} 个</template>）
                 <div class="small">回读校验 {{ fmt(rb.result.verifyOk) }} / {{ fmt(rb.result.verifyChecked) }} 一致 · scm {{ rb.result.scmUnchanged ? '未变' : '有变化' }} · notes/cards {{ rb.result.notesCountUnchanged && rb.result.cardsCountUnchanged ? '行数未变' : '行数有变化' }} · 耗时 {{ (rb.result.durationMs / 1000).toFixed(1) }}s</div>
                 <div class="small">默认样式：{{ rb.result.defaultRestored || '未设置' }} · 微调参数：{{ rb.result.tweakRestored ? '已恢复到替换前' : '未修改' }}</div>
+                <div class="small" v-if="rb.result.templateBackupId">删除按钮模板：已恢复 {{ fmt(rb.result.templatesRestored) }} 个类型（模板备份 {{ rb.result.templateBackupId }}）</div>
                 <div class="small" v-if="rb.result.sync">同步：{{ rb.result.sync.ok ? `已同步（${rb.result.sync.message}）` : `失败（${rb.result.sync.message}）` }}</div>
                 <div class="small" v-else>{{ rb.result.syncSkippedReason || '未触发同步' }}</div>
                 <div v-for="f in rb.result.failed" :key="f.name" class="small">失败：{{ f.name }} — {{ f.error }}</div>

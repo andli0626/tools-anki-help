@@ -22,9 +22,11 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             anki::health,
+            anki::ankiconnect_ping,
             anki::anki_sync_now,
             anki::deck_tree,
             anki::run_easy,
+            anki::draw_today,
             anki::move_cards,
             anki::mount_deck,
             anki::merge_group,
@@ -107,6 +109,8 @@ fn main() {
             styles::commands::style_template_backups,
             styles::commands::style_template_rollback_preview,
             styles::commands::style_template_rollback,
+            styles::commands::style_quick_delete_status,
+            styles::commands::style_quick_delete_install,
             styles::skill_publish::style_skill_status,
             styles::skill_publish::style_skill_publish,
             sync_server::sync_server_status,

@@ -981,30 +981,47 @@ fn anki_running() -> bool {
 pub struct Health {
     api_version: i64,
     collection: String,
-    deck_count: usize,
     endpoint: String,
 }
 
+/// 连接健康检查：只调 AnkiConnect `version` 并返回集合路径，
+/// 不生成集合快照（快照在 Anki 持有数据库锁时可能阻塞，导致「未连接」状态一直不更新）。
 #[tauri::command]
 pub async fn health() -> Result<Health, String> {
     let v = ac("version", json!({})).await?;
     let api_version = v.as_i64().unwrap_or(0);
     let path = collection::collection_path()?;
-    let deck_count = tauri::async_runtime::spawn_blocking(|| {
-        collection::snapshot()
-            .ok()
-            .and_then(|s| collection::deck_map(&s).ok())
-            .map(|m| m.len())
-            .unwrap_or(0)
-    })
-    .await
-    .map_err(|e| e.to_string())?;
     Ok(Health {
         api_version,
         collection: path.display().to_string(),
-        deck_count,
         endpoint: ankiconnect_connect_addr(),
     })
+}
+
+/// 轻量探测 AnkiConnect 是否可用：只调 `version`（1.5s 超时），不生成集合快照，供界面轮询连接状态。
+#[tauri::command]
+pub async fn ankiconnect_ping() -> Result<i64, String> {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_millis(1500))
+        .build()
+        .map_err(|e| format!("创建 AnkiConnect HTTP 客户端失败：{e}"))?;
+    let endpoint = ankiconnect_endpoint();
+    let body = json!({ "action": "version", "version": 6 });
+    let resp = client
+        .post(&endpoint)
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| format!("无法连接 AnkiConnect（{endpoint}）：{e}"))?;
+    let v: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("解析 AnkiConnect 返回失败：{e}"))?;
+    if !v["error"].is_null() {
+        return Err(v["error"].as_str().unwrap_or("AnkiConnect 调用失败").to_string());
+    }
+    Ok(v["result"].as_i64().unwrap_or(0))
 }
 
 #[tauri::command]
@@ -1144,6 +1161,159 @@ pub async fn run_easy(
     Ok(result)
 }
 
+fn validate_draw_today_count(count: u32) -> Result<(), String> {
+    if !(1..=1000).contains(&count) {
+        return Err("今日抽卡数量需为 1–1000 的整数".into());
+    }
+    Ok(())
+}
+
+/// 从 ids 中随机抽取 n 张（部分 Fisher–Yates，O(n)）；n 大于可用数时返回全部。
+/// 同 seed 结果可复现，便于单测。
+fn pick_random_ids(ids: &[i64], n: usize, seed: u64) -> Vec<i64> {
+    if n == 0 || ids.is_empty() {
+        return Vec::new();
+    }
+    let mut pool = ids.to_vec();
+    let take = n.min(pool.len());
+    let mut s = seed | 1;
+    for i in 0..take {
+        let j = i + (next_rand(&mut s) as usize) % (pool.len() - i);
+        pool.swap(i, j);
+    }
+    pool.truncate(take);
+    pool
+}
+
+/// 生成今日复习卡片：从目标牌组的未来复习卡中随机抽 count 张，到期日改为今天。
+/// 走 Anki 原生 setDueDate(days="0")，保留原间隔、不写 revlog、不清复习历史。
+#[tauri::command]
+pub async fn draw_today(
+    app: AppHandle,
+    decks: Vec<String>,
+    count: Option<u32>,
+    per_deck: Option<bool>,
+) -> Result<RunResult, String> {
+    if decks.is_empty() {
+        return Err("请选择今日复习目标牌组".into());
+    }
+    let count = count.unwrap_or(100);
+    // 校验放在备份与任何写操作之前：非法输入不备份、不动卡。
+    validate_draw_today_count(count)?;
+    let per_deck = per_deck.unwrap_or(false);
+    let deck_total = decks.len();
+    let backup = make_backup().await?;
+    let mut progress = |done: usize, total: usize, failed: usize| {
+        emit_progress(&app, done, total, failed);
+    };
+    let result =
+        run_draw_today_core(decks, count as usize, per_deck, &mut progress).await?;
+    let _ = app.emit("deck-refresh", json!({}));
+    let mut detail = format!(
+        "成功 {} / 失败 {} · 实际可抽 {} · 备份 {}",
+        result.done, result.failed, result.matched, backup
+    );
+    if let Some(e) = &result.error {
+        detail.push_str(" · ");
+        detail.push_str(e);
+    }
+    let scope = if per_deck {
+        format!("一级牌组 {deck_total} 个 · 全部复习卡 · 每组固定新增 {count} 张")
+    } else {
+        format!("目标牌组 {deck_total} 个 · 全部复习卡 · 固定新增 {count} 张")
+    };
+    write_log("生成今日复习卡片", &scope, result.done as i64, &detail);
+    Ok(result)
+}
+
+/// 生成今日复习卡片核心。
+/// `per_deck = false`：把 `decks` 合并为一个池，总共抽 `count` 张；
+/// `per_deck = true`：对 `decks` 中每个牌组（通常是一级牌组，含其子牌组）分别抽 `count` 张，互不影响。
+async fn run_draw_today_core<F>(
+    decks: Vec<String>,
+    count: usize,
+    per_deck: bool,
+    progress: &mut F,
+) -> Result<RunResult, String>
+where
+    F: FnMut(usize, usize, usize) + Send,
+{
+    let query = filter_query(&decks, Filter::ReviewFuture);
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0x9E37_79B9_7F4A_7C15);
+    let (picked, matched) = if per_deck {
+        let mut matched = 0usize;
+        let mut picked: Vec<i64> = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for (idx, deck) in decks.iter().enumerate() {
+            let q = filter_query(std::slice::from_ref(deck), Filter::ReviewFuture);
+            let ids = find_ids(&q).await?;
+            matched += ids.len();
+            if ids.is_empty() {
+                continue;
+            }
+            // 每个一级牌组独立配额、独立随机种子，避免某些牌组被其它牌组挤占名额
+            let deck_seed = seed
+                .wrapping_add((idx as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+            for id in pick_random_ids(&ids, count, deck_seed) {
+                if seen.insert(id) {
+                    picked.push(id);
+                }
+            }
+        }
+        (picked, matched)
+    } else {
+        let ids = find_ids(&query).await?;
+        let matched = ids.len();
+        (pick_random_ids(&ids, count, seed), matched)
+    };
+    if picked.is_empty() {
+        return Ok(RunResult { matched, done: 0, failed: 0, error: None });
+    }
+    let total = picked.len();
+    let mut done = 0usize;
+    let mut failed = 0usize;
+    let mut first_err: Option<String> = None;
+    progress(0, total, 0);
+    for chunk in picked.chunks(100) {
+        let live = match still_matching(&query, chunk).await {
+            Ok(v) => v,
+            // 校验调用本身失败时不阻塞主流程，仍按计划处理，失败会体现在返回值里。
+            Err(_) => chunk.to_vec(),
+        };
+        if live.is_empty() {
+            failed += chunk.len();
+            if first_err.is_none() {
+                first_err = Some("部分卡片已不在目标队列（可能已被手动处理）".to_string());
+            }
+            progress(done, total, failed);
+            continue;
+        }
+        let ok = match ac("setDueDate", json!({ "cards": live, "days": "0" })).await {
+            Ok(v) if v.as_bool() == Some(true) => live.len(),
+            Ok(_) => {
+                if first_err.is_none() {
+                    first_err = Some("Anki 未接受今日到期设置（setDueDate 返回 false）".to_string());
+                }
+                0
+            }
+            Err(e) => {
+                if first_err.is_none() {
+                    first_err = Some(e);
+                }
+                0
+            }
+        };
+        done += ok;
+        failed += chunk.len() - ok;
+        progress(done, total, failed);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    Ok(RunResult { matched, done, failed, error: first_err })
+}
+
 fn deck_terms(decks: &[String]) -> String {
     let ors: Vec<String> = decks.iter().map(|d| deck_query(d)).collect();
     format!("({})", ors.join(" or "))
@@ -1162,6 +1332,7 @@ fn filter_query(decks: &[String], filter: Filter) -> String {
         Filter::Learn => format!("{base} is:learn"),
         Filter::Due => format!("{base} is:due"),
         Filter::ReviewAll => format!("{base} is:review -is:learn"),
+        Filter::ReviewFuture => format!("{base} is:review -is:learn -is:due"),
         Filter::All => base,
     }
 }
@@ -2450,6 +2621,380 @@ mod tests {
         });
     }
 
+    /// 真机端到端（需本机 Anki + AnkiConnect 8765，手动触发）：
+    /// `cargo test e2e_draw_today_live_ankiconnect -- --ignored --nocapture`
+    /// 只在 `_AI测试::今日复习E2E` 临时牌组内建卡，结束后删除，不触碰正式牌组。
+    #[test]
+    #[ignore = "需要本机 Anki + AnkiConnect；使用临时牌组"]
+    fn e2e_draw_today_live_ankiconnect() {
+        tauri::async_runtime::block_on(async {
+            let base = "_AI测试::今日复习E2E";
+            let deck_a = format!("{base}::A");
+            let deck_child = format!("{base}::A::子");
+            let deck_b = format!("{base}::B");
+            let probe = format!("{base}::probe");
+
+            async fn add_new(deck: &str, prefix: &str, n: usize) -> Vec<i64> {
+                let tag = format!("e2e_{prefix}");
+                let notes: Vec<Value> = (0..n)
+                    .map(|i| {
+                        json!({
+                            "deckName": deck, "modelName": "Basic",
+                            "fields": {"Front": format!("{prefix}-{i}"), "Back": "e2e"},
+                            "tags": [&tag]
+                        })
+                    })
+                    .collect();
+                let r = ac("addNotes", json!({"notes": notes})).await.unwrap();
+                assert_eq!(
+                    r.as_array().map(|a| a.iter().filter(|x| x.is_i64()).count()).unwrap_or(0),
+                    n,
+                    "addNotes 返回异常: {r}"
+                );
+                find_ids(&format!("deck:\"{deck}\" tag:{tag}")).await.unwrap()
+            }
+            async fn set_due(cards: &[i64], days: &str) {
+                let ok = ac("setDueDate", json!({"cards": cards, "days": days}))
+                    .await
+                    .unwrap();
+                assert_eq!(ok.as_bool(), Some(true), "setDueDate({days}) 失败");
+            }
+            async fn infos(cids: &[i64]) -> std::collections::BTreeMap<i64, Value> {
+                let v = ac("cardsInfo", json!({"cards": cids})).await.unwrap();
+                v.as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|c| (c["cardId"].as_i64().unwrap(), c.clone()))
+                    .collect()
+            }
+            async fn reviewed_today() -> Option<i64> {
+                ac("getNumCardsReviewedToday", json!({})).await.ok()?.as_i64()
+            }
+            async fn today_index(probe_deck: &str) -> i64 {
+                ac("createDeck", json!({"deck": probe_deck})).await.unwrap();
+                let ids = add_new(probe_deck, "today", 1).await;
+                set_due(&ids, "0").await;
+                let info = infos(&ids).await;
+                let today = info.values().next().unwrap()["due"].as_i64().unwrap();
+                ac("deleteDecks", json!({"decks": [probe_deck], "cardsToo": true}))
+                    .await
+                    .unwrap();
+                today
+            }
+
+            for d in [&deck_a, &deck_child, &deck_b] {
+                ac("createDeck", json!({"deck": d})).await.unwrap();
+            }
+            let today = today_index(&probe).await;
+            let mut errs: Vec<String> = Vec::new();
+            let mut p = |_: usize, _: usize, _: usize| {};
+
+            // 准备：A 自有 30 张未来复习卡 + 1 张今日到期卡；A::子 5 张未来卡；B 30 张未来卡
+            let a_future = add_new(&deck_a, "af", 30).await;
+            for (i, cid) in a_future.iter().enumerate() {
+                set_due(&[*cid], &format!("{}!", 5 + i)).await;
+            }
+            let a_today = add_new(&deck_a, "at", 1).await;
+            set_due(&a_today, "0!").await;
+            let child_future = add_new(&deck_child, "cf", 5).await;
+            for cid in &child_future {
+                set_due(&[*cid], "12!").await;
+            }
+            let b_future = add_new(&deck_b, "bf", 30).await;
+            for (i, cid) in b_future.iter().enumerate() {
+                set_due(&[*cid], &format!("{}!", 7 + i)).await;
+            }
+            let all_a: Vec<i64> = a_future.iter().chain(child_future.iter()).copied().collect();
+            let before_a = infos(&all_a).await;
+            let before_today = infos(&a_today).await;
+            let before_b = infos(&b_future).await;
+            let rev0 = reviewed_today().await;
+
+            // 1. 仅传 A：父牌组查询应覆盖 A::子（可抽 35 张未来卡），抽 10 张，只影响 A 子树
+            let r1 = run_draw_today_core(vec![deck_a.clone()], 10, false, &mut p).await.unwrap();
+            if !(r1.matched == 35 && r1.done == 10 && r1.failed == 0) {
+                errs.push(format!(
+                    "第 1 次抽取：matched={} done={} failed={} err={:?}（期望 35/10/0）",
+                    r1.matched, r1.done, r1.failed, r1.error
+                ));
+            }
+            let after1 = infos(&all_a).await;
+            let after1_today = infos(&a_today).await;
+            let mut picked1: Vec<i64> = Vec::new();
+            for cid in &all_a {
+                let b = &before_a[cid];
+                let a = &after1[cid];
+                if a["due"].as_i64() == Some(today) && b["due"].as_i64() != Some(today) {
+                    picked1.push(*cid);
+                    if a["type"].as_i64() != Some(2) || a["queue"].as_i64() != Some(2) {
+                        errs.push(format!("抽中卡 {cid}: type/queue 异常 {a}"));
+                    }
+                    if a["interval"] != b["interval"] || a["reps"] != b["reps"] {
+                        errs.push(format!(
+                            "抽中卡 {cid}: interval/reps 被改动 {} → {} / {} → {}",
+                            b["interval"], a["interval"], b["reps"], a["reps"]
+                        ));
+                    }
+                }
+            }
+            if picked1.len() != 10 {
+                errs.push(format!("第 1 次抽取后应有 10 张变为今日到期，实际 {}", picked1.len()));
+            }
+            if let Some(t) = a_today.first() {
+                let bt = &before_today[t];
+                let at = &after1_today[t];
+                if at["due"] != bt["due"] || at["interval"] != bt["interval"] || at["reps"] != bt["reps"] {
+                    errs.push("原有今日到期卡被误改（due/interval/reps 变化）".into());
+                }
+            }
+            let after1_b = infos(&b_future).await;
+            for cid in &b_future {
+                if after1_b[cid]["due"] != before_b[cid]["due"]
+                    || after1_b[cid]["interval"] != before_b[cid]["interval"]
+                {
+                    errs.push(format!("非目标牌组 B 的卡 {cid} 被误改"));
+                }
+            }
+            if reviewed_today().await != rev0 {
+                errs.push("生成今日复习卡后 getNumCardsReviewedToday 变化（不应写 revlog）".into());
+            }
+
+            // 2. 再次仅传 A：再抽 10 张，与第 1 次无交集，可抽总数降为 25
+            let r2 = run_draw_today_core(vec![deck_a.clone()], 10, false, &mut p).await.unwrap();
+            if !(r2.matched == 25 && r2.done == 10 && r2.failed == 0) {
+                errs.push(format!(
+                    "第 2 次抽取：matched={} done={} failed={} err={:?}（期望 25/10/0）",
+                    r2.matched, r2.done, r2.failed, r2.error
+                ));
+            }
+            let after2 = infos(&all_a).await;
+            let mut picked2: Vec<i64> = Vec::new();
+            for cid in &all_a {
+                if !picked1.contains(cid)
+                    && after2[cid]["due"].as_i64() == Some(today)
+                    && before_a[cid]["due"].as_i64() != Some(today)
+                {
+                    picked2.push(*cid);
+                }
+            }
+            if picked2.len() != 10 {
+                errs.push(format!("第 2 次抽取后应新增 10 张今日到期，实际 {}", picked2.len()));
+            }
+            if picked1.iter().any(|c| picked2.contains(c)) {
+                errs.push("两次抽取出现重复卡".into());
+            }
+
+            // 3. 可抽不足：请求 999 张，应返回剩余 15 张并全部成功
+            let r3 = run_draw_today_core(vec![deck_a.clone()], 999, false, &mut p).await.unwrap();
+            if !(r3.matched == 15 && r3.done == 15 && r3.failed == 0) {
+                errs.push(format!(
+                    "可抽不足场景：matched={} done={} failed={} err={:?}（期望 15/15/0）",
+                    r3.matched, r3.done, r3.failed, r3.error
+                ));
+            }
+            let r4 = run_draw_today_core(vec![deck_a.clone()], 10, false, &mut p).await.unwrap();
+            if !(r4.matched == 0 && r4.done == 0 && r4.failed == 0) {
+                errs.push(format!(
+                    "可抽为空场景：matched={} done={} failed={}（期望 0/0/0）",
+                    r4.matched, r4.done, r4.failed
+                ));
+            }
+            let after_all = infos(&b_future).await;
+            for cid in &b_future {
+                if after_all[cid]["due"] != before_b[cid]["due"]
+                    || after_all[cid]["interval"] != before_b[cid]["interval"]
+                {
+                    errs.push(format!("非目标牌组 B 的卡 {cid} 在后续抽取中被误改"));
+                }
+            }
+            if reviewed_today().await != rev0 {
+                errs.push("多次抽取后 getNumCardsReviewedToday 变化（不应写 revlog）".into());
+            }
+
+            // 清理临时牌组（只删临时根牌组及其子牌组）
+            let _ = ac("deleteDecks", json!({"decks": [base], "cardsToo": true})).await;
+            let _ = ac("deleteDecks", json!({"decks": [probe], "cardsToo": true})).await;
+
+            assert!(errs.is_empty(), "端到端验证失败：\n{}", errs.join("\n"));
+            println!("今日复习卡片端到端验证全部通过（3 个场景）");
+        });
+    }
+
+    /// 真机端到端（需本机 Anki + AnkiConnect 8765，手动触发）：
+    /// `cargo test e2e_draw_today_per_deck_live_ankiconnect -- --ignored --nocapture`
+    /// 验证「全部一级牌组」模式下：每个一级牌组独立分配 N 个名额，互不挤占；不足的牌组取全部，空牌组跳过。
+    #[test]
+    #[ignore = "需要本机 Anki + AnkiConnect；使用临时牌组"]
+    fn e2e_draw_today_per_deck_live_ankiconnect() {
+        tauri::async_runtime::block_on(async {
+            let base = "_AI测试::今日复习每组E2E";
+            let deck_a = format!("{base}::A");
+            let deck_b = format!("{base}::B");
+            let deck_c = format!("{base}::C");
+
+            async fn add_new(deck: &str, prefix: &str, n: usize) -> Vec<i64> {
+                let tag = format!("e2e_pd_{prefix}");
+                let notes: Vec<Value> = (0..n)
+                    .map(|i| {
+                        json!({
+                            "deckName": deck, "modelName": "Basic",
+                            "fields": {"Front": format!("{prefix}-{i}"), "Back": "e2e"},
+                            "tags": [&tag]
+                        })
+                    })
+                    .collect();
+                let r = ac("addNotes", json!({"notes": notes})).await.unwrap();
+                assert_eq!(
+                    r.as_array().map(|a| a.iter().filter(|x| x.is_i64()).count()).unwrap_or(0),
+                    n,
+                    "addNotes 返回异常: {r}"
+                );
+                find_ids(&format!("deck:\"{deck}\" tag:{tag}")).await.unwrap()
+            }
+            async fn set_due(cards: &[i64], days: &str) {
+                let ok = ac("setDueDate", json!({"cards": cards, "days": days}))
+                    .await
+                    .unwrap();
+                assert_eq!(ok.as_bool(), Some(true), "setDueDate({days}) 失败");
+            }
+            async fn infos(cids: &[i64]) -> std::collections::BTreeMap<i64, Value> {
+                let v = ac("cardsInfo", json!({"cards": cids})).await.unwrap();
+                v.as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|c| (c["cardId"].as_i64().unwrap(), c.clone()))
+                    .collect()
+            }
+            async fn reviewed_today() -> Option<i64> {
+                ac("getNumCardsReviewedToday", json!({})).await.ok()?.as_i64()
+            }
+            async fn today_index(probe_deck: &str) -> i64 {
+                ac("createDeck", json!({"deck": probe_deck})).await.unwrap();
+                let ids = add_new(probe_deck, "today", 1).await;
+                set_due(&ids, "0").await;
+                let info = infos(&ids).await;
+                let today = info.values().next().unwrap()["due"].as_i64().unwrap();
+                ac("deleteDecks", json!({"decks": [probe_deck], "cardsToo": true}))
+                    .await
+                    .unwrap();
+                today
+            }
+
+            for d in [&deck_a, &deck_b, &deck_c] {
+                ac("createDeck", json!({"deck": d})).await.unwrap();
+            }
+            let today = today_index(&format!("{base}::probe")).await;
+            let mut errs: Vec<String> = Vec::new();
+            let mut p = |_: usize, _: usize, _: usize| {};
+
+            // A：30 张未来卡 + 1 张今日到期卡；B：5 张未来卡；C：无卡
+            let a_future = add_new(&deck_a, "af", 30).await;
+            for (i, cid) in a_future.iter().enumerate() {
+                set_due(&[*cid], &format!("{}!", 5 + i)).await;
+            }
+            let a_today = add_new(&deck_a, "at", 1).await;
+            set_due(&a_today, "0!").await;
+            let b_future = add_new(&deck_b, "bf", 5).await;
+            set_due(&b_future, "9!").await;
+
+            let before_a = infos(&a_future).await;
+            let before_b = infos(&b_future).await;
+            let rev0 = reviewed_today().await;
+
+            // 1. 一级牌组 A/B/C 分别抽 10 张：A 抽 10、B 不足取 5、C 跳过 → 共 15
+            let r1 = run_draw_today_core(
+                vec![deck_a.clone(), deck_b.clone(), deck_c.clone()],
+                10,
+                true,
+                &mut p,
+            )
+            .await
+            .unwrap();
+            if !(r1.matched == 35 && r1.done == 15 && r1.failed == 0) {
+                errs.push(format!(
+                    "第 1 次每组抽取：matched={} done={} failed={} err={:?}（期望 35/15/0）",
+                    r1.matched, r1.done, r1.failed, r1.error
+                ));
+            }
+            let after1_a = infos(&a_future).await;
+            let after1_b = infos(&b_future).await;
+            let mut new_a1 = 0usize;
+            let mut new_b1 = 0usize;
+            for cid in &a_future {
+                if after1_a[cid]["due"].as_i64() == Some(today)
+                    && before_a[cid]["due"].as_i64() != Some(today)
+                {
+                    new_a1 += 1;
+                    if after1_a[cid]["interval"] != before_a[cid]["interval"]
+                        || after1_a[cid]["reps"] != before_a[cid]["reps"]
+                    {
+                        errs.push(format!("A 抽中卡 {cid}: interval/reps 被改动"));
+                    }
+                }
+            }
+            for cid in &b_future {
+                if after1_b[cid]["due"].as_i64() == Some(today)
+                    && before_b[cid]["due"].as_i64() != Some(today)
+                {
+                    new_b1 += 1;
+                    if after1_b[cid]["interval"] != before_b[cid]["interval"]
+                        || after1_b[cid]["reps"] != before_b[cid]["reps"]
+                    {
+                        errs.push(format!("B 抽中卡 {cid}: interval/reps 被改动"));
+                    }
+                }
+            }
+            if new_a1 != 10 {
+                errs.push(format!("A 应抽取 10 张，实际 {new_a1}"));
+            }
+            if new_b1 != 5 {
+                errs.push(format!("B 应抽取全部 5 张，实际 {new_b1}"));
+            }
+            if reviewed_today().await != rev0 {
+                errs.push("每组抽取后 getNumCardsReviewedToday 变化（不应写 revlog）".into());
+            }
+
+            // 2. 再次对 A/B 每组抽 10：A 再抽 10，B 已无可抽 → 共 10
+            let r2 = run_draw_today_core(vec![deck_a.clone(), deck_b.clone()], 10, true, &mut p)
+                .await
+                .unwrap();
+            if !(r2.matched == 20 && r2.done == 10 && r2.failed == 0) {
+                errs.push(format!(
+                    "第 2 次每组抽取：matched={} done={} failed={} err={:?}（期望 20/10/0）",
+                    r2.matched, r2.done, r2.failed, r2.error
+                ));
+            }
+            let after2_a = infos(&a_future).await;
+            let after2_b = infos(&b_future).await;
+            let new_a2 = a_future
+                .iter()
+                .filter(|cid| {
+                    after2_a[*cid]["due"].as_i64() == Some(today)
+                        && before_a[*cid]["due"].as_i64() != Some(today)
+                })
+                .count();
+            if new_a2 != 20 {
+                errs.push(format!("两次群组抽取后 A 应累计抽中 20 张，实际 {new_a2}"));
+            }
+            for cid in &b_future {
+                if after2_b[cid]["due"] != after1_b[cid]["due"]
+                    || after2_b[cid]["interval"] != after1_b[cid]["interval"]
+                {
+                    errs.push(format!("B 的卡 {cid} 在第二次抽取中被误改"));
+                }
+            }
+            if reviewed_today().await != rev0 {
+                errs.push("多次每组抽取后 getNumCardsReviewedToday 变化（不应写 revlog）".into());
+            }
+
+            let _ = ac("deleteDecks", json!({"decks": [base], "cardsToo": true})).await;
+            let _ = ac("deleteDecks", json!({"decks": [format!("{base}::probe")], "cardsToo": true})).await;
+
+            assert!(errs.is_empty(), "每组端到端验证失败：\n{}", errs.join("\n"));
+            println!("今日复习卡片·按一级牌组每组抽取端到端验证全部通过");
+        });
+    }
+
     #[test]
     fn spread_days_arg_builds_anki_due_syntax() {
         assert_eq!(spread_days_arg(1, 30, false), "1-30");
@@ -2509,6 +3054,46 @@ mod tests {
     fn filter_query_review_all_excludes_learning() {
         let q = filter_query(&["全栈交付".to_string()], Filter::ReviewAll);
         assert!(q.contains("is:review -is:learn"));
+        assert!(!q.contains("-is:due"));
+    }
+
+    #[test]
+    fn filter_query_review_future_excludes_due_and_learning() {
+        let q = filter_query(&["全栈交付".to_string()], Filter::ReviewFuture);
+        assert!(q.contains("is:review -is:learn -is:due"));
+        assert!(q.contains("deck:"));
+    }
+
+    #[test]
+    fn validate_draw_today_count_enforces_range() {
+        assert!(validate_draw_today_count(1).is_ok());
+        assert!(validate_draw_today_count(100).is_ok());
+        assert!(validate_draw_today_count(1000).is_ok());
+        assert!(validate_draw_today_count(0).is_err());
+        assert!(validate_draw_today_count(1001).is_err());
+    }
+
+    #[test]
+    fn pick_random_ids_is_bounded_unique_and_reproducible() {
+        let ids = (1..=1000).collect::<Vec<i64>>();
+        let a = pick_random_ids(&ids, 100, 42);
+        assert_eq!(a.len(), 100);
+        let uniq: std::collections::BTreeSet<i64> = a.iter().copied().collect();
+        assert_eq!(uniq.len(), 100);
+        assert!(a.iter().all(|id| ids.contains(id)));
+        assert_eq!(a, pick_random_ids(&ids, 100, 42));
+        // 抽满 / 超额时返回全部且顺序可复现
+        let all = pick_random_ids(&ids, 2000, 7);
+        assert_eq!(all.len(), ids.len());
+        let all_uniq: std::collections::BTreeSet<i64> = all.iter().copied().collect();
+        assert_eq!(all_uniq.len(), ids.len());
+        // 边界：n=0 / 空列表
+        assert!(pick_random_ids(&ids, 0, 1).is_empty());
+        assert!(pick_random_ids(&[], 10, 1).is_empty());
+        // 小样本：4 选 2 必须 2 个不重复
+        let small = pick_random_ids(&[10, 20, 30, 40], 2, 9);
+        assert_eq!(small.len(), 2);
+        assert_ne!(small[0], small[1]);
     }
 
     fn temp_dir(tag: &str) -> PathBuf {
