@@ -866,7 +866,8 @@ fn move_to_backup(src: &Path, dst: &Path) -> Result<(), String> {
 }
 
 fn is_canceled(cancel: &AtomicBool) -> bool {
-    cancel.load(Ordering::SeqCst)
+    // 压缩任务期间若 Anki 被重新打开，stop_if_anki_reopened 会把 cancel 置位并返回 true
+    cancel.load(Ordering::SeqCst) || super::stop_if_anki_reopened(cancel, true)
 }
 
 /// 附件清理：先做重复引用合并（只改引用），再把未引用附件 + 重复副本移动/删除，最后可选 PNG→WebP。

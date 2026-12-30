@@ -392,7 +392,7 @@ pub fn compress_media_dir(
         files
             .par_iter()
             .map(|f| {
-                if cancel.load(Ordering::Relaxed) {
+                if cancel.load(Ordering::Relaxed) || super::stop_if_anki_reopened(cancel, true) {
                     return Outcome::Canceled;
                 }
                 if f.size == 0 {

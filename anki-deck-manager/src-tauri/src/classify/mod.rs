@@ -287,6 +287,10 @@ pub struct PreviewSummary {
     pub kept_subtree_notes: usize,
     /// 命中分类台账（已明确分类且牌组未变）而默认跳过的笔记
     pub ledger_skipped_notes: usize,
+    /// 台账未锁定规则记录因规则方案版本已更新而自动重新评估的笔记数
+    pub ledger_stale_rechecked_notes: usize,
+    /// 命中规则原本标为 auto，但因冲突/弱匹配条件被引擎降级到复核池（默认不勾选）的笔记数
+    pub auto_demoted_notes: usize,
     /// 本次预览是否开启了「重新分类历史笔记」
     pub reclassify_history: bool,
     pub protected_notes: usize,
@@ -337,8 +341,10 @@ pub struct PlanRow {
     pub book: String,
     pub chapter: String,
     pub cards: usize,
-    /// auto / review
+    /// auto / review（引擎降级后的最终池，auto_nids 只取最终为 auto 的行）
     pub pool: String,
+    /// 规则原本配置为 auto 但被引擎安全护栏降级到 review
+    pub demoted: bool,
     pub score: i32,
     pub reason: String,
     pub other_rules: Vec<OtherRuleCandidate>,

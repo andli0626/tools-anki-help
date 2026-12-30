@@ -15,6 +15,14 @@
 use crate::styles::hash;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
+
+/// 支持独立样式的题型分类（与卡片内 `.typetag.type-*` 对应）。
+pub const KIND_IDS: [&str; 6] = ["qa", "mcq", "judge", "cloze", "code", "rich"];
+
+pub fn is_kind_id(s: &str) -> bool {
+    KIND_IDS.contains(&s)
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -139,6 +147,13 @@ pub struct TweakParams {
     pub delete_button_border_color: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delete_button_opacity: Option<f64>,
+    // ---------------- v1.19 新增：题型差异化外观支撑（全局与单题型均可用） ----------------
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub q_font_weight: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code_theme: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tint_tag: Option<bool>,
 }
 
 impl TweakParams {
@@ -287,6 +302,9 @@ fn opt_scale(v: f64) -> Option<f64> {
 pub struct TweakDoc {
     #[serde(default)]
     pub params: TweakParams,
+    /// 按题型覆盖层参数（稀疏键，相对于全局 params 的差异；支持显式默认值以覆盖全局非默认值）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub kind_params: BTreeMap<String, TweakParams>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
 }
@@ -330,6 +348,9 @@ pub const DEFAULT_DELETE_BUTTON_BORDER_COLOR: &str = "#f3c1bc";
 pub const DEFAULT_DELETE_BUTTON_OPACITY: f64 = 0.9;
 pub const DELETE_BUTTON_STYLES: &[&str] = &["soft", "outline", "ghost", "solid"];
 pub const DELETE_BUTTON_PLACEMENTS: &[&str] = &["below", "bottomRight", "bottomLeft", "topRight"];
+pub const DEFAULT_Q_FONT_WEIGHT: f64 = 700.0;
+pub const DEFAULT_CODE_THEME: &str = "paper";
+pub const CODE_THEMES: &[&str] = &["paper", "dark", "light"];
 
 // ---------------- 字体栈白名单（常量，不接受用户输入拼接） ----------------
 
@@ -561,6 +582,10 @@ pub fn normalize(raw: &Value) -> Result<TweakParams, String> {
             "deleteButtonBgColor" => p.delete_button_bg_color = opt_color(&as_str(v, k)?, DEFAULT_DELETE_BUTTON_BG_COLOR)?,
             "deleteButtonBorderColor" => p.delete_button_border_color = opt_color(&as_str(v, k)?, DEFAULT_DELETE_BUTTON_BORDER_COLOR)?,
             "deleteButtonOpacity" => p.delete_button_opacity = opt_opacity(as_f64(v, k)?),
+            // ---- v1.19 差异化外观参数 ----
+            "qFontWeight" => p.q_font_weight = opt_int(as_f64(v, k)?, 400.0, 800.0),
+            "codeTheme" => p.code_theme = opt_enum(v, k, CODE_THEMES, DEFAULT_CODE_THEME)?,
+            "tintTag" => p.tint_tag = opt_bool(as_bool(v, k)?, false),
             other => return Err(format!("不支持的微调参数：{other}")),
         }
     }
@@ -608,7 +633,122 @@ pub fn normalize(raw: &Value) -> Result<TweakParams, String> {
     if p.delete_button_opacity == Some(DEFAULT_DELETE_BUTTON_OPACITY) {
         p.delete_button_opacity = None;
     }
+    if p.q_font_weight == Some(DEFAULT_Q_FONT_WEIGHT) {
+        p.q_font_weight = None;
+    }
     Ok(p)
+}
+
+fn opt_font_kind(v: &Value, key: &str, allow: &[&str]) -> Result<Option<String>, String> {
+    let s = as_string(v, key)?.trim().to_ascii_lowercase();
+    if s == DEFAULT_FONT || allow.contains(&s.as_str()) {
+        Ok(Some(s))
+    } else {
+        Err(format!("不支持的字体选项（{key} 仅允许 default/{}）：{s}", allow.join("/")))
+    }
+}
+
+/// 单题型覆盖参数规范化：与全局 `normalize` 的差异是**不折叠显式默认值**。
+/// 这样全局 `qFontPx=21` 时，单题型显式写 `qFontPx=19` 也会保留并覆盖回 19px。
+/// 删除按钮涉及模板 HTML 注入，仅允许在「全部题型」配置，这里直接拒绝。
+pub fn normalize_kind(raw: &Value) -> Result<TweakParams, String> {
+    let obj = match raw {
+        Value::Null => return Ok(TweakParams::default()),
+        Value::Object(m) => m,
+        _ => return Err("单题型微调参数必须是 JSON 对象".into()),
+    };
+    let mut p = TweakParams::default();
+    for (k, v) in obj {
+        if v.is_null() {
+            continue;
+        }
+        match k.as_str() {
+            "qFontPx" => p.q_font_px = opt_px(as_f64(v, k)?, 16.0, 26.0),
+            "aFontPx" => p.a_font_px = opt_px(as_f64(v, k)?, 14.0, 24.0),
+            "codeFontPx" => p.code_font_px = opt_px(as_f64(v, k)?, 11.0, 15.0),
+            "metaFontPx" => p.meta_font_px = opt_px(as_f64(v, k)?, 10.0, 14.0),
+            "qLineHeight" => p.q_line_height = opt_lh(as_f64(v, k)?, 1.25, 1.8),
+            "aLineHeight" => p.a_line_height = opt_lh(as_f64(v, k)?, 1.4, 2.0),
+            "codeLineHeight" => p.code_line_height = opt_lh(as_f64(v, k)?, 1.4, 1.9),
+            "cardRadius" => p.card_radius = opt_int(as_f64(v, k)?, 0.0, 20.0),
+            "cardPadding" => p.card_padding = opt_int(as_f64(v, k)?, 12.0, 28.0),
+            "qCardBg" => p.q_card_bg = Some(normalize_color(&as_str(v, k)?)?),
+            "aCardBg" => p.a_card_bg = Some(normalize_color(&as_str(v, k)?)?),
+            "pageBg" => p.page_bg = Some(normalize_color(&as_str(v, k)?)?),
+            "accent" => p.accent = Some(normalize_color(&as_str(v, k)?)?),
+            "showQBar" => p.show_q_bar = Some(as_bool(v, k)?),
+            "showAnswerBadge" => p.show_answer_badge = Some(as_bool(v, k)?),
+            "metaItalic" => p.meta_italic = Some(as_bool(v, k)?),
+            "optionsPerLine" => p.options_per_line = Some(as_bool(v, k)?),
+            "fontBody" => p.font_body = opt_font_kind(v, k, BODY_FONT_IDS)?,
+            "fontQuestion" => p.font_question = opt_font_kind(v, k, BODY_FONT_IDS)?,
+            "fontCode" => p.font_code = opt_font_kind(v, k, CODE_FONT_IDS)?,
+            "cardGapPx" => p.card_gap_px = opt_int(as_f64(v, k)?, 0.0, 20.0),
+            "pagePaddingPx" => p.page_padding_px = opt_int(as_f64(v, k)?, 0.0, 24.0),
+            "cardPaddingY" => p.card_padding_y = opt_int(as_f64(v, k)?, 6.0, 28.0),
+            "cardPaddingX" => p.card_padding_x = opt_int(as_f64(v, k)?, 8.0, 32.0),
+            "paragraphGapPx" => p.paragraph_gap_px = opt_int(as_f64(v, k)?, 0.0, 16.0),
+            "listItemGapPx" => p.list_item_gap_px = opt_int(as_f64(v, k)?, 0.0, 14.0),
+            "choiceGapPx" => p.choice_gap_px = opt_int(as_f64(v, k)?, 0.0, 12.0),
+            "sectionGapPx" => p.section_gap_px = opt_int(as_f64(v, k)?, 0.0, 16.0),
+            "contentGapScale" => p.content_gap_scale = Some(clamp_num(as_f64(v, k)?, 0.6, 1.6, 2)),
+            "paragraphBeforePx" => p.paragraph_before_px = opt_int(as_f64(v, k)?, 0.0, 24.0),
+            "paragraphAfterPx" => p.paragraph_after_px = opt_int(as_f64(v, k)?, 0.0, 24.0),
+            "listItemBeforePx" => p.list_item_before_px = opt_int(as_f64(v, k)?, 0.0, 24.0),
+            "listItemAfterPx" => p.list_item_after_px = opt_int(as_f64(v, k)?, 0.0, 24.0),
+            "choiceBeforePx" => p.choice_before_px = opt_int(as_f64(v, k)?, 0.0, 24.0),
+            "choiceAfterPx" => p.choice_after_px = opt_int(as_f64(v, k)?, 0.0, 24.0),
+            "sectionBeforePx" => p.section_before_px = opt_int(as_f64(v, k)?, 0.0, 24.0),
+            "sectionAfterPx" => p.section_after_px = opt_int(as_f64(v, k)?, 0.0, 24.0),
+            "headingBeforePx" => p.heading_before_px = opt_int(as_f64(v, k)?, 0.0, 24.0),
+            "headingAfterPx" => p.heading_after_px = opt_int(as_f64(v, k)?, 0.0, 24.0),
+            "codeBeforePx" => p.code_before_px = opt_int(as_f64(v, k)?, 0.0, 24.0),
+            "codeAfterPx" => p.code_after_px = opt_int(as_f64(v, k)?, 0.0, 24.0),
+            "tableBeforePx" => p.table_before_px = opt_int(as_f64(v, k)?, 0.0, 24.0),
+            "tableAfterPx" => p.table_after_px = opt_int(as_f64(v, k)?, 0.0, 24.0),
+            "figureBeforePx" => p.figure_before_px = opt_int(as_f64(v, k)?, 0.0, 24.0),
+            "figureAfterPx" => p.figure_after_px = opt_int(as_f64(v, k)?, 0.0, 24.0),
+            "metaBeforePx" => p.meta_before_px = opt_int(as_f64(v, k)?, 0.0, 24.0),
+            "metaAfterPx" => p.meta_after_px = opt_int(as_f64(v, k)?, 0.0, 24.0),
+            "qFontWeight" => p.q_font_weight = opt_int(as_f64(v, k)?, 400.0, 800.0),
+            "codeTheme" => {
+                let s = as_string(v, k)?.trim().to_string();
+                if !CODE_THEMES.contains(&s.as_str()) {
+                    return Err(format!("不支持的代码块主题（codeTheme 仅允许 {}）：{s}", CODE_THEMES.join("/")));
+                }
+                p.code_theme = Some(s);
+            }
+            "tintTag" => p.tint_tag = Some(as_bool(v, k)?),
+            "showDeleteButton" | "deleteButtonStyle" | "deleteButtonPlacement" | "deleteButtonFontPx"
+            | "deleteButtonRadius" | "deleteButtonPaddingX" | "deleteButtonPaddingY"
+            | "deleteButtonTextColor" | "deleteButtonBgColor" | "deleteButtonBorderColor"
+            | "deleteButtonOpacity" => {
+                return Err("「删除按钮」属于全局模板注入配置，请切到「全部题型」后设置".into());
+            }
+            other => return Err(format!("不支持的题型微调参数：{other}")),
+        }
+    }
+    Ok(p)
+}
+
+/// 规范化整张单题型参数表（key 仅限 `KIND_IDS`；空覆盖项自动剔除；BTreeMap 保证输出顺序确定）。
+pub fn normalize_kind_map(raw: &Value) -> Result<BTreeMap<String, TweakParams>, String> {
+    let obj = match raw {
+        Value::Null => return Ok(BTreeMap::new()),
+        Value::Object(m) => m,
+        _ => return Err("kindParams 必须是按题型分类的对象".into()),
+    };
+    let mut out = BTreeMap::new();
+    for (k, v) in obj {
+        if !is_kind_id(k) {
+            return Err(format!("不支持的题型标识：{k}（可选 {}）", KIND_IDS.join("/")));
+        }
+        let p = normalize_kind(v)?;
+        if !p.is_empty() {
+            out.insert(k.clone(), p);
+        }
+    }
+    Ok(out)
 }
 
 /// 全部参数的折叠基准默认值（兼容 v1.8.x 前端；新前端以 `schema()` 为准）。
@@ -635,6 +775,9 @@ pub fn defaults_json() -> Value {
         "fontQuestion": DEFAULT_FONT,
         "fontCode": DEFAULT_FONT,
         "contentGapScale": DEFAULT_CONTENT_GAP_SCALE,
+        "qFontWeight": DEFAULT_Q_FONT_WEIGHT,
+        "codeTheme": DEFAULT_CODE_THEME,
+        "tintTag": false,
     })
 }
 
@@ -665,6 +808,11 @@ pub fn schema() -> Value {
         { "value": "bottomRight", "label": "右下角悬浮" },
         { "value": "bottomLeft", "label": "左下角悬浮" },
         { "value": "topRight", "label": "右上角悬浮" },
+    ]);
+    let code_theme_options = serde_json::json!([
+        { "value": "paper", "label": "暖纸代码（基础样式）" },
+        { "value": "dark", "label": "深色 IDE（高对比暗底代码块）" },
+        { "value": "light", "label": "极简浅白（清爽细边框）" },
     ]);
     let gap_items: Vec<Value> = TEXT_GAP_RULES
         .iter()
@@ -699,7 +847,15 @@ pub fn schema() -> Value {
     text_spacing_items.extend(gap_items);
 
     serde_json::json!({
-        "version": 3,
+        "version": 4,
+        "kinds": [
+            { "id": "qa", "label": "问答题", "matchHint": "识别卡片内 type-qa 徽标" },
+            { "id": "mcq", "label": "单选题", "matchHint": "识别 type-mcq 徽标或 .mcq-opt 选项块" },
+            { "id": "judge", "label": "判断题", "matchHint": "识别卡片内 type-judge 徽标" },
+            { "id": "cloze", "label": "填空题", "matchHint": "识别 type-cloze 徽标或 Anki .cloze 挖空" },
+            { "id": "code", "label": "代码题", "matchHint": "识别卡片内 type-code 徽标" },
+            { "id": "rich", "label": "综合排版", "matchHint": "识别卡片内 type-rich 徽标" }
+        ],
         "groups": [
             {
                 "id": "textSpacing",
@@ -720,6 +876,7 @@ pub fn schema() -> Value {
                     { "key": "aFontPx", "label": "答案字号", "control": "range", "min": 14, "max": 24, "step": 0.5, "unit": "px", "default": DEFAULT_A_FONT_PX, "hint": "基础样式：桌面 17 / 手机 16" },
                     { "key": "codeFontPx", "label": "代码字号", "control": "range", "min": 11, "max": 15, "step": 0.5, "unit": "px", "default": DEFAULT_CODE_FONT_PX, "hint": "基础样式：13" },
                     { "key": "metaFontPx", "label": "辅助信息字号", "control": "range", "min": 10, "max": 14, "step": 0.5, "unit": "px", "default": DEFAULT_META_FONT_PX, "hint": "基础样式：11" },
+                    { "key": "qFontWeight", "label": "题干字重", "control": "range", "min": 400, "max": 800, "step": 50, "unit": "", "default": DEFAULT_Q_FONT_WEIGHT, "hint": "基础样式为 700；400 常规、500–600 中等、700 加粗" },
                 ],
             },
             {
@@ -770,6 +927,7 @@ pub fn schema() -> Value {
                     { "key": "aCardBg", "label": "答卡底色（浅色模式）", "control": "color", "default": DEFAULT_A_CARD_BG },
                     { "key": "pageBg", "label": "页面底色（浅色模式）", "control": "color", "default": DEFAULT_PAGE_BG },
                     { "key": "accent", "label": "强调色（题卡左条 / 答案胶囊）", "control": "color", "default": DEFAULT_ACCENT },
+                    { "key": "codeTheme", "label": "代码块配色主题", "control": "select", "default": DEFAULT_CODE_THEME, "options": code_theme_options, "hint": "深色 IDE 在浅色页面下也保持暗底代码块；浅色主题在夜间模式自动回落为深色以保证可读性" },
                 ],
             },
             {
@@ -780,6 +938,7 @@ pub fn schema() -> Value {
                     { "key": "showAnswerBadge", "label": "「答案」胶囊", "control": "bool", "default": true, "hint": "关闭后恢复答卡顶部的分隔线" },
                     { "key": "metaItalic", "label": "辅助信息斜体", "control": "bool", "default": true, "hint": "分类 / 生成时间 / 来源" },
                     { "key": "optionsPerLine", "label": "选择题选项逐行", "control": "bool", "default": true, "hint": "关闭后题干空白折叠，A/B/C/D 会连排（不建议）" },
+                    { "key": "tintTag", "label": "徽标与高亮随强调色联动", "control": "bool", "default": false, "hint": "开启后题型徽标、判定胶囊、挖空高亮统一使用当前强调色配色（夜间模式自动提亮）" },
                 ],
             },
             {
@@ -818,6 +977,115 @@ pub fn schema() -> Value {
                 "values": { "qFontPx": 20, "aFontPx": 18, "qLineHeight": 1.58, "aLineHeight": 1.78, "cardGapPx": 10, "contentGapScale": 1.2 },
             },
         ],
+        "kindPresets": kind_presets(),
+    })
+}
+
+/// 各题型专属视觉预设：每类 3 套，风格与参数侧重均围绕该题型的阅读任务设计。
+pub fn kind_presets() -> Value {
+    serde_json::json!({
+        "qa": [
+            {
+                "id": "qa-paper", "label": "纸感书卷", "description": "宋体题干 + 暖纸底色，长答案阅读更沉稳",
+                "swatches": ["#fbf3e2", "#a66a2e", "#fffdf8"],
+                "values": { "fontQuestion": "serif", "fontBody": "sans", "qFontPx": 19, "aFontPx": 16.5, "qFontWeight": 600, "qLineHeight": 1.52, "aLineHeight": 1.78, "accent": "#a66a2e", "qCardBg": "#fbf3e2", "aCardBg": "#fffdf8", "pageBg": "#f4efe4", "cardRadius": 12, "tintTag": true, "contentGapScale": 1.05 }
+            },
+            {
+                "id": "qa-focus", "label": "清爽专注", "description": "浅蓝题卡 + 高对比黑体，重点一眼定位",
+                "swatches": ["#eef5ff", "#2563eb", "#ffffff"],
+                "values": { "fontQuestion": "sans", "fontBody": "sans", "qFontPx": 18, "aFontPx": 16, "qFontWeight": 700, "qLineHeight": 1.46, "aLineHeight": 1.65, "accent": "#2563eb", "qCardBg": "#eef5ff", "aCardBg": "#ffffff", "pageBg": "#f3f6fb", "cardRadius": 14, "tintTag": true, "cardPaddingY": 12, "cardPaddingX": 14, "contentGapScale": 0.95 }
+            },
+            {
+                "id": "qa-minimal", "label": "极简留白", "description": "去左条、去胶囊，用留白与层次代替装饰",
+                "swatches": ["#ffffff", "#3f6c51", "#f7f7f5"],
+                "values": { "fontQuestion": "sans", "qFontPx": 18.5, "aFontPx": 16, "qFontWeight": 600, "qLineHeight": 1.55, "aLineHeight": 1.78, "accent": "#3f6c51", "qCardBg": "#ffffff", "aCardBg": "#ffffff", "pageBg": "#f7f7f5", "showQBar": false, "showAnswerBadge": false, "tintTag": false, "cardGapPx": 12, "cardRadius": 10, "contentGapScale": 1.15 }
+            }
+        ],
+        "mcq": [
+            {
+                "id": "mcq-clean", "label": "清透青绿", "description": "选项间距舒展、青绿徽标，适合逐行读选项",
+                "swatches": ["#effaf6", "#0f766e", "#ffffff"],
+                "values": { "fontQuestion": "sans", "qFontPx": 18, "aFontPx": 16, "qFontWeight": 650, "qLineHeight": 1.45, "aLineHeight": 1.65, "accent": "#0f766e", "qCardBg": "#effaf6", "aCardBg": "#ffffff", "pageBg": "#f2f7f5", "choiceBeforePx": 6, "choiceAfterPx": 6, "cardRadius": 14, "tintTag": true }
+            },
+            {
+                "id": "mcq-vivid", "label": "醒目判定", "description": "蓝色强调 + 宽松选项节奏，强化答案辨识",
+                "swatches": ["#eef4ff", "#1d4ed8", "#ffffff"],
+                "values": { "qFontPx": 18.5, "aFontPx": 16.5, "qFontWeight": 700, "qLineHeight": 1.48, "accent": "#1d4ed8", "qCardBg": "#eef4ff", "aCardBg": "#ffffff", "pageBg": "#f3f6fc", "choiceBeforePx": 8, "choiceAfterPx": 8, "cardPaddingX": 13, "cardRadius": 12, "tintTag": true }
+            },
+            {
+                "id": "mcq-compact", "label": "小屏速刷", "description": "收紧选项与段距，手机上减少滑动",
+                "swatches": ["#f0fdfa", "#0d9488", "#ffffff"],
+                "values": { "qFontPx": 16.5, "aFontPx": 15, "qFontWeight": 700, "qLineHeight": 1.4, "aLineHeight": 1.52, "accent": "#0d9488", "qCardBg": "#f0fdfa", "pageBg": "#f4faf9", "choiceBeforePx": 3, "choiceAfterPx": 3, "contentGapScale": 0.8, "cardPaddingY": 8, "cardPaddingX": 11, "cardGapPx": 5, "cardRadius": 10, "tintTag": true }
+            }
+        ],
+        "judge": [
+            {
+                "id": "judge-calm", "label": "严谨书卷", "description": "大字号宋体题干 + 琥珀强调，判断句更耐读",
+                "swatches": ["#fff8eb", "#b45309", "#fffdf9"],
+                "values": { "fontQuestion": "serif", "qFontPx": 20, "aFontPx": 16.5, "qFontWeight": 600, "qLineHeight": 1.56, "aLineHeight": 1.72, "accent": "#b45309", "qCardBg": "#fff8eb", "aCardBg": "#fffdf9", "pageBg": "#f8f4eb", "cardRadius": 12, "contentGapScale": 1.05, "tintTag": true }
+            },
+            {
+                "id": "judge-crisp", "label": "利落靛蓝", "description": "高字重黑体 + 靛蓝结论胶囊，对错分明",
+                "swatches": ["#f0f0ff", "#4f46e5", "#ffffff"],
+                "values": { "fontQuestion": "sans", "qFontPx": 19, "aFontPx": 16, "qFontWeight": 700, "qLineHeight": 1.48, "accent": "#4f46e5", "qCardBg": "#f0f0ff", "aCardBg": "#ffffff", "pageBg": "#f5f5fb", "cardRadius": 14, "cardPaddingY": 13, "tintTag": true }
+            },
+            {
+                "id": "judge-compact", "label": "一屏速判", "description": "紧凑卡片与短间距，碎片时间连续过卡",
+                "swatches": ["#fffbeb", "#d97706", "#ffffff"],
+                "values": { "qFontPx": 17.5, "aFontPx": 15, "qFontWeight": 700, "qLineHeight": 1.4, "aLineHeight": 1.5, "accent": "#d97706", "qCardBg": "#fffbeb", "pageBg": "#faf8f2", "contentGapScale": 0.75, "cardPaddingY": 9, "cardPaddingX": 12, "cardGapPx": 5, "cardRadius": 10, "tintTag": true }
+            }
+        ],
+        "cloze": [
+            {
+                "id": "cloze-violet", "label": "紫韵挖空", "description": "紫色强调联动挖空高亮，填空目标醒目",
+                "swatches": ["#f6f2ff", "#7c3aed", "#ffffff"],
+                "values": { "qFontPx": 18, "aFontPx": 16.5, "qFontWeight": 600, "qLineHeight": 1.6, "aLineHeight": 1.72, "accent": "#7c3aed", "qCardBg": "#f6f2ff", "aCardBg": "#ffffff", "pageBg": "#f7f5fc", "cardRadius": 14, "tintTag": true }
+            },
+            {
+                "id": "cloze-emerald", "label": "青绿记忆", "description": "柔和绿底与舒展行距，长句挖空不压抑",
+                "swatches": ["#eefbf5", "#059669", "#ffffff"],
+                "values": { "fontQuestion": "serif", "qFontPx": 18.5, "aFontPx": 16.5, "qFontWeight": 600, "qLineHeight": 1.62, "aLineHeight": 1.78, "accent": "#059669", "qCardBg": "#eefbf5", "pageBg": "#f3f9f6", "cardRadius": 14, "contentGapScale": 1.1, "tintTag": true }
+            },
+            {
+                "id": "cloze-rose", "label": "玫粉聚焦", "description": "去左条、玫红挖空，视觉焦点集中在空缺处",
+                "swatches": ["#fff5f9", "#db2777", "#ffffff"],
+                "values": { "qFontPx": 18, "aFontPx": 16, "qFontWeight": 600, "accent": "#db2777", "qCardBg": "#fff5f9", "pageBg": "#fbf6f8", "showQBar": false, "cardRadius": 10, "tintTag": true }
+            }
+        ],
+        "code": [
+            {
+                "id": "code-ide", "label": "深色 IDE", "description": "暗底代码块 + 等宽字体 + 天蓝徽标，接近编辑器体验",
+                "swatches": ["#161b22", "#0284c7", "#f1f5f9"],
+                "values": { "codeTheme": "dark", "codeFontPx": 12.5, "codeLineHeight": 1.6, "fontCode": "mono", "qFontPx": 17.5, "qFontWeight": 600, "qLineHeight": 1.5, "accent": "#0284c7", "qCardBg": "#f1f5f9", "aCardBg": "#ffffff", "pageBg": "#f2f5f8", "cardPaddingX": 12, "tintTag": true }
+            },
+            {
+                "id": "code-paper", "label": "纸面代码", "description": "暖纸代码块配清晰注释，适合手抄与研读",
+                "swatches": ["#fdf6e7", "#b45309", "#fffefb"],
+                "values": { "codeTheme": "paper", "codeFontPx": 13, "codeLineHeight": 1.58, "fontCode": "mono", "qFontPx": 18, "qFontWeight": 700, "accent": "#b45309", "qCardBg": "#fdf6e7", "pageBg": "#f7f2e8", "cardPaddingY": 12, "cardRadius": 11, "tintTag": true }
+            },
+            {
+                "id": "code-crisp", "label": "浅白工程", "description": "白底细边框代码块，长代码横向浏览更清爽",
+                "swatches": ["#ffffff", "#2563eb", "#eff6ff"],
+                "values": { "codeTheme": "light", "codeFontPx": 12.5, "codeLineHeight": 1.62, "fontCode": "mono", "qFontPx": 17.5, "qFontWeight": 650, "accent": "#2563eb", "qCardBg": "#eff6ff", "pageBg": "#f3f7fc", "cardRadius": 12, "tintTag": true }
+            }
+        ],
+        "rich": [
+            {
+                "id": "rich-editorial", "label": "杂志书卷", "description": "宋体题干 + 暖陶强调，标题与表格节奏舒展",
+                "swatches": ["#fbf3ec", "#9a3412", "#fffdfb"],
+                "values": { "fontQuestion": "serif", "fontBody": "sans", "qFontPx": 19, "aFontPx": 16.5, "qFontWeight": 600, "qLineHeight": 1.5, "aLineHeight": 1.8, "accent": "#9a3412", "qCardBg": "#fbf3ec", "aCardBg": "#fffdfb", "pageBg": "#f7f1ea", "contentGapScale": 1.2, "headingBeforePx": 16, "headingAfterPx": 6, "tintTag": true }
+            },
+            {
+                "id": "rich-structured", "label": "清晰层级", "description": "海蓝强调、加大标题段前距，多层级结构一目了然",
+                "swatches": ["#eff8ff", "#0369a1", "#ffffff"],
+                "values": { "fontQuestion": "sans", "qFontPx": 18, "aFontPx": 16, "qFontWeight": 700, "aLineHeight": 1.68, "accent": "#0369a1", "qCardBg": "#eff8ff", "pageBg": "#f2f8fc", "contentGapScale": 1.15, "headingBeforePx": 14, "headingAfterPx": 5, "tableBeforePx": 10, "tableAfterPx": 10, "cardRadius": 14, "tintTag": true }
+            },
+            {
+                "id": "rich-compact", "label": "紧凑笔记", "description": "收紧标题/代码/表格间距，一屏容纳更多要点",
+                "swatches": ["#f6f7f8", "#4b5563", "#ffffff"],
+                "values": { "qFontPx": 17, "aFontPx": 15, "qFontWeight": 700, "aLineHeight": 1.52, "accent": "#4b5563", "qCardBg": "#f6f7f8", "pageBg": "#f5f6f7", "contentGapScale": 0.85, "headingBeforePx": 10, "headingAfterPx": 4, "codeBeforePx": 5, "codeAfterPx": 5, "tableBeforePx": 6, "tableAfterPx": 6, "cardRadius": 10, "tintTag": false }
+            }
+        ]
     })
 }
 
@@ -1155,6 +1423,21 @@ pub fn override_css(asset_id: &str, params: &TweakParams) -> String {
         }
     }
 
+    // ======== v1.19 追加段：差异化外观增强（新字段全空时不产生任何输出，旧参数字节不变） ========
+    if let Some(v) = params.q_font_weight {
+        rules.push(format!(
+            ".q, .front, .question, .stem {{ font-weight: {}; }}",
+            fmt_num(v)
+        ));
+    }
+    if let Some(theme) = params.code_theme.as_deref() {
+        rules.extend(global_code_theme_rules(theme, params.accent.as_deref()));
+    }
+    if params.tint_tag == Some(true) {
+        let acc = params.accent.as_deref().unwrap_or(DEFAULT_ACCENT);
+        rules.extend(global_tint_tag_rules(acc));
+    }
+
     if rules.is_empty() {
         // 兜底：参数非空但没有任何可输出规则（例如绕过 normalize 的非法字体 id）→ 不产生覆盖层
         return String::new();
@@ -1177,6 +1460,11 @@ pub struct RenderedCss {
     pub override_css: String,
     pub overridden: bool,
     pub override_chars: usize,
+    /// 生效的非空单题型覆盖层数量（0 表示未配置单题型差异）。
+    #[serde(default)]
+    pub kind_layers: usize,
+    #[serde(default)]
+    pub kind_override_chars: usize,
     /// 是否追加了历史兼容层（有效样式 = 基础 CSS + 微调层 + 历史兼容层）
     #[serde(default)]
     pub compat: bool,
@@ -1206,6 +1494,8 @@ pub fn render(asset_id: &str, base: &str, params: &TweakParams) -> RenderedCss {
         sha1_8: hash::sha1_8(css.as_bytes()),
         overridden: !ov.is_empty(),
         override_chars: ov.chars().count(),
+        kind_layers: 0,
+        kind_override_chars: 0,
         override_css: ov,
         compat: false,
         compat_version: None,
@@ -1220,22 +1510,349 @@ pub fn render(asset_id: &str, base: &str, params: &TweakParams) -> RenderedCss {
 /// 有效样式渲染入口：基础 CSS + 微调层 +（可选）历史兼容层追加段。
 /// 所有「读取/模拟/抽样/盘点/写入」统一走这里，保证“所见即所写”。
 pub fn render_effective(asset_id: &str, base: &str, params: &TweakParams, compat_enabled: bool) -> RenderedCss {
+    render_effective_with_kinds(asset_id, base, params, &BTreeMap::new(), compat_enabled)
+}
+
+/// 完整有效样式：基础 CSS → 全局微调层 → 各题型微调层（固定 KIND_IDS 顺序）→ 历史兼容层。
+/// 当 `kind_params` 为空时与旧版 `render_effective` 逐字节一致。
+pub fn render_effective_with_kinds(
+    asset_id: &str,
+    base: &str,
+    params: &TweakParams,
+    kind_params: &BTreeMap<String, TweakParams>,
+    compat_enabled: bool,
+) -> RenderedCss {
     let mut r = render(asset_id, base, params);
-    if !compat_enabled {
-        return r;
+    let mut layers: Vec<String> = Vec::new();
+    for kind in KIND_IDS {
+        if let Some(kp) = kind_params.get(kind).filter(|p| !p.is_empty()) {
+            let css = kind_override_css(asset_id, kind, kp);
+            if !css.is_empty() {
+                layers.push(css);
+            }
+        }
     }
-    let cc = crate::styles::compat::compat_css();
-    r.css = format!("{}\n\n{}\n", r.css.trim_end(), cc);
-    let (chars, bytes) = hash::size_info(&r.css);
-    r.chars = chars;
-    r.bytes = bytes;
-    r.md5 = hash::md5_hex(r.css.as_bytes());
-    r.sha1_8 = hash::sha1_8(r.css.as_bytes());
-    r.compat = true;
-    r.compat_version = Some(crate::styles::compat::COMPAT_VERSION);
-    r.compat_chars = cc.chars().count();
-    r.compat_css = cc.to_string();
+    if !layers.is_empty() {
+        let joined = layers.join("\n\n");
+        r.kind_override_chars = joined.chars().count();
+        r.kind_layers = layers.len();
+        r.css = format!("{}\n\n{}\n", r.css.trim_end(), joined);
+        r.overridden = true;
+    }
+    if compat_enabled {
+        let cc = crate::styles::compat::compat_css();
+        r.css = format!("{}\n\n{}\n", r.css.trim_end(), cc);
+        r.compat = true;
+        r.compat_version = Some(crate::styles::compat::COMPAT_VERSION);
+        r.compat_chars = cc.chars().count();
+        r.compat_css = cc.to_string();
+    }
+    if r.kind_layers > 0 || r.compat {
+        let (chars, bytes) = hash::size_info(&r.css);
+        r.chars = chars;
+        r.bytes = bytes;
+        r.md5 = hash::md5_hex(r.css.as_bytes());
+        r.sha1_8 = hash::sha1_8(r.css.as_bytes());
+    }
     r
+}
+
+// ---------------------------------------------------------------- 题型作用域覆盖层
+
+fn kind_match_selector(kind: &str) -> &'static str {
+    match kind {
+        "qa" => ".type-qa",
+        "mcq" => ".type-mcq, .mcq-opt",
+        "judge" => ".type-judge",
+        "cloze" => ".type-cloze, .cloze, .cloze-inactive",
+        "code" => ".type-code",
+        "rich" => ".type-rich",
+        _ => ".type-qa",
+    }
+}
+
+/// 把一组逗号分隔选择器映射到 root（支持多 root 笛卡尔拼接）；`.card` 映射为 root 自身。
+fn scope_rules(selectors: &str, roots: &[String]) -> String {
+    let parts: Vec<&str> = selectors.split(',').map(str::trim).filter(|s| !s.is_empty()).collect();
+    let mut out: Vec<String> = Vec::with_capacity(parts.len() * roots.len());
+    for root in roots {
+        for s in &parts {
+            if let Some(rest) = s.strip_prefix(".card") {
+                if rest.is_empty()
+                    || rest.starts_with(|c: char| c.is_whitespace() || c == ':' || c == '>' || c == '~' || c == '+')
+                {
+                    out.push(format!("{root}{rest}"));
+                    continue;
+                }
+            }
+            out.push(format!("{root} {s}"));
+        }
+    }
+    out.join(", ")
+}
+
+fn kind_font_value(id: &str, default_stack: &'static str) -> Option<&'static str> {
+    if id == DEFAULT_FONT {
+        return Some(default_stack);
+    }
+    font_stack(id)
+}
+
+struct RootSets {
+    any: Vec<String>,
+    light: Vec<String>,
+    night: Vec<String>,
+}
+
+impl RootSets {
+    fn new(kind: &str) -> Self {
+        let m = kind_match_selector(kind);
+        Self {
+            any: vec![format!("body.card:has({m})")],
+            light: vec![format!("body.card:not(.nightMode):not(.night_mode):has({m})")],
+            night: vec![
+                format!("body.card.nightMode:has({m})"),
+                format!("body.card.night_mode:has({m})"),
+            ],
+        }
+    }
+}
+
+fn code_theme_scoped_rules(theme: &str, r: &RootSets, accent: Option<&str>) -> Vec<String> {
+    let mut out = Vec::new();
+    let push = |out: &mut Vec<String>, sel: &str, roots: &[String], decl: &str| {
+        out.push(format!("{} {{ {decl} }}", scope_rules(sel, roots)));
+    };
+    match theme {
+        "dark" => {
+            let bc = accent.unwrap_or("#58a6ff");
+            push(&mut out, "pre.code", &r.any, &format!("background: #161b22; color: #e6edf3; border-color: #30363d; border-left-color: {bc};"));
+            push(&mut out, "pre.code code", &r.any, "background: transparent; color: inherit;");
+            push(&mut out, "pre.code .ln", &r.any, "background: #161b22; color: #8b949e;");
+        }
+        "light" => {
+            let bc = accent.unwrap_or("#3b82f6");
+            push(&mut out, "pre.code", &r.light, &format!("background: #ffffff; color: #1f2937; border-color: #dbe3ec; border-left-color: {bc};"));
+            push(&mut out, "pre.code code", &r.light, "background: transparent; color: inherit;");
+            push(&mut out, "pre.code .ln", &r.light, "background: #f8fafc; color: #94a3b8;");
+        }
+        _ => {
+            push(&mut out, "pre.code", &r.light, "background: #fbf7ec; color: #33291e; border-color: #e3d7bf; border-left-color: #c8a97e;");
+            push(&mut out, "pre.code code", &r.light, "background: transparent; color: inherit;");
+            push(&mut out, "pre.code .ln", &r.light, "background: #fbf7ec; color: #706354;");
+        }
+    }
+    out
+}
+
+fn global_code_theme_rules(theme: &str, accent: Option<&str>) -> Vec<String> {
+    let bc = accent.unwrap_or(match theme { "dark" => "#58a6ff", _ => "#3b82f6" });
+    match theme {
+        "dark" => vec![
+            "pre.code { background: #161b22; color: #e6edf3; border-color: #30363d; }".to_string(),
+            format!("pre.code {{ border-left-color: {bc}; }}"),
+            "pre.code code { background: transparent; color: inherit; }".into(),
+            "pre.code .ln { background: #161b22; color: #8b949e; }".into(),
+            ".nightMode pre.code { background: #161b22; color: #e6edf3; border-color: #30363d; }".into(),
+            ".nightMode pre.code .ln { background: #161b22; color: #8b949e; }".into(),
+        ],
+        "light" => vec![
+            format!("pre.code {{ background: #ffffff; color: #1f2937; border-color: #dbe3ec; border-left-color: {bc}; }}"),
+            "pre.code code { background: transparent; color: inherit; }".into(),
+            "pre.code .ln { background: #f8fafc; color: #94a3b8; }".into(),
+        ],
+        _ => vec![],
+    }
+}
+
+fn tint_tag_scoped_rules(accent: &str, r: &RootSets) -> Vec<String> {
+    vec![
+        format!("{} {{ background: color-mix(in srgb, {accent} 13%, transparent); color: {accent}; }}", scope_rules(".card .typetag, .typetag, .t", &r.light)),
+        format!("{} {{ background: color-mix(in srgb, {accent} 14%, transparent); color: {accent}; }}", scope_rules(".card .verdict, .verdict, .cloze", &r.light)),
+        format!("{} {{ color: {accent}; }}", scope_rules(".enum-mark, .ans", &r.light)),
+        format!("{} {{ background: color-mix(in srgb, {accent} 24%, transparent); color: color-mix(in srgb, {accent} 45%, #ffffff); }}", scope_rules(".card .typetag, .typetag, .t, .card .verdict, .verdict, .cloze", &r.night)),
+        format!("{} {{ color: color-mix(in srgb, {accent} 45%, #ffffff); }}", scope_rules(".enum-mark, .ans", &r.night)),
+    ]
+}
+
+fn global_tint_tag_rules(accent: &str) -> Vec<String> {
+    vec![
+        format!(".card .typetag, .typetag, .t {{ background: color-mix(in srgb, {accent} 13%, transparent); color: {accent}; }}"),
+        format!(".card .verdict, .verdict, .cloze {{ background: color-mix(in srgb, {accent} 14%, transparent); color: {accent}; }}"),
+        format!(".enum-mark, .ans {{ color: {accent}; }}"),
+        format!(".nightMode .typetag, .nightMode .t, .nightMode .verdict, .nightMode .cloze {{ background: color-mix(in srgb, {accent} 24%, transparent); color: color-mix(in srgb, {accent} 45%, #ffffff); }}"),
+    ]
+}
+
+/// 生成某一题型的作用域覆盖层：通过 `:has(题型标记)` 定位整卡，因此同一笔记类型内混排的不同题型可各自生效。
+pub fn kind_override_css(asset_id: &str, kind: &str, params: &TweakParams) -> String {
+    if params.is_empty() || !is_kind_id(kind) {
+        return String::new();
+    }
+    let r = RootSets::new(kind);
+    let mut rules: Vec<String> = Vec::new();
+    let any = |sel: &str| scope_rules(sel, &r.any);
+    let light = |sel: &str| scope_rules(sel, &r.light);
+
+    if let Some(v) = params.q_font_px {
+        rules.push(format!("{} {{ font-size: {}px; }}", any(".q, .front, .question, .stem"), fmt_num(v)));
+    }
+    if let Some(v) = params.q_line_height {
+        rules.push(format!("{} {{ line-height: {}; }}", any(".q, .front, .question, .stem"), fmt_num(v)));
+    }
+    if let Some(v) = params.a_font_px {
+        rules.push(format!("{} {{ font-size: {}px; }}", any(".a, .back, .answer"), fmt_num(v)));
+    }
+    if let Some(v) = params.a_line_height {
+        rules.push(format!("{} {{ line-height: {}; }}", any(".a, .back, .answer"), fmt_num(v)));
+    }
+    if let Some(v) = params.code_font_px {
+        rules.push(format!("{} {{ font-size: {}px; }}", any("pre.code"), fmt_num(v)));
+    }
+    if let Some(v) = params.code_line_height {
+        rules.push(format!("{} {{ line-height: {}; }}", any("pre.code"), fmt_num(v)));
+    }
+    if let Some(v) = params.meta_font_px {
+        rules.push(format!("{} {{ font-size: {}px; }}", any(".footer, .meta, .b, .src, .source, .foot, .dsh-meta"), fmt_num(v)));
+    }
+    if let Some(v) = params.meta_italic {
+        rules.push(format!("{} {{ font-style: {}; }}", any(".footer, .meta, .b, .src, .source, .foot, .dsh-meta"), if v { "italic" } else { "normal" }));
+    }
+    if let Some(v) = params.options_per_line {
+        rules.push(format!("{} {{ white-space: {}; }}", any(".q, .front, .question, .stem"), if v { "pre-line" } else { "normal" }));
+    }
+    if let Some(v) = params.card_radius {
+        rules.push(format!("{} {{ border-radius: {}px; }}", any(".sheet, .sheet:first-of-type, .sheet ~ .sheet"), fmt_num(v)));
+    }
+    if let Some(v) = params.card_padding {
+        rules.push(format!("{} {{ padding: {}px; }}", any(".sheet, .sheet:first-of-type, .sheet ~ .sheet"), fmt_num(v)));
+    }
+    if let Some(c) = params.q_card_bg.as_deref() {
+        // 仅浅色卡片应用自定义底色；夜间自动沿用基础资产深色题卡底
+        rules.push(format!("{} {{ background: {c}; }}", light(".sheet:first-of-type")));
+    }
+    if let Some(c) = params.a_card_bg.as_deref() {
+        rules.push(format!("{} {{ background: {c}; }}", light(".sheet ~ .sheet")));
+    }
+    if let Some(c) = params.page_bg.as_deref() {
+        rules.push(format!("{} {{ background: {c}; }}", light(".card")));
+    }
+    if let Some(c) = params.accent.as_deref() {
+        let fg = contrast_text(c);
+        rules.push(format!("{} {{ border-left-color: {c}; }}", any(".sheet:first-of-type")));
+        rules.push(format!("{} {{ background: {c}; color: {fg}; }}", any(".sheet ~ .sheet::before")));
+    }
+    if let Some(v) = params.show_q_bar {
+        if v {
+            let c = params.accent.as_deref().unwrap_or(DEFAULT_ACCENT);
+            rules.push(format!("{} {{ border-left: 4px solid {c}; }}", any(".sheet:first-of-type")));
+        } else {
+            rules.push(format!("{} {{ border-left: 1px solid #e5ddcc; }}", light(".sheet:first-of-type")));
+            rules.push(format!("{} {{ border-left: 1px solid #3b434c; }}", scope_rules(".sheet:first-of-type", &r.night)));
+        }
+    }
+    if let Some(v) = params.show_answer_badge {
+        if v {
+            rules.push(format!("{} {{ content: \"答案\"; display: flex; }}", any(".sheet ~ .sheet::before")));
+            rules.push(format!("@media (max-width: 480px) {{ {} {{ display: none; }} }}", any(".sheet ~ .sheet .divider")));
+        } else {
+            rules.push(format!("{} {{ content: none; display: none; }}", any(".sheet ~ .sheet::before")));
+            rules.push(format!("@media (max-width: 480px) {{ {} {{ display: block; }} }}", any(".sheet ~ .sheet .divider")));
+        }
+    }
+
+    if let Some(st) = params.font_body.as_deref().and_then(|id| kind_font_value(id, FONT_SANS)) {
+        rules.push(format!("{} {{ font-family: {st}; }}", any(".card, .a, .back, .answer")));
+    }
+    if let Some(st) = params.font_question.as_deref().and_then(|id| kind_font_value(id, FONT_SERIF)) {
+        rules.push(format!("{} {{ font-family: {st}; }}", any(".q, .front, .question, .stem")));
+    }
+    if let Some(st) = params.font_code.as_deref().and_then(|id| kind_font_value(id, FONT_MONO)) {
+        rules.push(format!("{} {{ font-family: {st}; }}", any("pre.code, pre.code code, code, .codebar, .codenote-ln")));
+    }
+
+    if let Some(v) = params.card_gap_px {
+        rules.push(format!("{} {{ margin-top: {}px; }}", any(".sheet ~ .sheet"), fmt_num(v)));
+    }
+    if let Some(v) = params.page_padding_px {
+        rules.push(format!("{} {{ padding: {}px; }}", any(".card"), fmt_num(v)));
+    }
+    if let Some(v) = params.card_padding_y {
+        rules.push(format!("{} {{ padding-top: {y}px; padding-bottom: {y}px; }}", any(".sheet, .sheet:first-of-type, .sheet ~ .sheet"), y = fmt_num(v)));
+    }
+    if let Some(v) = params.card_padding_x {
+        rules.push(format!("{} {{ padding-left: {x}px; padding-right: {x}px; }}", any(".sheet, .sheet:first-of-type, .sheet ~ .sheet"), x = fmt_num(v)));
+    }
+    if let Some(v) = params.paragraph_gap_px {
+        rules.push(format!("{} {{ margin: 0 0 {}px; }}", any(".q p, .front p, .a p, .back p, .answer p, .extra p, .summary p"), fmt_num(v)));
+    }
+    if let Some(v) = params.list_item_gap_px {
+        rules.push(format!("{} {{ margin-bottom: {}px; }}", any("li"), fmt_num(v)));
+    }
+    if let Some(v) = params.choice_gap_px {
+        rules.push(format!("{} {{ margin-top: {x}px; margin-bottom: {x}px; }}", any(".opt, .mcq-opt, .option, .opts > div, .options > div"), x = fmt_num(v)));
+    }
+    if let Some(v) = params.section_gap_px {
+        rules.push(format!("{} {{ margin-top: {}px; }}", any(".extra, .note, .tip, .summary, .expl, .exp, .analysis, .explanation, .keybox, .key, .sit"), fmt_num(v)));
+    }
+
+    if let Some(scale) = params.content_gap_scale {
+        for rule in TEXT_GAP_RULES {
+            let v = fmt_num(rule.base_px * scale);
+            rules.push(format!("{} {{ margin-top: {v}px; margin-bottom: {v}px; }}", any(rule.selectors)));
+            rules.push(format!("{} {{ margin-top: 0; }}", any(&with_pseudo(rule.selectors, ":first-child"))));
+            rules.push(format!("{} {{ margin-bottom: 0; }}", any(&with_pseudo(rule.selectors, ":last-child"))));
+        }
+    }
+    for rule in TEXT_GAP_RULES {
+        let before = params.gap_before(rule.id);
+        let after = params.gap_after(rule.id);
+        if before.is_none() && after.is_none() {
+            continue;
+        }
+        let mut decls: Vec<String> = Vec::new();
+        if let Some(v) = before {
+            decls.push(format!("margin-top: {}px;", fmt_num(v)));
+        }
+        if let Some(v) = after {
+            decls.push(format!("margin-bottom: {}px;", fmt_num(v)));
+        }
+        rules.push(format!("{} {{ {} }}", any(rule.selectors), decls.join(" ")));
+        if before.is_some() {
+            rules.push(format!("{} {{ margin-top: 0; }}", any(&with_pseudo(rule.selectors, ":first-child"))));
+        }
+        if after.is_some() {
+            rules.push(format!("{} {{ margin-bottom: 0; }}", any(&with_pseudo(rule.selectors, ":last-child"))));
+        }
+    }
+
+    if let Some(v) = params.q_font_weight {
+        rules.push(format!("{} {{ font-weight: {}; }}", any(".q, .front, .question, .stem"), fmt_num(v)));
+    }
+    if let Some(theme) = params.code_theme.as_deref() {
+        rules.extend(code_theme_scoped_rules(theme, &r, params.accent.as_deref()));
+    }
+    if let Some(on) = params.tint_tag {
+        let acc = params.accent.as_deref().unwrap_or(DEFAULT_ACCENT);
+        if on {
+            rules.extend(tint_tag_scoped_rules(acc, &r));
+        } else {
+            rules.push(format!("{} {{ background: #f5ead2; color: #7a5f30; }}", scope_rules(".card .typetag, .typetag, .t", &r.light)));
+            rules.push(format!("{} {{ background: #3a3527; color: #d6b16b; }}", scope_rules(".card .typetag, .typetag, .t", &r.night)));
+        }
+    }
+
+    if rules.is_empty() {
+        return String::new();
+    }
+    let params_json = serde_json::to_string(params)
+        .unwrap_or_else(|_| "{}".into())
+        .replace("*/", "* /");
+    // 注意：题头不以 `detect::TWEAK_BANNER_PREFIX` 开头，避免反推基础资产时截断到题型层中间。
+    format!(
+        "/* ===== AnkiHub 题型微调层 · kind: {kind} · asset: {asset_id} ===== */\n/* params: {params_json} */\n{}",
+        rules.join("\n")
+    )
 }
 
 #[cfg(test)]
@@ -1459,7 +2076,7 @@ mod tests {
     #[test]
     fn schema_covers_all_params() {
         let sc = schema();
-        assert_eq!(sc["version"], 3);
+        assert_eq!(sc["version"], 4);
         assert_eq!(sc["groups"][0]["id"], "textSpacing");
         let mut keys: Vec<String> = Vec::new();
         for g in sc["groups"].as_array().unwrap() {
@@ -1497,6 +2114,7 @@ mod tests {
             "showDeleteButton", "deleteButtonStyle", "deleteButtonPlacement",
             "deleteButtonFontPx", "deleteButtonRadius", "deleteButtonPaddingX", "deleteButtonPaddingY",
             "deleteButtonTextColor", "deleteButtonBgColor", "deleteButtonBorderColor", "deleteButtonOpacity",
+            "qFontWeight", "codeTheme", "tintTag",
         ];
         let mut a = keys.clone();
         a.sort();
@@ -1760,5 +2378,83 @@ mod tests {
         let off = render_effective("paper-sheet-v2", base, &p, false);
         assert_eq!(off.css, plain.css);
         assert_eq!(off.md5, plain.md5);
+    }
+
+    #[test]
+    fn kind_normalize_keeps_explicit_defaults_and_rejects_delete_button() {
+        let p = normalize_kind(&serde_json::json!({
+            "qFontPx": 19, "fontQuestion": "default", "contentGapScale": 1.0,
+            "showQBar": true, "qCardBg": DEFAULT_Q_CARD_BG, "codeTheme": "paper", "tintTag": false
+        })).unwrap();
+        assert_eq!(p.q_font_px, Some(19.0));
+        assert_eq!(p.font_question.as_deref(), Some("default"));
+        assert_eq!(p.content_gap_scale, Some(1.0));
+        assert_eq!(p.show_q_bar, Some(true));
+        assert_eq!(p.q_card_bg.as_deref(), Some(DEFAULT_Q_CARD_BG));
+        assert_eq!(p.code_theme.as_deref(), Some("paper"));
+        let css = kind_override_css("paper-sheet-v2", "mcq", &p);
+        assert!(css.contains("font-size: 19px;"));
+        assert!(css.contains(&format!("font-family: {FONT_SERIF};")));
+        assert!(css.contains("body.card:has(.type-mcq, .mcq-opt)"));
+
+        let err = normalize_kind(&serde_json::json!({ "showDeleteButton": true })).unwrap_err();
+        assert!(err.contains("全局模板注入"));
+        let err = normalize_kind_map(&serde_json::json!({ "unknownKind": { "qFontPx": 18 } })).unwrap_err();
+        assert!(err.contains("不支持的题型标识"));
+    }
+
+    #[test]
+    fn kind_css_is_scoped_and_light_bg_guarded() {
+        let p = normalize_kind(&serde_json::json!({
+            "qCardBg": "#eef5ff", "accent": "#2563eb", "codeTheme": "dark", "tintTag": true
+        })).unwrap();
+        let css = kind_override_css("paper-sheet-v2", "mcq", &p);
+        assert!(css.contains("body.card:not(.nightMode):not(.night_mode):has(.type-mcq, .mcq-opt) .sheet:first-of-type { background: #eef5ff; }"));
+        assert!(css.contains("border-left-color: #2563eb;"));
+        assert!(css.contains("background: #161b22;"));
+        assert!(css.contains("color-mix(in srgb, #2563eb"));
+        assert!(!css.contains("AnkiHub 样式微调层"));
+        assert!(!kind_override_css("paper-sheet-v2", "qa", &TweakParams::default()).is_empty() == false);
+    }
+
+    #[test]
+    fn render_with_kinds_compatible_when_empty_and_composed_in_order() {
+        let base = crate::styles::assets::base_css("paper-sheet-v2").unwrap();
+        let global = normalize(&serde_json::json!({ "qFontPx": 21 })).unwrap();
+        let plain = render_effective("paper-sheet-v2", base, &global, true);
+        let via_new = render_effective_with_kinds("paper-sheet-v2", base, &global, &BTreeMap::new(), true);
+        assert_eq!(plain.css, via_new.css);
+        assert_eq!(plain.md5, via_new.md5);
+
+        let mut kinds = BTreeMap::new();
+        kinds.insert("mcq".to_string(), normalize_kind(&serde_json::json!({ "qFontPx": 18 })).unwrap());
+        kinds.insert("qa".to_string(), normalize_kind(&serde_json::json!({ "qFontPx": 20 })).unwrap());
+        let r = render_effective_with_kinds("paper-sheet-v2", base, &global, &kinds, true);
+        assert_eq!(r.kind_layers, 2);
+        assert!(r.overridden);
+        assert!(r.compat);
+        assert!(r.css.contains("kind: qa"));
+        assert!(r.css.contains("kind: mcq"));
+        assert!(r.css.find("kind: qa").unwrap() < r.css.find("kind: mcq").unwrap());
+        assert!(r.css.trim_end().ends_with(crate::styles::compat::compat_css().trim_end()));
+        assert_eq!(r.md5, hash::md5_hex(r.css.as_bytes()));
+        assert_eq!(r.chars, r.css.chars().count());
+        assert_eq!(r.bytes, r.css.len());
+    }
+
+    #[test]
+    fn all_builtin_kind_presets_are_valid_and_renderable() {
+        let kp = kind_presets();
+        for kind in KIND_IDS {
+            let arr = kp.get(kind).and_then(Value::as_array).unwrap();
+            assert_eq!(arr.len(), 3, "每个题型应有 3 套专属预设：{kind}");
+            for preset in arr {
+                let values = preset.get("values").unwrap();
+                // 全部专属预设值也应能作为「全部题型」全局值规范化通过（兼容性一致）
+                normalize(values).unwrap_or_else(|e| panic!("预设 {:?} 全局规范化失败: {e}", preset["id"]));
+                let p = normalize_kind(values).unwrap_or_else(|e| panic!("预设 {:?} 题型规范化失败: {e}", preset["id"]));
+                assert!(!kind_override_css("paper-sheet-v2", kind, &p).is_empty());
+            }
+        }
     }
 }

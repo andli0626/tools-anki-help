@@ -631,9 +631,9 @@ function onProtectedInput(e) {
 }
 async function restoreBuiltinV3() {
   const ok = await askConfirm({
-    title: '恢复内置 v3 官方校准版',
-    message: '将把内置方案「精准归类 v3」重置为官方校准版（17 条规则：11 条自动池 + 6 条复核池默认停用；保护前缀沿用官方 11 个）。\n\n不会删除任何自建方案；当前未保存修改会被放弃。',
-    confirmText: '恢复官方校准版',
+    title: '恢复内置 v3.1 精度优先校准版',
+    message: '将把内置方案「精准归类 v3」重置为 v3.1 精度优先校准版（18 条规则：8 条高置信 auto 迁移 + 1 条显式保留 + 3 条启用但默认不勾选的复核规则 + 6 条默认停用规则；保护 14 个当前专题前缀，含 AI Native）。\n\n不会删除任何自建方案；当前未保存修改会被放弃。',
+    confirmText: '恢复 v3.1 精度优先版',
     danger: false,
   })
   if (!ok) return
@@ -644,7 +644,7 @@ async function restoreBuiltinV3() {
     else ruleSets.value.push(saved)
     ruleSets.value = [...ruleSets.value]
     applyRuleSet(saved)
-    message.success('已恢复内置 v3 官方校准版，自建方案保持不变')
+    message.success('已恢复内置 v3.1 精度优先校准版，自建方案保持不变')
   } catch (e) {
     message.error(String(e))
   }
@@ -1001,7 +1001,7 @@ async function runPreview() {
     rowFilter.value = { target_deck: '', rule_id: '', pool: '', keyword: '' }
     initSelectionFromPreview(res)
     await Promise.all([loadRows(1), loadAllRows(res.job_id)])
-    message.success(`扫描完成：扫描 ${fmt(res.scanned_notes)} 条笔记，拟迁移 ${fmt(res.to_move_notes)} 条（自动池 ${fmt(res.auto_pool_notes)} 已默认勾选，复核池 ${fmt(res.review_pool_notes)} 默认不勾选）`)
+    message.success(`扫描完成：扫描 ${fmt(res.scanned_notes)} 条笔记，拟迁移 ${fmt(res.to_move_notes)} 条（自动池 ${fmt(res.auto_pool_notes)} 已默认勾选，复核池 ${fmt(res.review_pool_notes)} 默认不勾选${res.auto_demoted_notes ? `，其中 ${fmt(res.auto_demoted_notes)} 条被安全护栏降级` : ''}${res.ledger_stale_rechecked_notes ? `；规则版本更新自动重评 ${fmt(res.ledger_stale_rechecked_notes)} 条` : ''}）`)
     await nextTick()
     previewRef.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   } catch (e) {
@@ -1096,7 +1096,7 @@ async function askExecute() {
   if (isLegacyExample.value) {
     const risk = await askConfirm({
       title: '旧版示例方案 · 高风险警告',
-      message: '当前选择的是「旧版示例（历史高风险，不推荐执行）」：该方案使用旧口径（题干含选项、全文排除词等），历史上曾产生大量误迁，仅用于兼容演示。\n\n建议改用内置「精准归类 v3（官方校准版）」。如仍要执行，请继续下一步确认。',
+      message: '当前选择的是「旧版示例（历史高风险，不推荐执行）」：该方案使用旧口径（题干含选项、全文排除词等），历史上曾产生大量误迁，仅用于兼容演示。\n\n建议改用内置「精准归类 v3.1（精度优先校准）」。如仍要执行，请继续下一步确认。',
       confirmText: '我已了解风险，继续',
       danger: true,
     })
@@ -1350,11 +1350,11 @@ onUnmounted(() => {
 
           <div class="scope-row">
             <span class="row-label">历史笔记</span>
-            <label class="chk-inline" :title="reclassifyHistory ? '忽略规则台账重评（保护牌组与手动锁定仍跳过）' : '已明确分类且牌组未变的笔记按规则台账默认跳过（更快）'">
+            <label class="chk-inline" :title="reclassifyHistory ? '忽略规则台账重评（保护牌组与手动锁定仍跳过）' : '同版本且牌组未变的未锁定台账默认跳过；规则版本变化自动重评'">
               <input type="checkbox" :checked="reclassifyHistory" :disabled="isBusy || ledgerBusy" @change="onReclassifyHistoryChange($event.target.checked)" />
               重新分类历史笔记（忽略规则台账）
             </label>
-            <span class="scope-desc">{{ reclassifyHistory ? '忽略规则台账；仍跳过保护牌组与手动锁定' : `规则台账命中默认跳过 · 台账 ${fmt(ledgerStats?.total || 0)} 条（手动/外部锁定 ${fmt((ledgerStats?.manual_confirmed ?? ledgerStats?.baseline ?? 0) + (ledgerStats?.manual_external || 0))}）` }}</span>
+            <span class="scope-desc">{{ reclassifyHistory ? '忽略规则台账；仍跳过保护牌组与手动锁定' : `同版本规则台账默认跳过（版本更新自动重评）· 台账 ${fmt(ledgerStats?.total || 0)} 条（手动/外部锁定 ${fmt((ledgerStats?.manual_confirmed ?? ledgerStats?.baseline ?? 0) + (ledgerStats?.manual_external || 0))}）` }}</span>
           </div>
 
           <div class="steps">
@@ -1392,7 +1392,7 @@ onUnmounted(() => {
       </div>
     </section>
 
-    <div v-if="isLegacyExample" class="note warn"><span>⚠</span><span><b>当前为「旧版示例（历史高风险，不推荐执行）」：</b>使用旧匹配口径，历史样本误迁风险高；仅用于兼容演示。建议切换到内置「精准归类 v3（官方校准版）」，如仍要执行会额外二次确认。</span></div>
+    <div v-if="isLegacyExample" class="note warn"><span>⚠</span><span><b>当前为「旧版示例（历史高风险，不推荐执行）」：</b>使用旧匹配口径，历史样本误迁风险高；仅用于兼容演示。建议切换到内置「精准归类 v3.1（精度优先校准）」，如仍要执行会额外二次确认。</span></div>
 
     <div v-if="err" class="note danger"><span>✕</span><span>{{ err }}</span></div>
 
@@ -1453,12 +1453,12 @@ onUnmounted(() => {
         <div class="kpi">
           <div class="kpi-lb">扫描笔记</div>
           <div class="kpi-no">{{ fmt(preview.scanned_notes) }}</div>
-          <div class="kpi-sub">{{ fmt(preview.scanned_cards) }} 张卡片 · 保护跳过 {{ fmt(preview.protected_notes) }} · 手动锁定 {{ fmt(preview.manual_locked_notes) }} · 外部移动 {{ fmt(preview.external_moved_notes) }} · 未变缓存 {{ fmt(preview.cache_skipped_notes) }} · 规则台账 {{ fmt(preview.ledger_skipped_notes) }}</div>
+          <div class="kpi-sub">保护跳过 {{ fmt(preview.protected_notes) }} · 手动锁定 {{ fmt(preview.manual_locked_notes) }} · 外部移动 {{ fmt(preview.external_moved_notes) }} · 规则台账跳过 {{ fmt(preview.ledger_skipped_notes) }} · 版本更新重评 {{ fmt(preview.ledger_stale_rechecked_notes || 0) }}</div>
         </div>
         <div class="kpi move">
           <div class="kpi-lb">拟迁移 / 已勾选批准</div>
           <div class="kpi-no">{{ fmt(approvedNoteCount) }}<span class="kpi-of"> / {{ fmt(preview.to_move_notes) }}</span></div>
-          <div class="kpi-sub">自动池 {{ fmt(preview.auto_pool_notes) }}（默认勾选）· 复核池 {{ fmt(preview.review_pool_notes) }}（默认不勾选）· 批准 {{ fmt(approvedCards) }} 张卡</div>
+          <div class="kpi-sub">自动池 {{ fmt(preview.auto_pool_notes) }}（默认勾选）· 复核池 {{ fmt(preview.review_pool_notes) }}（默认不勾选，护栏降级 {{ fmt(preview.auto_demoted_notes || 0) }}）· 批准 {{ fmt(approvedCards) }} 张卡</div>
         </div>
         <div class="kpi">
           <div class="kpi-lb">原位保留</div>
@@ -1571,8 +1571,11 @@ onUnmounted(() => {
                   </td>
                   <td class="wrap-cell">
                     <b>{{ row.rule_name }}</b>
-                    <div class="muted small">{{ row.rule_id }} · 得分 {{ row.score }}</div>
-                    <div><span class="tag" :class="row.pool === 'review' ? 'warn' : 'blue'">{{ row.pool === 'review' ? '复核池 review' : '自动池 auto' }}</span></div>
+                    <div class="muted small" title="启发式置信参考分（非统计概率），与最终分池一致">置信参考 {{ row.score }}</div>
+                    <div>
+                      <span class="tag" :class="row.pool === 'review' ? 'warn' : 'blue'">{{ row.pool === 'review' ? '复核池 review' : '自动池 auto' }}</span>
+                      <span v-if="row.demoted" class="tag warn" style="margin-left:4px" title="原本配置为 auto，因弱内容条件或同优先级目标冲突被引擎安全护栏降级为默认不勾选">护栏降级</span>
+                    </div>
                   </td>
                   <td class="wrap-cell">
                     <div>{{ row.category || '—' }}</div>
@@ -1729,7 +1732,7 @@ onUnmounted(() => {
         </div>
       </div>
       <div v-if="showLedger" class="protect-edit">
-        <div class="note info" style="margin-top:0"><span>ℹ</span><span>「规则台账命中默认跳过」依据分类台账 v2：执行成功且校验通过后，本轮迁移的笔记（规则迁移）与规则明确保留的笔记（规则保留）自动入账；「将当前位置全部锁定为人工确认」会把当前全部有卡笔记写成手动确认并锁定（覆盖旧台账，用于冻结存量错迁）；「仅锁定当前手动移动笔记」只锁定检测到被外部移动的记录；「导出锁定清单」输出当前锁定笔记清单 CSV。台账里锁定（手动确认/外部移动保护）的笔记无论是否开启「重新分类历史笔记」都跳过；未锁定规则台账在开启「重新分类历史笔记」时忽略重评。回滚某次运行会恢复该轮写入前的台账行。</span></div>
+        <div class="note info" style="margin-top:0"><span>ℹ</span><span>「规则台账命中默认跳过」依据分类台账 v2：执行成功且校验通过后，本轮迁移的笔记（规则迁移）与规则明确保留的笔记（规则保留）自动入账；「将当前位置全部锁定为人工确认」会把当前全部有卡笔记写成手动确认并锁定（覆盖旧台账，用于冻结存量错迁）；「仅锁定当前手动移动笔记」只锁定检测到被外部移动的记录；「导出锁定清单」输出当前锁定笔记清单 CSV。台账里锁定（手动确认/外部移动保护）的笔记无论是否开启「重新分类历史笔记」都跳过；未锁定规则台账在开启「重新分类历史笔记」或规则方案版本（规则包内容哈希）变化时自动重评，避免改规则后被旧台账永久挡住；规则隐式保留（已在目标或目标子树）与跨牌组复核笔记不写入 rule_kept，只有显式 __keep__ 规则写 rule_kept。回滚某次运行会恢复该轮写入前的台账行。</span></div>
       </div>
       <div v-if="showLedgerDetail" class="ledger-detail">
         <div class="row-filter" style="margin-top:10px">
@@ -1805,11 +1808,11 @@ onUnmounted(() => {
           <button class="btn small" @click="importRuleSet">导入</button>
           <button class="btn small" :disabled="!ruleSet" @click="exportRuleSet">导出</button>
           <button class="btn small danger-soft" :disabled="!ruleSet" @click="deleteRuleSet">删除</button>
-          <button class="btn small" :disabled="isBusy" title="把内置「精准归类 v3」重置为官方校准版（17 条规则），不删自建方案" @click="restoreBuiltinV3">恢复内置 v3 官方校准版（不删自建方案）</button>
+          <button class="btn small" :disabled="isBusy" title="把内置「精准归类 v3」重置为 v3.1 精度优先校准版（18 条规则，8 条 auto 迁移），不删自建方案" @click="restoreBuiltinV3">恢复内置 v3.1 精度优先版（不删自建方案）</button>
           <button class="btn small" :class="{ primary: showTester }" @click="openTester">{{ showTester ? '收起规则试炼台' : '打开规则试炼台' }}</button>
           <span class="muted small">按顺序匹配，首条命中生效；未命中默认原位保留；不把笔记上提到目标子树的上级牌组；不会自动新建牌组</span>
         </div>
-        <div v-if="isLegacyExample" class="note warn"><span>⚠</span><span><b>旧版示例（历史高风险，不推荐执行）：</b>旧口径规则包仅作兼容演示；执行时需额外二次确认。建议点击「恢复内置 v3 官方校准版」或切换到 v3 方案。</span></div>
+        <div v-if="isLegacyExample" class="note warn"><span>⚠</span><span><b>旧版示例（历史高风险，不推荐执行）：</b>旧口径规则包仅作兼容演示；执行时需额外二次确认。建议点击「恢复内置 v3.1 精度优先版」或切换到 v3 方案。</span></div>
         <div class="rules-wrap">
           <table class="table rules-table">
             <thead>
@@ -1833,7 +1836,7 @@ onUnmounted(() => {
                 <td><code class="cond">{{ summarizeRule(r) }}</code></td>
                 <td><span class="tag" :class="r.target_deck === '__keep__' ? '' : 'blue'">{{ shortTarget(r.target_deck) }}</span></td>
                 <td>
-                  <span class="tag" :class="r.meta?.pool === 'review' ? 'warn' : 'blue'">{{ r.meta?.pool === 'review' ? 'review 复核池' : 'auto 自动池' }}</span>
+                  <span class="tag" :class="!r.enabled ? '' : (r.meta?.pool === 'review' ? 'warn' : 'blue')">{{ !r.enabled ? '已停用（不参与扫描）' : (r.meta?.pool === 'review' ? 'review 启用·默认不勾选' : 'auto 自动池') }}</span>
                   <template v-if="ruleStatFor(r.id)">
                     <div class="muted small" style="margin-top:3px">预计拟迁 {{ fmt(ruleStatFor(r.id).notes) }} 条 · 匹配 {{ fmt(ruleStatFor(r.id).matched_notes) }} 条</div>
                     <div v-if="ruleOverlap(r.id) > 0" class="tag warn" style="margin-top:3px" :title="`该规则匹配 ${fmt(ruleStatFor(r.id).matched_notes)} 条，但首条命中胜出 ${fmt(ruleStatFor(r.id).notes)} 条，有 ${fmt(ruleOverlap(r.id))} 条被更靠前规则先命中（重叠提醒）`">重叠 +{{ fmt(ruleOverlap(r.id)) }} 被前序规则优先命中</div>
@@ -2188,10 +2191,10 @@ onUnmounted(() => {
           <div class="form-section">
             <div class="form-section-title">分池与备注</div>
             <div class="form-grid">
-              <label class="field"><span>规则池（review 默认停用/不勾选，仅作人工复核候选）</span>
+              <label class="field"><span>规则池（是否参与扫描由左侧「启用」开关决定；pool 只决定命中后是否默认勾选）</span>
                 <select class="select" v-model="ruleEditor.data.meta.pool">
-                  <option value="auto">auto 自动池（高置信，命中后默认勾选）</option>
-                  <option value="review">review 复核池（默认停用/不勾选，待确认）</option>
+                  <option value="auto">auto 自动池（参与扫描且默认勾选；仅牌组匹配或同优先级目标冲突会被护栏降级）</option>
+                  <option value="review">review 复核池（启用时参与扫描，但默认不勾选，待人工确认）</option>
                 </select>
               </label>
               <label class="field"><span>优先级轴（可选，如 来源轴 / 主题轴 / 保留轴）</span>

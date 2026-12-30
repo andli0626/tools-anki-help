@@ -11,7 +11,7 @@ use std::fs;
 use std::sync::{Mutex, OnceLock};
 
 /// 解析器语义版本：解析逻辑变化时递增，使 scan_cache 自动失效。
-pub const PARSER_VERSION: &str = "rich-v2-stem-20261228";
+pub const PARSER_VERSION: &str = "rich-v3-stem-20261230";
 
 #[derive(Clone, Debug)]
 pub(crate) struct PlanEntry {
@@ -162,6 +162,8 @@ fn name_is_question(n: &str) -> bool {
         || l.contains("题干")
         || l == "问"
         || l == "front"
+        || l == "textfront"
+        || l == "clozefront"
         || l == "q"
         || l.starts_with("question")
 }
@@ -173,6 +175,8 @@ fn name_is_answer_primary(n: &str) -> bool {
         || l == "答"
         || l == "answer"
         || l == "back"
+        || l.ends_with("back")
+        || l.starts_with("back extra")
         || l == "a"
 }
 
@@ -191,6 +195,9 @@ fn q_field_priority(n: &str) -> i32 {
     let l = norm_name(n);
     if l == "正面" || l == "front" || l.starts_with("question") || l == "问题文本" {
         return 0;
+    }
+    if l == "clozefront" || l == "textfront" {
+        return 1;
     }
     if l == "题干" || l == "问题" || l == "text" || l == "正文" {
         return 1;
@@ -222,10 +229,13 @@ fn name_is_meta(n: &str) -> bool {
         || l.contains("出处")
         || l.contains("生成")
         || l.contains("日期")
+        || l.contains("备注")
+        || l.contains("remark")
         || l == "category"
         || l == "source"
         || l == "url"
         || l == "link"
+        || l == "mnlink"
 }
 
 /// 字段感知解析结果：题干、答案（已剔除尾部元信息）、分类。
@@ -430,15 +440,25 @@ pub fn parse_note_fields_rich(flds: &str, field_names: &[String]) -> RichParsedF
     // 丢掉独立成行的分类/生成/来源元信息行与从“答案：/解析：”开始的答案混入行
     static META_LINE_RE: OnceLock<Regex> = OnceLock::new();
     static ANS_LINE_RE: OnceLock<Regex> = OnceLock::new();
+    static CAPTION_LINE_RE: OnceLock<Regex> = OnceLock::new();
     let meta_line_re = META_LINE_RE.get_or_init(|| {
         Regex::new(r"^(?:分类|生成时间|生成日期|生成|来源|出处)\s*[:：]").unwrap()
     });
     let ans_line_re = ANS_LINE_RE
         .get_or_init(|| Regex::new(r"^(?:正确答案|答案|解析)\s*[:：]").unwrap());
+    // 图注行（HTML <div class="figure">/<span class="hint"> 剥标签后独立成行）：
+    // 只匹配明确图注前缀（如「原文图07：」「原文图：」「自绘：」「专题图：」「图注：」），
+    // 不匹配「看图：」「图1.3中…」等真实题干问法。
+    let caption_line_re = CAPTION_LINE_RE.get_or_init(|| {
+        Regex::new(r"^(?:原文配图|原文图|专题图|自绘|图注)\s*(?:[0-9]+(?:[.\-][0-9]+)*|图\s*[0-9]+)?\s*[:：]").unwrap()
+    });
     let mut kept_lines: Vec<&str> = Vec::new();
     for line in lines_text.split('\n') {
         let lt = line.trim();
         if meta_line_re.is_match(lt) {
+            continue;
+        }
+        if caption_line_re.is_match(lt) {
             continue;
         }
         if !kept_lines.is_empty() && ans_line_re.is_match(lt) {
@@ -510,11 +530,12 @@ pub fn parse_note_fields_rich(flds: &str, field_names: &[String]) -> RichParsedF
     }
 
     static CAT_PREFIX_RE: OnceLock<Regex> = OnceLock::new();
-    let cat_prefix_re = CAT_PREFIX_RE.get_or_init(|| Regex::new(r"^(?:分类)\s*[:：]\s*").unwrap());
+    let cat_prefix_re = CAT_PREFIX_RE.get_or_init(|| Regex::new(r"(?i)^(?:分类|category)\s*[:：]\s*").unwrap());
     let cat_body = cat_prefix_re.replace(legacy.category.trim(), "").to_string();
     let clean_category = match meta_marker_re().find(&cat_body) {
-        Some(m) if m.start() > 0 => cat_body[..m.start()].trim_end().to_string(),
-        _ => cat_body.trim().to_string(),
+        Some(m) if m.start() == 0 => String::new(),
+        Some(m) => cat_body[..m.start()].trim_end().to_string(),
+        None => cat_body.trim().to_string(),
     };
 
     let mut book = String::new();
@@ -989,6 +1010,7 @@ struct PreviewAcc<'a> {
     kept_same_deck_notes: usize,
     kept_subtree_notes: usize,
     ledger_skipped_notes: usize,
+    ledger_stale_rechecked_notes: usize,
     manual_locked_notes: usize,
     external_moved_notes: usize,
     cache_skipped_notes: usize,
@@ -996,6 +1018,7 @@ struct PreviewAcc<'a> {
     cross_deck_review: Vec<CrossDeckReview>,
     auto_pool_notes: usize,
     review_pool_notes: usize,
+    auto_demoted_notes: usize,
     protected_notes: usize,
     unmatched_notes: usize,
     invalid_target_notes: usize,
@@ -1020,6 +1043,66 @@ fn rule_display_name(c: &CompiledRule) -> String {
 fn rule_pool(c: &CompiledRule) -> String {
     let p = c.rule.meta.pool.trim().to_lowercase();
     if p == "review" { "review".into() } else { "auto".into() }
+}
+
+/// 是否具备实质内容匹配条件（题干、分类、全文、笔记类型、标签或题干关键词）。
+/// 仅靠 `deck_regex` 或 `source_deck_prefixes` 等牌组位置条件做迁移，等于把整批牌组内容无差别搬走。
+fn has_content_condition(c: &CompiledRule) -> bool {
+    c.q_re.is_some()
+        || c.stem_re.is_some()
+        || c.text_re.is_some()
+        || c.cat_re.is_some()
+        || c.nt_re.is_some()
+        || !c.tags_any.is_empty()
+        || !c.tags_all.is_empty()
+        || !c.stem_terms_any.is_empty()
+        || !c.stem_context_all.is_empty()
+}
+
+/// auto 池安全护栏（生产预览与试炼台共用）：
+/// 1. `__keep__` 显式保留规则与原本就是 review 的规则不降级；
+/// 2. 缺少实质内容条件（仅牌组/来源范围条件）的 auto 迁移规则强制降为 review；
+/// 3. 与另一条同样配置为 auto、priority_rank 相同但目标牌组不同的命中规则冲突时，降为 review
+///    （数组顺序仍决定首条胜者候选，但不再默认勾选自动执行）。
+/// 返回 (最终 pool, 是否降级, 降级原因说明)。
+pub(crate) fn auto_guardrails(
+    compiled: &[CompiledRule],
+    hits: &[(usize, RuleCheck)],
+    win_i: usize,
+) -> (String, bool, String) {
+    let c = &compiled[win_i];
+    let base_pool = rule_pool(c);
+    if base_pool != "auto" || c.rule.target_deck.trim() == KEEP_TARGET {
+        return (base_pool, false, String::new());
+    }
+    let mut reasons: Vec<String> = Vec::new();
+    if !has_content_condition(c) {
+        reasons.push("仅按牌组/来源范围匹配、缺少题干/分类/标签等实质内容条件".to_string());
+    }
+    let target = c.rule.target_deck.trim();
+    let conflicts: Vec<String> = hits
+        .iter()
+        .filter(|(i, _)| *i != win_i)
+        .map(|(i, _)| &compiled[*i])
+        .filter(|oc| {
+            rule_pool(oc) == "auto"
+                && oc.rule.target_deck.trim() != target
+                && oc.rule.meta.priority_rank == c.rule.meta.priority_rank
+        })
+        .map(|oc| format!("「{}」→ {}", rule_display_name(oc), oc.rule.target_deck.trim()))
+        .collect();
+    if !conflicts.is_empty() {
+        reasons.push(format!(
+            "与同优先级(priority_rank={})的其它 auto 规则目标冲突（{}）",
+            c.rule.meta.priority_rank,
+            conflicts.join("；")
+        ));
+    }
+    if reasons.is_empty() {
+        (base_pool, false, String::new())
+    } else {
+        ("review".into(), true, format!("护栏降级复核：{}", reasons.join("；")))
+    }
 }
 
 impl<'a> PreviewAcc<'a> {
@@ -1053,7 +1136,8 @@ impl<'a> PreviewAcc<'a> {
         // 2) 分类台账 v2：
         //    - 卡片映射摘要变了（手动/外部移动）→ 标 manual_external 并锁定跳过（无论是否重新分类历史）
         //    - 已锁定（人工确认/外部移动）→ 始终跳过（保护与手动锁定优先于「重新分类历史」）
-        //    - 未锁定规则台账且摘要一致 → 默认跳过；开启重新分类历史时忽略并重新评估
+        //    - 未锁定规则台账且摘要一致：仅当台账记录时的规则版本与当前规则版本一致才默认跳过；
+        //      规则包版本已变化（或旧台账无版本号）时自动重新评估，避免改规则后旧记录永久挡住新规则。
         if let Some(p) = self.ledger_map.get(&nid) {
             let sig_match = if p.card_sig.is_empty() {
                 p.deck == deck_ui
@@ -1075,10 +1159,15 @@ impl<'a> PreviewAcc<'a> {
                 self.kept_notes += 1;
                 return;
             }
+            let version_match =
+                !p.rule_set_version.is_empty() && p.rule_set_version == self.rule_set_version;
             if !self.reclassify {
-                self.ledger_skipped_notes += 1;
-                self.kept_notes += 1;
-                return;
+                if version_match {
+                    self.ledger_skipped_notes += 1;
+                    self.kept_notes += 1;
+                    return;
+                }
+                self.ledger_stale_rechecked_notes += 1;
             }
         }
         // 3) 未命中缓存：内容+规则包+解析器版本均未变，且上次为 unmatched → 只计数跳过（不冒充已明确分类）
@@ -1138,7 +1227,11 @@ impl<'a> PreviewAcc<'a> {
         self.rule_hits[win_i] += 1;
         let c: &'a CompiledRule = &self.compiled[win_i];
         let target = c.rule.target_deck.trim().to_string();
-        let pool = rule_pool(c);
+        let decision = decide_target(&deck_ui, &target, self.existing);
+        let (pool, demoted, demote_reason) = auto_guardrails(self.compiled, &hits, win_i);
+        if demoted {
+            self.auto_demoted_notes += 1;
+        }
         let display_question = if rich.stem.trim().is_empty() {
             rich.legacy.question.clone()
         } else {
@@ -1149,10 +1242,65 @@ impl<'a> PreviewAcc<'a> {
         } else {
             rich.legacy.category.clone()
         };
-        match decide_target(&deck_ui, &target, self.existing) {
+        // 跨牌组多卡笔记前置拦截：除显式 __keep__ 与目标缺失外，只要卡片分散在多个 did，
+        // 一律进跨牌组复核（包括首卡 KeepSameDeck / KeepSubtree 的情况），且不写 rule_kept 冻结台账。
+        let distinct_dids: HashSet<i64> = agg.cards.iter().map(|x| x.1).collect();
+        if target != KEEP_TARGET
+            && distinct_dids.len() > 1
+            && !matches!(decision, TargetDecision::MissingTarget)
+        {
+            self.cross_deck_notes += 1;
+            self.kept_notes += 1;
+            if self.cross_deck_review.len() < 300 {
+                let any_protected = agg
+                    .cards
+                    .iter()
+                    .any(|(_, d)| self.ui_by_did.get(d).map(|n| is_protected(n, &self.rs.defaults.protected_deck_prefixes)).unwrap_or(false));
+                let cards = agg
+                    .cards
+                    .iter()
+                    .map(|(cid, did)| {
+                        let dn = self.ui_by_did.get(did).cloned().unwrap_or_else(|| "(未知牌组)".into());
+                        CrossDeckCard {
+                            cid: *cid,
+                            did: *did,
+                            protected: is_protected(&dn, &self.rs.defaults.protected_deck_prefixes),
+                            in_scope: self.source_dids.contains(did),
+                            deck: dn,
+                        }
+                    })
+                    .collect();
+                let reason = if any_protected {
+                    "跨牌组多卡（含保护牌组）：默认不自动迁移/合并，请逐卡确认或手动处理".to_string()
+                } else {
+                    match decision {
+                        TargetDecision::KeepSameDeck => {
+                            "跨牌组多卡（首卡已在目标牌组）：其余卡片仍分散在其它牌组，不自动合并，请逐卡确认".to_string()
+                        }
+                        TargetDecision::KeepSubtree => {
+                            "跨牌组多卡（首卡在目标子树内）：卡片跨牌组分布，不自动上提或合并，请逐卡确认".to_string()
+                        }
+                        _ => "跨牌组多卡：默认不自动迁移，需显式选择合并目标或逐卡处理".to_string(),
+                    }
+                };
+                self.cross_deck_review.push(CrossDeckReview {
+                    nid,
+                    question: truncate(&display_question, 140),
+                    category: truncate(&display_category, 80),
+                    cards,
+                    target_deck: target,
+                    rule_id: c.rule.id.clone(),
+                    rule_name: rule_display_name(c),
+                    reason,
+                });
+            }
+            return;
+        }
+        match decision {
             TargetDecision::KeepByRule => {
                 self.kept_by_rule_notes += 1;
                 self.kept_notes += 1;
+                // 仅显式 __keep__ 规则写 rule_kept 台账；同版本下默认跳过
                 self.ledger_marks.push(self.kept_mark(nid, &deck_ui, &cur_sig, c));
             }
             TargetDecision::MissingTarget => {
@@ -1163,55 +1311,14 @@ impl<'a> PreviewAcc<'a> {
             TargetDecision::KeepSameDeck => {
                 self.kept_same_deck_notes += 1;
                 self.kept_notes += 1;
-                self.ledger_marks.push(self.kept_mark(nid, &deck_ui, &cur_sig, c));
+                // 隐式保留（已在目标牌组）不写 rule_kept，避免宽泛规则冻结后续规则升级
             }
             TargetDecision::KeepSubtree => {
                 self.kept_subtree_notes += 1;
                 self.kept_notes += 1;
-                self.ledger_marks.push(self.kept_mark(nid, &deck_ui, &cur_sig, c));
+                // 隐式保留（位于目标子树内）不写 rule_kept
             }
             TargetDecision::Move => {
-                let distinct_dids: HashSet<i64> = agg.cards.iter().map(|x| x.1).collect();
-                if distinct_dids.len() > 1 {
-                    // 跨牌组多卡笔记：默认不自动迁移，进入人工复核清单（逐卡展示当前牌组/是否保护/是否在源范围）
-                    self.cross_deck_notes += 1;
-                    self.kept_notes += 1;
-                    if self.cross_deck_review.len() < 300 {
-                        let any_protected = agg
-                            .cards
-                            .iter()
-                            .any(|(_, d)| self.ui_by_did.get(d).map(|n| is_protected(n, &self.rs.defaults.protected_deck_prefixes)).unwrap_or(false));
-                        let cards = agg
-                            .cards
-                            .iter()
-                            .map(|(cid, did)| {
-                                let dn = self.ui_by_did.get(did).cloned().unwrap_or_else(|| "(未知牌组)".into());
-                                CrossDeckCard {
-                                    cid: *cid,
-                                    did: *did,
-                                    protected: is_protected(&dn, &self.rs.defaults.protected_deck_prefixes),
-                                    in_scope: self.source_dids.contains(did),
-                                    deck: dn,
-                                }
-                            })
-                            .collect();
-                        self.cross_deck_review.push(CrossDeckReview {
-                            nid,
-                            question: truncate(&display_question, 140),
-                            category: truncate(&display_category, 80),
-                            cards,
-                            target_deck: target,
-                            rule_id: c.rule.id.clone(),
-                            rule_name: rule_display_name(c),
-                            reason: if any_protected {
-                                "跨牌组多卡（含保护牌组）：默认不自动迁移，请逐卡确认或手动处理".into()
-                            } else {
-                                "跨牌组多卡：默认不自动迁移，需显式选择合并目标或逐卡处理".into()
-                            },
-                        });
-                    }
-                    return;
-                }
                 let card_ids: Vec<i64> = agg.cards.iter().map(|x| x.0).collect();
                 let cards_n = card_ids.len();
                 let target_did = self.did_by_ui.get(&target).copied().unwrap_or(first_did);
@@ -1249,16 +1356,25 @@ impl<'a> PreviewAcc<'a> {
                         }
                     })
                     .collect();
+                // score 仅为启发式「置信参考分」（非统计概率），与最终分池保持一致
                 let score = (55 + (win_ck.signals.len() as i32) * 10 + if pool == "auto" { 15 } else { 0 }).min(99);
                 let top2 = if hits.len() > 1 {
                     format!("；Top-2 其它候选：{}", hits.iter().skip(1).take(2).map(|(i, _)| rule_display_name(&self.compiled[*i])).collect::<Vec<_>>().join(" / "))
                 } else {
                     String::new()
                 };
+                let pool_desc = if demoted {
+                    format!("{}（由 auto 降级）", "复核池（默认不勾选）")
+                } else if pool == "review" {
+                    "复核池（默认不勾选）".to_string()
+                } else {
+                    "高置信自动池（默认勾选）".to_string()
+                };
                 let reason = format!(
-                    "{}；{}{}",
+                    "{}；{}{}{}",
                     win_ck.reason,
-                    if pool == "review" { "中置信复核池（默认不勾选）" } else { "高置信自动池（默认勾选）" },
+                    pool_desc,
+                    if demote_reason.is_empty() { String::new() } else { format!("；{}", demote_reason) },
                     top2
                 );
                 self.entries.push(PlanEntry {
@@ -1278,6 +1394,7 @@ impl<'a> PreviewAcc<'a> {
                         chapter: truncate(&rich.chapter, 80),
                         cards: cards_n,
                         pool: pool.clone(),
+                        demoted,
                         score,
                         reason,
                         other_rules,
@@ -1589,6 +1706,7 @@ pub(crate) fn build_preview_on_conn_v2(
         kept_same_deck_notes: 0,
         kept_subtree_notes: 0,
         ledger_skipped_notes: 0,
+        ledger_stale_rechecked_notes: 0,
         manual_locked_notes: 0,
         external_moved_notes: 0,
         cache_skipped_notes: 0,
@@ -1596,6 +1714,7 @@ pub(crate) fn build_preview_on_conn_v2(
         cross_deck_review: Vec::new(),
         auto_pool_notes: 0,
         review_pool_notes: 0,
+        auto_demoted_notes: 0,
         protected_notes: 0,
         unmatched_notes: 0,
         invalid_target_notes: 0,
@@ -1669,6 +1788,7 @@ pub(crate) fn build_preview_on_conn_v2(
     let kept_same_deck_notes = acc.kept_same_deck_notes;
     let kept_subtree_notes = acc.kept_subtree_notes;
     let ledger_skipped_notes = acc.ledger_skipped_notes;
+    let ledger_stale_rechecked_notes = acc.ledger_stale_rechecked_notes;
     let manual_locked_notes = acc.manual_locked_notes;
     let external_moved_notes = acc.external_moved_notes;
     let cache_skipped_notes = acc.cache_skipped_notes;
@@ -1676,6 +1796,7 @@ pub(crate) fn build_preview_on_conn_v2(
     let cross_deck_review = acc.cross_deck_review;
     let auto_pool_notes = acc.auto_pool_notes;
     let review_pool_notes = acc.review_pool_notes;
+    let auto_demoted_notes = acc.auto_demoted_notes;
     let auto_nids: Vec<i64> = entries.iter().filter(|e| e.row.pool == "auto").map(|e| e.row.nid).collect();
     let review_nids: Vec<i64> = entries.iter().filter(|e| e.row.pool == "review").map(|e| e.row.nid).collect();
     let unmatched_notes = acc.unmatched_notes;
@@ -1723,8 +1844,14 @@ pub(crate) fn build_preview_on_conn_v2(
     }
     if ledger_skipped_notes > 0 {
         warnings.push(format!(
-            "规则台账命中：{} 条已明确分类的笔记默认跳过；如需重新评估，请开启「重新分类历史笔记」后重新扫描。",
+            "规则台账命中：{} 条已明确分类且规则版本未变的笔记默认跳过；如需强制重新评估，可开启「重新分类历史笔记」。",
             ledger_skipped_notes
+        ));
+    }
+    if ledger_stale_rechecked_notes > 0 {
+        warnings.push(format!(
+            "规则版本已更新：{} 条旧未锁定台账笔记已自动重新评估（锁定或外部移动的笔记仍保持跳过）。",
+            ledger_stale_rechecked_notes
         ));
     }
     if manual_locked_notes > 0 {
@@ -1753,9 +1880,11 @@ pub(crate) fn build_preview_on_conn_v2(
     }
     if review_pool_notes > 0 {
         warnings.push(format!(
-            "另有 {} 条命中中置信复核池（review）规则，界面上默认不勾选；确认后再逐条勾选执行。",
-            review_pool_notes
+            "另有 {} 条进入复核池（review）的迁移候选，界面上默认不勾选（其中 {} 条由 auto 规则被安全护栏降级）；确认后再逐条勾选执行。",
+            review_pool_notes, auto_demoted_notes
         ));
+    } else if auto_demoted_notes > 0 {
+        warnings.push(format!("有 {} 条 auto 规则候选被安全护栏降级到复核池。", auto_demoted_notes));
     }
     if to_move_notes == 0 {
         warnings.push("没有需要迁移的笔记。".into());
@@ -1784,6 +1913,8 @@ pub(crate) fn build_preview_on_conn_v2(
         kept_same_deck_notes,
         kept_subtree_notes,
         ledger_skipped_notes,
+        ledger_stale_rechecked_notes,
+        auto_demoted_notes,
         reclassify_history: reclassify,
         protected_notes,
         manual_locked_notes,
@@ -2055,6 +2186,7 @@ pub(crate) fn rule_test(req: RuleTestRequest) -> Result<RuleTestResponse, String
     if compiled.is_empty() {
         warnings.push("当前方案没有启用的规则".into());
     }
+    let field_names = vec!["正面".to_string(), "背面".to_string(), "分类".to_string()];
     let mut results = Vec::new();
     for (idx, s) in req.samples.iter().enumerate() {
         let tags_lower: HashSet<String> = s
@@ -2063,48 +2195,109 @@ pub(crate) fn rule_test(req: RuleTestRequest) -> Result<RuleTestResponse, String
             .split_whitespace()
             .map(|t| t.to_lowercase())
             .collect();
+        // 与生产一致的富解析：剥离题型前缀、选项区与尾部元信息，得到 stem / clean_category
+        let flds = format!("{}\x1f{}\x1f{}", s.question, s.answer, s.category);
+        let rich = parse_note_fields_rich(&flds, &field_names);
+        let extra_opts = s.options.trim();
+        let options = match (rich.options.trim().is_empty(), extra_opts.is_empty()) {
+            (true, true) => String::new(),
+            (false, true) => rich.options.clone(),
+            (true, false) => extra_opts.to_string(),
+            (false, false) => format!("{}\n{}", rich.options.trim(), extra_opts),
+        };
+        let deck_ui = s.deck.trim().to_string();
         let ctx = NoteCtx {
-            deck_ui: s.deck.trim().to_string(),
-            category: s.category.trim().to_string(),
-            clean_category: clean_test_category(&s.category),
-            question: s.question.trim().to_string(),
-            stem: s.question.trim().to_string(),
-            answer: s.answer.trim().to_string(),
+            deck_ui: deck_ui.clone(),
+            category: rich.legacy.category.clone(),
+            clean_category: rich.clean_category.clone(),
+            question: rich.legacy.question.clone(),
+            stem: rich.stem.clone(),
+            answer: rich.legacy.answer.clone(),
             note_type: s.note_type.trim().to_string(),
             tags_lower,
-            options: s.options.trim().to_string(),
+            options,
         };
-        let mut traces = Vec::new();
-        let mut winner: Option<(String, String)> = None;
-        for c in &compiled {
-            let ck = ctx.check(c);
-            if ck.matched && winner.is_none() {
-                winner = Some((c.rule.id.clone(), c.rule.target_deck.clone()));
-            }
-            traces.push(RuleTrace {
-                rule_id: c.rule.id.clone(),
-                rule_name: rule_display_name(c),
-                target_deck: c.rule.target_deck.clone(),
-                pool: rule_pool(c),
-                matched: ck.matched,
-                excluded: !ck.matched && ck.excluded,
-                reason: ck.reason.clone(),
-                exclude_hit: ck.exclude_hit.clone(),
+        let protected_hit = !deck_ui.is_empty()
+            && is_protected(&deck_ui, &req.rule_set.defaults.protected_deck_prefixes);
+        let checks: Vec<RuleCheck> = compiled.iter().map(|c| ctx.check(c)).collect();
+        let hits: Vec<(usize, RuleCheck)> = checks
+            .iter()
+            .enumerate()
+            .filter(|(_, ck)| ck.matched)
+            .map(|(i, ck)| (i, ck.clone()))
+            .collect();
+        // 计算每条命中规则在实际命中集合下的最终分池（供 trace 标注降级）
+        let final_pools: HashMap<usize, (String, bool, String)> = hits
+            .iter()
+            .map(|(i, _)| (*i, auto_guardrails(&compiled, &hits, *i)))
+            .collect();
+        let traces: Vec<RuleTrace> = compiled
+            .iter()
+            .zip(checks.into_iter())
+            .enumerate()
+            .map(|(i, (c, ck))| {
+                let mut reason = ck.reason.clone();
+                if let Some((fp, true, why)) = final_pools.get(&i) {
+                    reason = format!("{}；{}（最终分池：{}）", reason, why, fp);
+                }
+                RuleTrace {
+                    rule_id: c.rule.id.clone(),
+                    rule_name: rule_display_name(c),
+                    target_deck: c.rule.target_deck.clone(),
+                    pool: rule_pool(c),
+                    matched: ck.matched,
+                    excluded: !ck.matched && ck.excluded,
+                    reason,
+                    exclude_hit: ck.exclude_hit,
+                }
+            })
+            .collect();
+
+        if protected_hit {
+            results.push(RuleTestSampleResult {
+                index: idx,
+                winner_rule_id: None,
+                decision: format!("keep（保护牌组跳过：{}）", deck_ui),
+                traces,
             });
+            continue;
         }
-        let decision = match &winner {
+
+        let winner_info: Option<(String, String, String, bool, String)> = hits.first().map(|(win_i, _)| {
+            let c = &compiled[*win_i];
+            let target = c.rule.target_deck.trim().to_string();
+            let (fp, dem, why) = final_pools
+                .get(win_i)
+                .cloned()
+                .unwrap_or_else(|| (rule_pool(c), false, String::new()));
+            (c.rule.id.clone(), target, fp, dem, why)
+        });
+        let winner_id = winner_info.as_ref().map(|w| w.0.clone());
+
+        let decision = match &winner_info {
             None => "unmatched（未命中任何启用规则）".to_string(),
-            Some((_, target)) => {
+            Some((_, target, final_pool, demoted, demote_reason)) => {
+                let pool_suffix = if target == KEEP_TARGET {
+                    String::new()
+                } else if *final_pool == "review" {
+                    if *demoted {
+                        format!("（复核池·默认不勾选；{}）", demote_reason)
+                    } else {
+                        "（复核池·默认不勾选）".to_string()
+                    }
+                } else {
+                    "（自动池·默认勾选）".to_string()
+                };
                 if req.deck_names.is_empty() {
                     if target == KEEP_TARGET {
                         "keep（保留原位）".to_string()
                     } else {
-                        format!("move → {}", target)
+                        format!("move → {}{}", target, pool_suffix)
                     }
                 } else {
-                    let d = decide_target(s.deck.trim(), target, &existing);
+                    let d = decide_target(deck_ui.as_str(), target, &existing);
                     match d {
-                        TargetDecision::Move => format!("move → {}", target),
+                        TargetDecision::Move => format!("move → {}{}", target, pool_suffix),
                         TargetDecision::KeepByRule => "keep（保留原位并终止）".into(),
                         TargetDecision::KeepSameDeck => "keep（已在目标牌组）".into(),
                         TargetDecision::KeepSubtree => "keep（当前在目标子树内，不降级）".into(),
@@ -2115,7 +2308,7 @@ pub(crate) fn rule_test(req: RuleTestRequest) -> Result<RuleTestResponse, String
         };
         results.push(RuleTestSampleResult {
             index: idx,
-            winner_rule_id: winner.map(|x| x.0),
+            winner_rule_id: winner_id,
             decision,
             traces,
         });
@@ -2277,6 +2470,7 @@ mod tests {
             deck: deck.to_string(),
             kind: ledger::KIND_RULE_KEPT.to_string(),
             locked: false,
+            rule_set_version: "v".into(),
             ..Default::default()
         };
         let ledger_map: HashMap<i64, LedgerPlacementRow> =
@@ -2302,6 +2496,7 @@ mod tests {
             kept_same_deck_notes: 0,
             kept_subtree_notes: 0,
             ledger_skipped_notes: 0,
+            ledger_stale_rechecked_notes: 0,
             manual_locked_notes: 0,
             external_moved_notes: 0,
             cache_skipped_notes: 0,
@@ -2309,6 +2504,7 @@ mod tests {
             cross_deck_review: Vec::new(),
             auto_pool_notes: 0,
             review_pool_notes: 0,
+            auto_demoted_notes: 0,
             protected_notes: 0,
             unmatched_notes: 0,
             invalid_target_notes: 0,
@@ -2339,6 +2535,36 @@ mod tests {
         let mut acc2 = make(true);
         acc2.handle(10, note(1));
         assert_eq!((acc2.scanned_notes, acc2.ledger_skipped_notes, acc2.unmatched_notes), (1, 0, 1));
+
+        // 规则版本变化（或旧台账版本号为空）：即使未开启「重新分类历史」，未锁定台账也自动重评
+        let mut old_ver = placement(10, "源");
+        old_ver.rule_set_version = "v-old".into();
+        old_ver.locked = false;
+        let ledger_map_old: HashMap<i64, LedgerPlacementRow> = [(10i64, old_ver)].into_iter().collect();
+        let mut acc3 = PreviewAcc {
+            ledger_map: &ledger_map_old,
+            reclassify: false,
+            ..make(false)
+        };
+        acc3.handle(10, note(1));
+        assert_eq!(
+            (acc3.ledger_skipped_notes, acc3.ledger_stale_rechecked_notes, acc3.unmatched_notes),
+            (0, 1, 1),
+            "规则版本不同的未锁定台账应重评而不是永久跳过"
+        );
+        // 版本不同的已锁定台账依然跳过，不重评
+        let mut locked_old = placement(10, "源");
+        locked_old.rule_set_version = "v-old".into();
+        locked_old.locked = true;
+        locked_old.kind = ledger::KIND_MANUAL_CONFIRMED.into();
+        let ledger_map_locked: HashMap<i64, LedgerPlacementRow> = [(10i64, locked_old)].into_iter().collect();
+        let mut acc4 = PreviewAcc {
+            ledger_map: &ledger_map_locked,
+            reclassify: false,
+            ..make(false)
+        };
+        acc4.handle(10, note(1));
+        assert_eq!((acc4.ledger_stale_rechecked_notes, acc4.manual_locked_notes), (0, 1));
     }
 
     #[test]
@@ -2471,7 +2697,8 @@ mod tests {
             rule_set: rs,
             samples: vec![
                 RuleTestSample {
-                    question: "Guide 知识库切片与对话消息为何物理分开？".into(),
+                    // 题干里混入 A/B 选项：stem 匹配不应把选项里的词当题干命中（clean_category 同理）
+                    question: "Guide 知识库切片与对话消息为何物理分开？<br>A. 向量库独立扩容 B. 提升并发".into(),
                     answer: "为了隔离更新频率".into(),
                     category: "RAG".into(),
                     ..Default::default()
@@ -2652,6 +2879,7 @@ mod tests {
                     chapter: String::new(),
                     cards: 1,
                     pool: if n % 2 == 0 { "auto".into() } else { "review".into() },
+                    demoted: false,
                     score: 0,
                     reason: if n == 11 { "特殊原因ABC".into() } else { String::new() },
                     other_rules: Vec::new(),
@@ -2780,5 +3008,151 @@ mod tests {
         // 适配后规则包内容已变化：摘要/版本号随之变化，不复用旧缓存
         assert_ne!(core.rule_pack_hash, "h");
         assert_ne!(core.rule_set_version, "v");
+    }
+
+    #[test]
+    fn rich_v3_recognizes_textfront_and_strips_figure_captions() {
+        let ns = names(&["Front", "ClozeFront", "TextFront", "Back", "ClozeBack", "TextBack", "Remarks", "MNLink", "MNMindMap"]);
+        // Front 为空时选 ClozeFront / TextFront，而不是 Remarks 或 MNLink
+        let flds = "\x1f\x1f<div>RAG 检索增强中为什么要做混合检索？</div><div class=\"figure\"><img src=\"a.png\"><span class=\"hint\">原文图07：RAG 架构示意</span></div><div>自绘：补充图</div><div>图1.3中提到的架构是什么？</div>\x1f答：为了兼顾精确与召回\x1f\x1f\x1f重要备注不要当题干\x1fmnlink://x\x1f";
+        let rich = parse_note_fields_rich(flds, &ns);
+        assert!(rich.stem.contains("为什么要做混合检索"), "应选中 TextFront 题干: {}", rich.stem);
+        assert!(!rich.stem.contains("原文图"), "图注行应剥离: {}", rich.stem);
+        assert!(!rich.stem.contains("自绘："), "自绘图注应剥离: {}", rich.stem);
+        assert!(rich.stem.contains("图1.3中提到的架构是什么？"), "真实图题问句不得误删: {}", rich.stem);
+        assert!(rich.legacy.answer.contains("兼顾精确与召回"));
+
+        // Category: 前缀清洗
+        let c_rich = parse_note_fields_rich("Q?\x1fA\x1fCategory: RAG 生成：2026-12-30", &names(&["Front", "Back", "Category"]));
+        assert_eq!(c_rich.clean_category, "RAG");
+    }
+
+    #[test]
+    fn preview_crossdeck_keep_and_implicit_keep_ledger_marks() {
+        let mut r_move = mk_v2_rule("move-target", "迁到RAG", "AI::RAG", "auto", |m| m.stem_terms_any = vec!["RAG".into()]);
+        r_move.meta.priority_rank = 10;
+        let mut r_keep_sub = mk_v2_rule("keep-parent", "父级宽泛规则", "AI", "auto", |m| m.stem_terms_any = vec!["宽泛父级".into()]);
+        r_keep_sub.meta.priority_rank = 20;
+        let mut r_keep_exp = mk_v2_rule("explicit-keep", "显式保留", KEEP_TARGET, "auto", |m| m.stem_terms_any = vec!["明确不动".into()]);
+        r_keep_exp.meta.priority_rank = 30;
+        let rs = mk_v2_ruleset(vec![r_move, r_keep_sub, r_keep_exp], &[]);
+        let conn = mk_test_conn(
+            &[(1, "未分类"), (2, "AI::RAG"), (3, "AI::RAG::进阶"), (4, "AI"), (5, "其它")],
+            &[
+                (200, "", "RAG 跨牌组但首卡已在目标？\x1f答"),
+                (201, "", "宽泛父级命中但当前在目标子树？\x1f答"),
+                (202, "", "明确不动就留在原位？\x1f答"),
+            ],
+            &[
+                (2000, 200, 2), (2001, 200, 5), // 首卡在目标牌组、第二卡在其它牌组
+                (2010, 201, 3), // 位于 AI::RAG::进阶（AI 的子树）
+                (2020, 202, 5),
+            ],
+        );
+        let req = PreviewRequest {
+            decks: vec!["未分类".into(), "AI::RAG".into(), "AI".into(), "其它".into()],
+            include_children: true,
+            rule_set: rs,
+            reclassify_history: false,
+        };
+        let core = build_preview_on_conn_v2(&conn, &req, &HashMap::new(), &HashMap::new(), Vec::new(), "h", "v").unwrap();
+        let s = &core.summary;
+        // nid200 首卡虽已在 AI::RAG，但跨牌组多卡 → 前置进跨牌组复核，不写 rule_kept
+        assert_eq!(s.cross_deck_notes, 1);
+        assert_eq!(s.cross_deck_review[0].nid, 200);
+        // nid201 命中宽泛父级规则 AI（当前在子树内 → KeepSubtree）：不写 rule_kept，避免冻结后续升级
+        assert_eq!(s.kept_subtree_notes, 1);
+        // nid202 显式 __keep__：写 rule_kept
+        assert_eq!(s.kept_by_rule_notes, 1);
+        assert_eq!(core.ledger_marks.len(), 1, "只应产生 1 条 rule_kept: {:?}", core.ledger_marks.iter().map(|m| (m.nid, &m.kind)).collect::<Vec<_>>());
+        assert_eq!(core.ledger_marks[0].nid, 202);
+        assert_eq!(core.ledger_marks[0].kind, ledger::KIND_RULE_KEPT);
+        assert!(core.ledger_marks.iter().all(|m| m.rule_set_version == "v"));
+    }
+
+    #[test]
+    fn auto_guardrails_demote_deck_only_and_same_rank_conflicts() {
+        // deck_regex-only 规则 + 同 priority_rank 不同目标冲突规则
+        let mut r_deck_only = mk_v2_rule("deck-only", "仅按牌组", "AI::RAG", "auto", |m| {
+            m.deck_regex = "^未分类$".into();
+        });
+        r_deck_only.meta.priority_rank = 5;
+        let mut r_content = mk_v2_rule("content-rule", "题干条件", "AI::Prompt", "auto", |m| {
+            m.stem_terms_any = vec!["提示词".into()];
+        });
+        r_content.meta.priority_rank = 5; // 与下一条测试分开
+
+        // 1) 单独 deck-only 规则也降级
+        let rs1 = mk_v2_ruleset(vec![r_deck_only.clone()], &[]);
+        let conn1 = mk_test_conn(&[(1, "未分类"), (2, "AI::RAG")], &[(1, "", "普通问题\x1f答")], &[(10, 1, 1)]);
+        let req1 = PreviewRequest { decks: vec!["未分类".into()], include_children: true, rule_set: rs1, reclassify_history: false };
+        let core1 = build_preview_on_conn_v2(&conn1, &req1, &HashMap::new(), &HashMap::new(), Vec::new(), "h", "v").unwrap();
+        assert_eq!(core1.summary.auto_pool_notes, 0);
+        assert_eq!(core1.summary.review_pool_notes, 1);
+        assert_eq!(core1.summary.auto_demoted_notes, 1);
+        assert!(core1.summary.auto_nids.is_empty());
+        assert_eq!(core1.summary.review_nids, vec![1]);
+        assert!(core1.entries[0].row.demoted);
+        assert!(core1.entries[0].row.reason.contains("缺少题干/分类/标签"));
+
+        // 2) 同 priority_rank 不同目标 auto 规则冲突 → 降级；不同 priority_rank → 不降级
+        let mut r_other = mk_v2_rule("other-auto", "另一条同优先级", "AI::其它", "auto", |m| m.stem_terms_any = vec!["提示词".into()]);
+        r_other.meta.priority_rank = 5;
+        r_content.meta.priority_rank = 5;
+        let rs2 = mk_v2_ruleset(vec![r_content.clone(), r_other.clone()], &[]);
+        let conn2 = mk_test_conn(&[(1, "未分类"), (2, "AI::Prompt"), (3, "AI::其它")], &[(2, "", "提示词怎么写？\x1f答")], &[(20, 2, 1)]);
+        let req2 = PreviewRequest { decks: vec!["未分类".into()], include_children: true, rule_set: rs2, reclassify_history: false };
+        let core2 = build_preview_on_conn_v2(&conn2, &req2, &HashMap::new(), &HashMap::new(), Vec::new(), "h", "v").unwrap();
+        assert_eq!(core2.summary.auto_demoted_notes, 1);
+        assert_eq!(core2.summary.auto_nids.len(), 0);
+        assert_eq!(core2.entries[0].row.target_deck, "AI::Prompt", "数组顺序仍决定胜者候选");
+        assert!(core2.entries[0].row.reason.contains("目标冲突"));
+
+        // priority_rank 不同（明确排出先后）→ 不触发冲突降级
+        r_other.meta.priority_rank = 6;
+        let rs3 = mk_v2_ruleset(vec![r_content.clone(), r_other], &[]);
+        let compiled3 = compile_rules(&rs3).unwrap();
+        let mut ctx = NoteCtx {
+            deck_ui: "未分类".into(), category: String::new(), question: "提示词怎么写？".into(), answer: String::new(),
+            note_type: String::new(), tags_lower: HashSet::new(), stem: "提示词怎么写？".into(), clean_category: String::new(), options: String::new(),
+        };
+        let ck = ctx.check(&compiled3[0]);
+        let hits = vec![(0usize, ck)];
+        let (pool, dem, _) = auto_guardrails(&compiled3, &hits, 0);
+        assert_eq!((pool.as_str(), dem), ("auto", false));
+
+        // __keep__ 仅按牌组匹配也不降级
+        let mut r_keep = mk_v2_rule("keep-deck", "整牌组保留", KEEP_TARGET, "auto", |m| m.deck_regex = "^未分类".into());
+        r_keep.meta.priority_rank = 7;
+        let compiled_k = compile_rules(&mk_v2_ruleset(vec![r_keep], &[])).unwrap();
+        ctx.stem = "任意".into();
+        let ck_k = ctx.check(&compiled_k[0]);
+        let (pk, dk, _) = auto_guardrails(&compiled_k, &[(0usize, ck_k)], 0);
+        assert_eq!((pk.as_str(), dk), ("auto", false));
+    }
+
+    #[test]
+    fn rule_test_matches_production_pool_and_protection_semantics() {
+        let mut r_deck = mk_v2_rule("deck-rule", "按牌组迁移", "AI::RAG", "auto", |m| m.deck_regex = "未分类".into());
+        r_deck.meta.priority_rank = 1;
+        let mut r_stem = mk_v2_rule("stem-rule", "题干含向量", "AI::向量", "auto", |m| m.stem_terms_any = vec!["向量".into()]);
+        r_stem.meta.priority_rank = 2;
+        let rs = mk_v2_ruleset(vec![r_deck, r_stem], &["受保护牌组"]);
+        let res = rule_test(RuleTestRequest {
+            rule_set: rs,
+            samples: vec![
+                // 选项里才有「向量」→ 生产 stem 剥离选项后 stem-rule 不命中，只有 deck-rule 命中并降级 review
+                RuleTestSample { question: "缓存更新怎么做？<br>A. 用向量库 B. 定时刷新".into(), deck: "未分类".into(), ..Default::default() },
+                // 保护牌组 → 与生产一致直接跳过，winner 为 None
+                RuleTestSample { question: "向量检索原理？".into(), deck: "受保护牌组::子".into(), ..Default::default() },
+            ],
+            deck_names: vec!["未分类".into(), "AI::RAG".into(), "AI::向量".into()],
+        }).unwrap();
+        assert_eq!(res.results[0].winner_rule_id.as_deref(), Some("deck-rule"));
+        assert!(res.results[0].decision.starts_with("move"), "前端依赖 startsWith('move') 判断迁移候选: {}", res.results[0].decision);
+        assert!(res.results[0].decision.contains("默认不勾选") && res.results[0].decision.contains("降级"));
+        assert!(res.results[0].traces[0].reason.contains("最终分池：review"));
+        assert_eq!(res.results[1].winner_rule_id, None);
+        assert!(res.results[1].decision.starts_with("keep（保护牌组跳过"));
     }
 }

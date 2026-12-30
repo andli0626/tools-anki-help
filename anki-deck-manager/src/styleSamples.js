@@ -71,11 +71,25 @@ D. 500 Internal Server Error</div></div><div class="sheet"><div class="a"><ul><l
 export const STYLE_SAMPLE_MAP = Object.fromEntries(STYLE_SAMPLES.map(s => [s.id, s]))
 
 /** 构造 iframe srcdoc：把样式 CSS 与答案面 body 拼成一个独立文档。 */
-export function buildPreviewDoc(css, bodyHtml, { night = false } = {}) {
-  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${css || ''}</style></head><body class="card${night ? ' nightMode' : ''}" style="margin:0">${bodyHtml || ''}</body></html>`
+export function buildPreviewDoc(css, bodyHtml, { night = false, bodyClass = '' } = {}) {
+  const cls = bodyClass || `card${night ? ' nightMode' : ''}`
+  return `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>${css || ''}</style></head><body class="${cls}" style="margin:0">${bodyHtml || ''}</body></html>`
 }
 
-/** 去掉卡片 HTML 里自带的 <style>，避免与预览注入的样式冲突。 */
+/** 去掉卡片 HTML 里自带的 <style> 与 <script>，避免与预览注入的样式冲突或执行卡片内脚本。 */
 export function stripStyles(html) {
-  return String(html || '').replace(/<style[\s\S]*?<\/style>/gi, '')
+  return String(html || '')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+}
+
+/** 取模拟样卡中的题卡（第一个 .sheet）用于「仅看题面」视图。 */
+export function sampleQuestionBody(body) {
+  try {
+    const doc = new DOMParser().parseFromString(String(body || ''), 'text/html')
+    const first = doc.querySelector('.sheet')
+    return first ? first.outerHTML : String(body || '')
+  } catch (_) {
+    return String(body || '')
+  }
 }

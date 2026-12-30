@@ -56,7 +56,7 @@ dependencies = [
 
 [[package]]
 name = "anki-deck-manager"
-version = "1.18.1"
+version = "1.18.3"
 dependencies = [
  "aho-corasick",
  "base64 0.22.1",

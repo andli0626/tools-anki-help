@@ -1,21 +1,24 @@
 {
   "schema_version": 2,
   "id": "v3-schema2-draft-20261228",
-  "name": "精准归类 v3（schema v2 草案）",
-  "description": "供阶段2 schema_v2 引擎接入使用的草案：stem_regex 只匹配题干主干、category_regex 用干净分类、exclude_stem_regex 只排题干、meta 区分 auto/review 池与分类轴。",
+  "name": "精准归类 v3.1（精度优先校准）",
+  "description": "精度优先校准：保护当前专题树（含 AI Native、AI认知、软技能与具体子专题），LLMWiki/RAG 分流到既有子牌组；仅高置信规则进 auto 默认勾选，agent-core/video/writing 进启用复核池（默认不勾选），6 条边界规则默认停用。",
   "defaults": {
     "protected_deck_prefixes": [
       "AI 智能工程师",
-      "管团队::AI工具",
-      "管团队::AI Native",
+      "AI Native",
       "管个人::一人公司::AI视频",
       "管个人::一人公司::AI生图",
       "管个人::一人公司::AI写作",
       "管个人::一人公司::AI建模",
+      "管个人::一人公司::AI认知",
+      "管个人::NAS",
+      "管个人::软技能",
       "关注项目",
       "业务专家",
       "解决方案",
-      "管个人::NAS"
+      "管团队::合伙经营",
+      "管团队::管理理论"
     ],
     "keep_unmatched": false
   },
@@ -47,81 +50,29 @@
       }
     },
     {
-      "id": "v3-video",
-      "name": "AI 视频 / 短剧 / 漫剧 / 数字人视频",
+      "id": "v3-llmwiki",
+      "name": "LLMWiki 专题 → LLMWiKi 子牌组",
       "enabled": true,
-      "target_deck": "管个人::一人公司::AI视频",
+      "target_deck": "AI 智能工程师::04-智能体::知识库::LLMWiKi",
       "match": {
-        "stem_regex": "(?:AI\\s*视频|视频生成|图生视频|文生视频|首尾帧|AI\\s*短剧|微短剧|短剧(?:制作|创作|剧本|分镜|剪辑|生成|解说|出海)|漫剧|分镜|剪映(?:剪辑|字幕|数字人|导出|专业版|做)|Seedance|可灵|Runway|Sora|Veo|数字人(?:视频|口播|直播|形象))",
+        "stem_regex": "(?i:LLM[\\s_-]*wiki)",
         "category_regex": "",
         "deck_regex": "",
         "text_regex": "",
         "note_type_regex": "",
         "tags_any": [],
         "tags_all": [],
-        "exclude_stem_regex": "(?:短剧辅助|刷短剧|短剧广告|AI 数字人支撑|Architecture\\s*Runway|短剧\\s*(?:App|app|平台|应用)[\\s\\S]{0,16}(?:监听|抓|爬|接口|代码|字段|文件)|(?:Coze|扣子)[\\s\\S]{0,40}(?:国际版|国内版|插件))",
+        "exclude_stem_regex": "",
         "exclude_category_regex": "",
         "exclude_deck_prefixes": [],
         "source_deck_prefixes": []
       },
-      "note": "第2轮校准：裸「剪映」收紧为与剪辑/字幕/数字人等共现（避免 Coze 插件列表里的剪映插件名误迁 AI视频，S4a-T510 实证）。",
+      "note": "独立高置信主题词：LLMWiki/LLM Wiki 直接归入知识库下的 LLMWiKi 子牌组，不再与普通 RAG 混在父级。目标缺失时不自动新建、记为缺失目标。",
       "meta": {
-        "axis": "video",
+        "axis": "kb_llmwiki",
         "pool": "auto",
         "priority_rank": 20,
-        "rationale": "第2轮校准：裸「剪映」收紧为与剪辑/字幕/数字人等共现（避免 Coze 插件列表里的剪映插件名误迁 AI视频，S4a-T510 实证）。"
-      }
-    },
-    {
-      "id": "v3-image",
-      "name": "AI 生图 / 文生图 / 生图模型与提示词",
-      "enabled": true,
-      "target_deck": "管个人::一人公司::AI生图",
-      "match": {
-        "stem_regex": "(?:AI\\s*生图|文生图|图生图|Midjourney|Stable\\s*Diffusion|SDXL|Nano\\s*Banana|Seedream|GPT\\s*Image|DALL-?E|ComfyUI|生图提示词|出图提示词|海报提示词|海报配图|生图流水线)",
-        "category_regex": "",
-        "deck_regex": "",
-        "text_regex": "",
-        "note_type_regex": "",
-        "tags_any": [],
-        "tags_all": [],
-        "exclude_stem_regex": "(?:Midjourney\\s*(?:这|的)?(?:个)?公司|公司甚至只有|作品集[\\s\\S]{0,30}(?:布局|排版)|瀑布流|Masonry|Bento\\s*Grid|尺寸不统一[\\s\\S]{0,12}(?:布局|图片)|协同价值链|三工具协同|NotebookLM是什么)",
-        "exclude_category_regex": "",
-        "exclude_deck_prefixes": [],
-        "source_deck_prefixes": []
-      },
-      "note": "第2轮校准：作品集到布局间隔由10字放宽到30字（原漏掉『作品集等尺寸不统一的图片时，应选哪种布局』S1a/S1b 双中 w）；排除 NotebookLM 三工具协同综述类（S1b-T176/T180 s）。",
-      "meta": {
-        "axis": "image",
-        "pool": "auto",
-        "priority_rank": 30,
-        "rationale": "第2轮校准：作品集到布局间隔由10字放宽到30字（原漏掉『作品集等尺寸不统一的图片时，应选哪种布局』S1a/S1b 双中 w）；排除 NotebookLM 三工具协同综述类（S1b-T176/T180 s）。"
-      }
-    },
-    {
-      "id": "v3-writing",
-      "name": "AI 辅助写作 / 去AI味 / 自媒体写作",
-      "enabled": true,
-      "target_deck": "管个人::一人公司::AI写作",
-      "match": {
-        "stem_regex": "(?:AI\\s*写作|AI\\s*写稿|AI\\s*(?:辅助|协同)写作|AI\\s*(?:写|改|润色|扩写|缩写)(?:文章|文案|稿|公文|讲话|小说|内容)|去\\s*AI\\s*味|humanizer(?:-zh)?|AI[\\s\\S]{0,8}(?:公众号|爆款|小红书|营销)\\s*文案|AI\\s*(?:公文|述职|讲话稿)|(?:公文|文案)[\\s\\S]{0,4}AI\\s*(?:写作|生成|辅助)|公众号(?:写作|文案|爆文)|网文(?:写作|创作)|小说(?:写作|创作))",
-        "category_regex": "",
-        "deck_regex": "",
-        "text_regex": "",
-        "note_type_regex": "",
-        "tags_any": [],
-        "tags_all": [],
-        "exclude_stem_regex": "(?:AI写作课|小说写作课|文案生成器|skills\\.zip|含哪两个\\s*Skill)",
-        "exclude_category_regex": "",
-        "exclude_deck_prefixes": [],
-        "source_deck_prefixes": []
-      },
-      "note": "第2轮校准：删除无 AI 语境的裸「爆款/营销/小红书文案」「述职报告」「讲话稿」「文案生成」词（S1b v3-writing 仅55.6%c/22.2%w）；非AI限定公文/述职/营销文案统一移入默认停用的 v3-rev-gongwen 确认池供拍板。",
-      "meta": {
-        "axis": "writing",
-        "pool": "auto",
-        "priority_rank": 40,
-        "rationale": "第2轮校准：删除无 AI 语境的裸「爆款/营销/小红书文案」「述职报告」「讲话稿」「文案生成」词（S1b v3-writing 仅55.6%c/22.2%w）；非AI限定公文/述职/营销文案统一移入默认停用的 v3-rev-gongwen 确认池供拍板。"
+        "rationale": "独立高置信主题词：LLMWiki/LLM Wiki 直接归入知识库下的 LLMWiKi 子牌组，不再与普通 RAG 混在父级。目标缺失时不自动新建、记为缺失目标。"
       }
     },
     {
@@ -137,17 +88,17 @@
         "note_type_regex": "",
         "tags_any": [],
         "tags_all": [],
-        "exclude_stem_regex": "(?i)(?:docker[\\s\\S]{0,25}以\\s*(?:部署\\s*)?dify\\s*为例|以\\s*(?:部署\\s*)?dify\\s*为例)",
+        "exclude_stem_regex": "(?i)(?:docker[\\s\\S]{0,12}(?:部署|安装)[\\s\\S]{0,8}dify|以\\s*(?:部署\\s*)?dify\\s*为例|模型编排[？?]?\\s*[，,:：]?\\s*dify\\s*示例|对比\\s*Coze\\s*/\\s*dify)",
         "exclude_category_regex": "",
         "exclude_deck_prefixes": [],
         "source_deck_prefixes": []
       },
-      "note": "第2轮校准：裸 Dify 保留但排除『Docker 新建项目/改配置？以部署 dify 为例』类（主旨是 Docker 而非 Dify，S1a/S1b 共4条 s 均由此产生）。",
+      "note": "保留 Dify 平台功能/配置强特征；新增排除 Docker 部署例句、模型编排借例、多平台横评。",
       "meta": {
         "axis": "platform_dify",
         "pool": "auto",
-        "priority_rank": 50,
-        "rationale": "第2轮校准：裸 Dify 保留但排除『Docker 新建项目/改配置？以部署 dify 为例』类（主旨是 Docker 而非 Dify，S1a/S1b 共4条 s 均由此产生）。"
+        "priority_rank": 30,
+        "rationale": "保留 Dify 平台功能/配置强特征；新增排除 Docker 部署例句、模型编排借例、多平台横评。"
       }
     },
     {
@@ -172,34 +123,34 @@
       "meta": {
         "axis": "framework_langchain",
         "pool": "auto",
-        "priority_rank": 60,
+        "priority_rank": 40,
         "rationale": "现有 AI 智能工程师::开发基础::LangChain（637 直挂）就是 LangChain Python API/组件主题，优先级高于宽泛 04-智能体；路径按最新快照。"
       }
     },
     {
-      "id": "v3-kb-rag",
-      "name": "知识库检索 / RAG / 文本切片与召回",
+      "id": "v3-image",
+      "name": "AI 生图 / 文生图 / 生图模型与提示词",
       "enabled": true,
-      "target_deck": "AI 智能工程师::04-智能体::知识库",
+      "target_deck": "管个人::一人公司::AI生图",
       "match": {
-        "stem_regex": "(?i)\\A[\\s\\S]{0,40}?(?:\\bRAG\\b|检索增强(?:生成)?|混合检索|知识库(?:检索|切片|分段|召回|评测|问答)|(?:文档|文本|知识库)切片|向量检索|向量数据库|rerank|重排(?:模型|算法)|LLMWiki|LLM\\s*Wiki)",
+        "stem_regex": "(?:AI\\s*生图|文生图|图生图|Midjourney|Stable\\s*Diffusion|SDXL|Nano\\s*Banana|Seedream|GPT\\s*Image|DALL-?E|ComfyUI|生图提示词|出图提示词|海报提示词|海报配图|生图流水线)",
         "category_regex": "",
         "deck_regex": "",
         "text_regex": "",
         "note_type_regex": "",
         "tags_any": [],
         "tags_all": [],
-        "exclude_stem_regex": "(?:报价|\\d+(?:\\.\\d+)?\\s*[wW万]\\s*/\\s*年|新设专家方向|职责定位典型能力|面试通常包含|要求工程师掌握|研发规范[\\s\\S]{0,10}RAG)",
+        "exclude_stem_regex": "(?:Midjourney\\s*(?:这|的)?(?:个)?公司|公司甚至只有|作品集[\\s\\S]{0,30}(?:布局|排版)|瀑布流|Masonry|Bento\\s*Grid|尺寸不统一[\\s\\S]{0,12}(?:布局|图片)|协同价值链|三工具协同|NotebookLM是什么)",
         "exclude_category_regex": "",
         "exclude_deck_prefixes": [],
         "source_deck_prefixes": []
       },
-      "note": "第2轮校准：核心词限定在题干主干前40字符内（过滤长句末尾括号顺带举例，如面试题型括号举例 RAG）；排除报价(2.5w/年)、岗位职责表、研发规范要求掌握类；吸收 S3 漏迁实证加入 LLMWiki、重排模型与向量数据库。",
+      "note": "第2轮校准：作品集到布局间隔由10字放宽到30字（原漏掉『作品集等尺寸不统一的图片时，应选哪种布局』S1a/S1b 双中 w）；排除 NotebookLM 三工具协同综述类（S1b-T176/T180 s）。",
       "meta": {
-        "axis": "kb_rag",
+        "axis": "image",
         "pool": "auto",
-        "priority_rank": 70,
-        "rationale": "第2轮校准：核心词限定在题干主干前40字符内（过滤长句末尾括号顺带举例，如面试题型括号举例 RAG）；排除报价(2.5w/年)、岗位职责表、研发规范要求掌握类；吸收 S3 漏迁实证加入 LLMWiki、重排模型与向量数据库。"
+        "priority_rank": 50,
+        "rationale": "第2轮校准：作品集到布局间隔由10字放宽到30字（原漏掉『作品集等尺寸不统一的图片时，应选哪种布局』S1a/S1b 双中 w）；排除 NotebookLM 三工具协同综述类（S1b-T176/T180 s）。"
       }
     },
     {
@@ -208,24 +159,24 @@
       "enabled": true,
       "target_deck": "AI 智能工程师::02-Skills",
       "match": {
-        "stem_regex": "(?:SOUL\\.md|SKILL\\.md|(?:Claude|Agent|Codex|Cursor|TRAE|OpenCode)\\s*Skills?|技能包(?:[^含括]|$)|技能(?:装配|设计|开发|体系|复用|编排|编写|沉淀|目录)|渐进式披露|Superpowers)",
+        "stem_regex": "(?:SKILL\\.md|(?:Claude|Agent|Codex|Cursor|TRAE|OpenCode)\\s*Skills?|技能包(?:[^含括]|$)|技能(?:装配|设计|开发|体系|复用|编排|编写|沉淀|目录)|渐进式披露|Superpowers\\s*(?:技能|Skill))",
         "category_regex": "",
         "deck_regex": "",
         "text_regex": "",
         "note_type_regex": "",
         "tags_any": [],
         "tags_all": [],
-        "exclude_stem_regex": "",
+        "exclude_stem_regex": "(?:OpenSpec|网页资源|资源清单|文案生成器|skills\\.zip)",
         "exclude_category_regex": "",
         "exclude_deck_prefixes": [],
         "source_deck_prefixes": []
       },
-      "note": "沿用 v2-skill（S1b 抽样10/10全c，S2 优先级冲突全部判c，优先级高于泛 agent-core 合理）。",
+      "note": "移除易混入 Agent 人设/流程组合的裸 SOUL.md 与裸 Superpowers；排除 OpenSpec 流程组合、网页资源枚举等留出集与实库误例。",
       "meta": {
         "axis": "skill",
         "pool": "auto",
-        "priority_rank": 80,
-        "rationale": "沿用 v2-skill（S1b 抽样10/10全c，S2 优先级冲突全部判c，优先级高于泛 agent-core 合理）。"
+        "priority_rank": 60,
+        "rationale": "移除易混入 Agent 人设/流程组合的裸 SOUL.md 与裸 Superpowers；排除 OpenSpec 流程组合、网页资源枚举等留出集与实库误例。"
       }
     },
     {
@@ -241,7 +192,7 @@
         "note_type_regex": "",
         "tags_any": [],
         "tags_all": [],
-        "exclude_stem_regex": "(?:工具还是工作台|该选谁|Agent\\s*选型|层级任务对象|任务对象复杂度|岗位职责|能力矩阵)",
+        "exclude_stem_regex": "(?:工具还是工作台|该选谁|Agent\\s*选型|层级任务对象|任务对象复杂度|岗位职责|能力矩阵|分别装两份)",
         "exclude_category_regex": "",
         "exclude_deck_prefixes": [],
         "source_deck_prefixes": []
@@ -250,7 +201,7 @@
       "meta": {
         "axis": "harness",
         "pool": "auto",
-        "priority_rank": 90,
+        "priority_rank": 70,
         "rationale": "第2轮校准：裸「上下文隔离」收紧为与 Agent/智能体/模型/会话近邻共现（避免插件运行时框架上下文隔离误迁，S1a-T001 w）；排除岗位能力层级表（S1b-T163 w）。"
       }
     },
@@ -267,17 +218,95 @@
         "note_type_regex": "",
         "tags_any": [],
         "tags_all": [],
-        "exclude_stem_regex": "(?:角色设定策略|授权访问|提示词模板\\s+[A-Za-z](?:\\s|的|生成))",
+        "exclude_stem_regex": "(?:角色设定策略|授权访问|提示词模板\\s+[A-Za-z](?:[\\s（(的是、，,：:]|$)|提示词注入|提示词攻击)",
         "exclude_category_regex": "",
         "exclude_deck_prefixes": [],
         "source_deck_prefixes": []
       },
-      "note": "第2轮校准：排除『提示词模板 G/D』这类特定工程模板的字母编号指代（脱离原模板上下文不自含，S1b-T227/T235 s）；吸收 S3 漏迁实证加入『提示词库』。",
+      "note": "修复字母编号模板排除（兼容 A（ 无空格括号）；提示词注入/攻击属安全治理语境，不自动迁入提示词工程牌组。",
       "meta": {
         "axis": "prompt",
         "pool": "auto",
+        "priority_rank": 80,
+        "rationale": "修复字母编号模板排除（兼容 A（ 无空格括号）；提示词注入/攻击属安全治理语境，不自动迁入提示词工程牌组。"
+      }
+    },
+    {
+      "id": "v3-kb-rag",
+      "name": "RAG / 检索增强 / 向量检索与重排 → RAG 子牌组",
+      "enabled": true,
+      "target_deck": "AI 智能工程师::04-智能体::知识库::RAG",
+      "match": {
+        "stem_regex": "\\A[\\s\\S]{0,100}?(?:\\bRAG\\b|检索增强(?:生成)?|混合检索|向量检索|向量数据库|(?i:rerank)|重排(?:模型|算法)|RAGAS)",
+        "category_regex": "",
+        "deck_regex": "",
+        "text_regex": "",
+        "note_type_regex": "",
+        "tags_any": [],
+        "tags_all": [],
+        "exclude_stem_regex": "(?:报价|\\d+(?:\\.\\d+)?\\s*[wW万]\\s*/\\s*年|新设专家方向|职责定位典型能力|面试通常包含|要求工程师掌握|研发规范[\\s\\S]{0,10}RAG|表单字段|查询用哪个接口|接口与表单字段|配置保存在哪|物理分开|物理分表|分表设计|(?:如|例如)\\s*[（(]?RAG|LLMOps\\s*课程)",
+        "exclude_category_regex": "",
+        "exclude_deck_prefixes": [],
+        "source_deck_prefixes": []
+      },
+      "note": "目标细化到既有子牌组 知识库::RAG（LLMWiki 由更靠前的 v3-llmwiki 先行分流）；新增排除低代码表单字段配置、库表物理分表、括号举例 RAG、课程大纲提及。",
+      "meta": {
+        "axis": "kb_rag",
+        "pool": "auto",
+        "priority_rank": 90,
+        "rationale": "目标细化到既有子牌组 知识库::RAG（LLMWiki 由更靠前的 v3-llmwiki 先行分流）；新增排除低代码表单字段配置、库表物理分表、括号举例 RAG、课程大纲提及。"
+      }
+    },
+    {
+      "id": "v3-writing",
+      "name": "AI 辅助写作 / 去AI味 / 自媒体写作",
+      "enabled": true,
+      "target_deck": "管个人::一人公司::AI写作",
+      "match": {
+        "stem_regex": "(?:AI\\s*写作|AI\\s*写稿|AI\\s*(?:辅助|协同)写作|AI\\s*(?:写|改|润色|扩写|缩写)(?:文章|文案|稿|公文|讲话|小说|内容)|去\\s*AI\\s*味|humanizer(?:-zh)?|AI[\\s\\S]{0,8}(?:公众号|爆款|小红书|营销)\\s*文案|AI\\s*(?:公文|述职|讲话稿)|(?:公文|文案)[\\s\\S]{0,4}AI\\s*(?:写作|生成|辅助)|公众号(?:写作|文案|爆文)|网文(?:写作|创作)|小说(?:写作|创作))",
+        "category_regex": "",
+        "deck_regex": "",
+        "text_regex": "",
+        "note_type_regex": "",
+        "tags_any": [],
+        "tags_all": [],
+        "exclude_stem_regex": "(?:AI写作课|小说写作课|文案生成器|skills\\.zip|含哪两个\\s*Skill)",
+        "exclude_category_regex": "",
+        "exclude_deck_prefixes": [],
+        "source_deck_prefixes": []
+      },
+      "note": "独立留出样本仅 1 条，不足以支撑 ≥95% auto 准入；改为启用扫描进复核池（默认不勾选），确认后执行。",
+      "meta": {
+        "axis": "writing",
+        "pool": "review",
         "priority_rank": 100,
-        "rationale": "第2轮校准：排除『提示词模板 G/D』这类特定工程模板的字母编号指代（脱离原模板上下文不自含，S1b-T227/T235 s）；吸收 S3 漏迁实证加入『提示词库』。"
+        "rationale": "独立留出样本仅 1 条，不足以支撑 ≥95% auto 准入；改为启用扫描进复核池（默认不勾选），确认后执行。"
+      }
+    },
+    {
+      "id": "v3-video",
+      "name": "AI 视频 / 短剧 / 漫剧 / 数字人视频",
+      "enabled": true,
+      "target_deck": "管个人::一人公司::AI视频",
+      "match": {
+        "stem_regex": "(?:AI\\s*视频|视频生成|图生视频|文生视频|首尾帧|AI\\s*短剧|微短剧|短剧(?:制作|创作|剧本|分镜|剪辑|生成|解说|出海)|漫剧|分镜|剪映(?:剪辑|字幕|数字人|导出|专业版|做)|Seedance|可灵|Runway|Sora|Veo|数字人(?:视频|口播|直播|形象))",
+        "category_regex": "",
+        "deck_regex": "",
+        "text_regex": "",
+        "note_type_regex": "",
+        "tags_any": [],
+        "tags_all": [],
+        "exclude_stem_regex": "(?:短剧辅助|刷短剧|短剧广告|AI 数字人支撑|Architecture\\s*Runway|短剧\\s*(?:App|app|平台|应用)[\\s\\S]{0,16}(?:监听|抓|爬|接口|代码|字段|文件)|(?:Coze|扣子)[\\s\\S]{0,40}(?:国际版|国内版|插件))",
+        "exclude_category_regex": "",
+        "exclude_deck_prefixes": [],
+        "source_deck_prefixes": []
+      },
+      "note": "独立留出集 c=60% / s=40%，远低于 auto 准入线；改为启用扫描进复核池（默认不勾选），避免一键误迁工具总览/数字人前端/爬虫帧提取题。",
+      "meta": {
+        "axis": "video",
+        "pool": "review",
+        "priority_rank": 110,
+        "rationale": "独立留出集 c=60% / s=40%，远低于 auto 准入线；改为启用扫描进复核池（默认不勾选），避免一键误迁工具总览/数字人前端/爬虫帧提取题。"
       }
     },
     {
@@ -298,12 +327,12 @@
         "exclude_deck_prefixes": [],
         "source_deck_prefixes": []
       },
-      "note": "第2轮关键收紧：基线 S1b 中 agent-core（占候选池68%）c=78%/s=22%/w=0%，s 主要来自工具专属、组织激励、商业压价、测试/运维泛语境；现改为『Agent/智能体与机制词12字近邻』或协议/多Agent/工具调用强特征才入 auto，不再用裸智能体全词撒网；题干排除审批流/变迁/预处理人与岗位激励词。泛 Agent 行业话题留原位不迁。",
+      "note": "独立留出集 c=51.2% / s=46.3%，主要误中工具客户端配置/组织行业观点；移出 auto，保留启用扫描进复核池（默认不勾选）。",
       "meta": {
         "axis": "agent_core",
-        "pool": "auto",
-        "priority_rank": 110,
-        "rationale": "第2轮关键收紧：基线 S1b 中 agent-core（占候选池68%）c=78%/s=22%/w=0%，s 主要来自工具专属、组织激励、商业压价、测试/运维泛语境；现改为『Agent/智能体与机制词12字近邻』或协议/多Agent/工具调用强特征才入 auto，不再用裸智能体全词撒网；题干排除审批流/变迁/预处理人与岗位激励词。泛 Agent 行业话题留原位不迁。"
+        "pool": "review",
+        "priority_rank": 120,
+        "rationale": "独立留出集 c=51.2% / s=46.3%，主要误中工具客户端配置/组织行业观点；移出 auto，保留启用扫描进复核池（默认不勾选）。"
       }
     },
     {
@@ -328,7 +357,7 @@
       "meta": {
         "axis": "platform_other",
         "pool": "review",
-        "priority_rank": 120,
+        "priority_rank": 130,
         "rationale": "当前库内无现存 Coze/扣子/n8n 子牌组（D1 不新建）；扣子必须带平台/工作流等语境词，杜绝『缝扣子』误伤。归属 04-智能体 还是保留原位请用户拍板，故默认停用。"
       }
     },
@@ -354,7 +383,7 @@
       "meta": {
         "axis": "writing_gongwen",
         "pool": "review",
-        "priority_rank": 130,
+        "priority_rank": 140,
         "rationale": "第2轮扩充：汇总 v3-writing 剔除出来的无 AI 语境公文/述职/讲话稿/营销文案词，默认停用；是否允许非AI写作与营销文案进 AI写作 牌组请用户拍板。"
       }
     },
@@ -380,7 +409,7 @@
       "meta": {
         "axis": "local_llm",
         "pool": "review",
-        "priority_rank": 140,
+        "priority_rank": 150,
         "rationale": "现有 AI 智能工程师::本地模型 牌组近期卡片混有杰文斯悖论/AI 算力成本趋势内容，语义未完全收敛，本地部署推理题默认进确认池，待拍板后开启。"
       }
     },
@@ -388,7 +417,7 @@
       "id": "v3-rev-claudecode",
       "name": "外部 Claude Code 题 → ClaudeCode",
       "enabled": false,
-      "target_deck": "管团队::AI工具::ClaudeCode",
+      "target_deck": "AI Native::AI工具::ClaudeCode",
       "match": {
         "stem_regex": "(?i:Claude\\s*Code|ClaudeCode)",
         "category_regex": "",
@@ -404,19 +433,19 @@
         ],
         "source_deck_prefixes": []
       },
-      "note": "目标管团队::AI工具::ClaudeCode 存在；schema v2 额外排除 AI充值 来源牌组（避免充值界面题误入工具牌组）。是否允许外部来源迁入工具牌组待拍板，默认停用。",
+      "note": "目标已随库内迁移更新到 AI Native::AI工具::ClaudeCode；默认停用且属 review 池，开启后仍需人工勾选。",
       "meta": {
         "axis": "tool_claude",
         "pool": "review",
-        "priority_rank": 150,
-        "rationale": "目标管团队::AI工具::ClaudeCode 存在；schema v2 额外排除 AI充值 来源牌组（避免充值界面题误入工具牌组）。是否允许外部来源迁入工具牌组待拍板，默认停用。"
+        "priority_rank": 160,
+        "rationale": "目标已随库内迁移更新到 AI Native::AI工具::ClaudeCode；默认停用且属 review 池，开启后仍需人工勾选。"
       }
     },
     {
       "id": "v3-rev-codex",
       "name": "外部 Codex 题 → Codex",
       "enabled": false,
-      "target_deck": "管团队::AI工具::Codex",
+      "target_deck": "AI Native::AI工具::Codex",
       "match": {
         "stem_regex": "(?:^|[^A-Za-z])Codex(?:[^A-Za-z]|$)",
         "category_regex": "",
@@ -432,12 +461,12 @@
         ],
         "source_deck_prefixes": []
       },
-      "note": "与 Claude Code 同理：外部非保护来源里的 Codex 工具题建议归 Codex 牌组；schema v2 排除 AI充值 牌组，排除灰色破解语境由用户甄别，默认停用。",
+      "note": "目标已随库内迁移更新到 AI Native::AI工具::Codex；默认停用且属 review 池，开启后仍需人工勾选。",
       "meta": {
         "axis": "tool_codex",
         "pool": "review",
-        "priority_rank": 160,
-        "rationale": "与 Claude Code 同理：外部非保护来源里的 Codex 工具题建议归 Codex 牌组；schema v2 排除 AI充值 牌组，排除灰色破解语境由用户甄别，默认停用。"
+        "priority_rank": 170,
+        "rationale": "目标已随库内迁移更新到 AI Native::AI工具::Codex；默认停用且属 review 池，开启后仍需人工勾选。"
       }
     },
     {
@@ -462,11 +491,11 @@
       "meta": {
         "axis": "framework_langgraph",
         "pool": "review",
-        "priority_rank": 170,
+        "priority_rank": 180,
         "rationale": "LangChain 牌组现有题多为 LangChain Python API 细节，LangGraph 图编排归属该牌组还是 04-智能体 待拍板，默认停用。"
       }
     }
   ],
   "created_at": "2026-12-28 21:00:00",
-  "updated_at": "2026-12-28 21:00:00"
+  "updated_at": "2026-12-30 17:45:00"
 }

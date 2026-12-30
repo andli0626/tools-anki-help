@@ -21,15 +21,69 @@ use rusqlite::{params, Connection, OpenFlags};
 use serde::Serialize;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
 
 const LOG_ACTION: &str = "笔记体检压缩";
 
 static OPT_LOCK: Mutex<()> = Mutex::new(());
 static OPT_CANCEL: AtomicBool = AtomicBool::new(false);
+/// 仅由 Tauri 命令 `optimize_compress` 在执行期间置位：实时监测 Anki 是否被用户重新打开。
+/// 单元测试不启用（测试机上 Anki 正在运行时会误判）。
+static WATCH_ANKI: AtomicBool = AtomicBool::new(false);
+/// 本次压缩过程中检测到 Anki 被重新打开（用户手动启动）。
+static ANKI_REOPENED: AtomicBool = AtomicBool::new(false);
+/// 多线程调用点（附件压缩）对 `is_anki_running()` 的全局探测节流时间戳（毫秒）。
+static LAST_ANKI_POLL_MS: AtomicU64 = AtomicU64::new(0);
+
+fn wall_clock_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// 压缩期间若 Anki 被重新打开，立即把 `cancel` 置位并返回 true（调用方应尽快停止后续步骤）。
+/// 只在 `optimize_compress` 命令执行期间生效；`throttle` 为 true 时全局限流约 1 秒探测一次，
+/// 供附件压缩多线程 worker 与清理循环高频调用。
+pub(crate) fn stop_if_anki_reopened(cancel: &AtomicBool, throttle: bool) -> bool {
+    if !WATCH_ANKI.load(Ordering::Relaxed) {
+        return false;
+    }
+    if ANKI_REOPENED.load(Ordering::Acquire) {
+        cancel.store(true, Ordering::SeqCst);
+        return true;
+    }
+    if throttle {
+        let now = wall_clock_ms();
+        let last = LAST_ANKI_POLL_MS.load(Ordering::Relaxed);
+        if now.saturating_sub(last) < 1000 {
+            return false;
+        }
+        if LAST_ANKI_POLL_MS
+            .compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed)
+            .is_err()
+        {
+            return false;
+        }
+    }
+    if is_anki_running() {
+        ANKI_REOPENED.store(true, Ordering::Release);
+        cancel.store(true, Ordering::SeqCst);
+        return true;
+    }
+    false
+}
+
+/// 确保压缩任务结束时一定关闭 Anki 监测（含提前报错 / panic 展开路径）。
+struct WatchAnkiGuard;
+impl Drop for WatchAnkiGuard {
+    fn drop(&mut self) {
+        WATCH_ANKI.store(false, Ordering::SeqCst);
+    }
+}
 
 pub(crate) fn lock() -> MutexGuard<'static, ()> {
     OPT_LOCK.lock().unwrap_or_else(|e| e.into_inner())
@@ -512,6 +566,8 @@ pub struct CompressResult {
     pub merge_groups: usize,
     pub backup: String,
     pub reopened: bool,
+    /// 压缩期间 Anki 被用户重新打开：已提前停止剩余步骤，避免与 Anki 争抢集合数据库。
+    pub anki_reopened: bool,
     pub notes_changed: u64,
     pub notes_raw_before: u64,
     pub notes_raw_after: u64,
@@ -595,7 +651,19 @@ pub fn compress_full_impl(
         }
     }
 
-    on_progress("db", 0, 1, 0, "");
+    if WATCH_ANKI.load(Ordering::Relaxed) {
+        ANKI_REOPENED.store(false, Ordering::SeqCst);
+        LAST_ANKI_POLL_MS.store(0, Ordering::Relaxed);
+    }
+    // 进度回调包装：附件压缩阶段（rayon 多线程、节流回调）也会顺带探测 Anki 是否被重新打开
+    let progress = |phase: &str, done: u64, total: u64, saved: u64, current: &str| {
+        stop_if_anki_reopened(cancel, true);
+        on_progress(phase, done, total, saved, current);
+    };
+    progress("db", 0, 1, 0, "");
+    if stop_if_anki_reopened(cancel, false) {
+        return Err("检测到 Anki 被重新打开，已中止（尚未改动集合数据）".into());
+    }
     fold_wal_impl(db)?;
     let (dest, _bsize) = optimize_backup(db, backup_root)?;
     let mut result = CompressResult {
@@ -604,6 +672,12 @@ pub fn compress_full_impl(
         ..Default::default()
     };
     let backup_note = dest.display().to_string();
+    // 备份期间用户可能已经把 Anki 重新打开：还没动过集合数据，直接中止最安全
+    if stop_if_anki_reopened(cancel, false) {
+        return Err(format!(
+            "检测到 Anki 被重新打开，已中止（尚未改动集合数据；备份在 {backup_note}）"
+        ));
+    }
 
     let conn = open_live(db)?;
     if !integrity_ok(&conn)? {
@@ -641,7 +715,7 @@ pub fn compress_full_impl(
         }
     }
     if opts.cleanup.any_db() || opts.extract_inline_media {
-        on_progress("cleanup", 0, 1, 0, "");
+        progress("cleanup", 0, 1, 0, "");
         if opts.cleanup.any_db() {
             let cr = cleanup::run_db_cleanup(&conn, &opts.cleanup, chrono::Local::now().timestamp())?;
             result.cleanup = cr;
@@ -651,16 +725,16 @@ pub fn compress_full_impl(
             result.inline_media = ir;
         }
         let saved = result.cleanup.db_bytes_estimate.saturating_add(result.inline_media.db_shrink_bytes);
-        on_progress("cleanup", 1, 1, saved, "");
+        progress("cleanup", 1, 1, saved, "");
     }
     if opts.compress_notes {
-        on_progress("content", 0, 1, 0, "");
+        progress("content", 0, 1, 0, "");
         let cst = content::compress_notes_in(&conn, chrono::Local::now().timestamp())?;
         result.notes_changed = cst.changed_notes;
         result.notes_raw_before = cst.raw_before;
         result.notes_raw_after = cst.raw_after;
         result.notes_saved = cst.saved;
-        on_progress("content", 1, 1, cst.saved, "");
+        progress("content", 1, 1, cst.saved, "");
     }
     let now_ms = chrono::Local::now().timestamp_millis();
     conn.execute(
@@ -670,6 +744,13 @@ pub fn compress_full_impl(
     .map_err(|e| format!("抬升 scm 失败：{e}"))?;
     drop(conn);
 
+    // 数据库已改完并释放连接：若期间 Anki 被重新打开，不再抢着 VACUUM / 压缩附件 / 清理附件
+    if stop_if_anki_reopened(cancel, false) {
+        result.anki_reopened = true;
+        result.after = fs::metadata(db).map(|m| m.len()).unwrap_or(result.before);
+        result.freed = result.before.saturating_sub(result.after);
+        return Ok(result);
+    }
     {
         let conn = open_live(db)?;
         conn.execute_batch("PRAGMA journal_mode=DELETE; VACUUM;")
@@ -682,33 +763,46 @@ pub fn compress_full_impl(
     }
     result.after = fs::metadata(db).map(|m| m.len()).unwrap_or(result.before);
     result.freed = result.before.saturating_sub(result.after);
-    on_progress("db", 1, 1, result.notes_saved, "");
+    progress("db", 1, 1, result.notes_saved, "");
 
     if opts.compress_media {
-        let mstats = media_compress::compress_media_dir(
-            &media_dir,
-            Some(&dest),
-            &opts.media,
-            cancel,
-            &|done, total, saved, current| on_progress("media", done, total, saved, current),
-        )
-        .map_err(|e| format!("数据库已压缩（备份在 {backup_note}），但附件压缩启动失败：{e}"))?;
-        result.media = mstats;
+        if stop_if_anki_reopened(cancel, false) {
+            result.anki_reopened = true;
+        } else {
+            let mstats = media_compress::compress_media_dir(
+                &media_dir,
+                Some(&dest),
+                &opts.media,
+                cancel,
+                &|done, total, saved, current| progress("media", done, total, saved, current),
+            )
+            .map_err(|e| format!("数据库已压缩（备份在 {backup_note}），但附件压缩启动失败：{e}"))?;
+            result.media = mstats;
+        }
     }
-    if opts.cleanup.unused_media || opts.cleanup.png_to_webp {
-        let conn2 = open_live(db)?;
-        let prev = std::mem::take(&mut result.cleanup);
-        let cr = cleanup::run_media_cleanup(
-            &conn2,
-            &media_dir,
-            Some(&dest),
-            &opts.cleanup,
-            opts.media.quality,
-            cancel,
-            prev,
-        )?;
-        result.cleanup = cr;
-        drop(conn2);
+    if (opts.cleanup.unused_media || opts.cleanup.png_to_webp) && !result.anki_reopened {
+        // 附件清理会在整个 PNG→WebP / 未引用清理期间一直持有在线集合连接：
+        // 若此时 Anki 被重新打开（或正在同步），必须先放手，否则 Anki 全量同步后无法打开集合（CollectionNotOpen）。
+        if stop_if_anki_reopened(cancel, false) {
+            result.anki_reopened = true;
+        } else {
+            let conn2 = open_live(db)?;
+            let prev = std::mem::take(&mut result.cleanup);
+            let cr = cleanup::run_media_cleanup(
+                &conn2,
+                &media_dir,
+                Some(&dest),
+                &opts.cleanup,
+                opts.media.quality,
+                cancel,
+                prev,
+            )?;
+            result.cleanup = cr;
+            drop(conn2);
+        }
+    }
+    if ANKI_REOPENED.load(Ordering::Acquire) {
+        result.anki_reopened = true;
     }
     Ok(result)
 }
@@ -1003,9 +1097,14 @@ pub async fn optimize_compress(
     };
     let opts_for_log = opts.clone();
     OPT_CANCEL.store(false, Ordering::SeqCst);
+    ANKI_REOPENED.store(false, Ordering::SeqCst);
+    LAST_ANKI_POLL_MS.store(0, Ordering::Relaxed);
     let progress_app = app.clone();
     let res = tauri::async_runtime::spawn_blocking(move || -> Result<CompressResult, String> {
         let _g = lock();
+        // 压缩期间实时监测「Anki 被重新打开」：发现后立即取消剩余长耗时步骤并释放集合连接
+        WATCH_ANKI.store(true, Ordering::SeqCst);
+        let _watch = WatchAnkiGuard;
         let db = collection::collection_path()?;
         let root = anki::backup_root();
         let was_running = ensure_closed_for_write()?;
@@ -1022,7 +1121,8 @@ pub async fn optimize_compress(
             );
         });
         invalidate_opt_caches();
-        let reopened = if was_running { reopen_anki() } else { false };
+        // 用户已经自己把 Anki 重新打开时不再重复拉起（避免抢焦点 / 双实例等待）
+        let reopened = if was_running && !is_anki_running() { reopen_anki() } else { false };
         r.map(|mut x| {
             x.reopened = reopened;
             x
@@ -1067,7 +1167,9 @@ pub async fn optimize_compress(
                     human_bytes(r.notes_saved),
                     r.media.replaced,
                     human_bytes(r.media.saved),
-                    if r.media.canceled || r.inline_media.canceled || r.cleanup.media_canceled {
+                    if r.anki_reopened {
+                        "（检测到 Anki 被重新打开，已提前停止；剩余项请关闭 Anki 后重试）"
+                    } else if r.media.canceled || r.inline_media.canceled || r.cleanup.media_canceled {
                         "（已取消，部分完成）"
                     } else {
                         ""

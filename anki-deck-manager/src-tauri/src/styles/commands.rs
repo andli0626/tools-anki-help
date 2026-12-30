@@ -17,7 +17,7 @@ use crate::styles::assets;
 use chrono::TimeZone;
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 pub(crate) fn effective_default(settings: &anki::AppSettings) -> (String, &'static str) {
     if let Some(id) = settings.default_style_asset_id.as_deref() {
@@ -28,13 +28,31 @@ pub(crate) fn effective_default(settings: &anki::AppSettings) -> (String, &'stat
     (assets::default_id().to_string(), "manifest")
 }
 
-fn saved_params(settings: &anki::AppSettings, asset_id: &str) -> TweakParams {
+fn saved_doc(settings: &anki::AppSettings, asset_id: &str) -> TweakDoc {
     settings
         .style_tweaks
         .get(asset_id)
         .map(tweak::doc_from_value)
-        .map(|d| d.params)
         .unwrap_or_default()
+}
+
+fn saved_params(settings: &anki::AppSettings, asset_id: &str) -> TweakParams {
+    saved_doc(settings, asset_id).params
+}
+
+fn saved_kind_params(settings: &anki::AppSettings, asset_id: &str) -> BTreeMap<String, TweakParams> {
+    saved_doc(settings, asset_id).kind_params
+}
+
+/// 解析单题型参数：显式传入 JSON 对象（含 `{}`）时按传入值；未传或为 null 时读取已保存值。
+fn resolve_kind_params(asset_id: &str, kind_params: Option<&Value>) -> Result<BTreeMap<String, TweakParams>, String> {
+    match kind_params {
+        Some(v) if v.is_object() => tweak::normalize_kind_map(v),
+        _ => {
+            let settings = anki::load_settings();
+            Ok(saved_kind_params(&settings, asset_id))
+        }
+    }
 }
 
 fn resolve_params(asset_id: &str, params: Option<&Value>) -> Result<(TweakParams, TweakDocOption), String> {
@@ -58,6 +76,7 @@ enum TweakDocOption {
 pub struct TweakView {
     asset_id: String,
     params: TweakParams,
+    kind_params: BTreeMap<String, TweakParams>,
     defaults: Value,
     updated_at: Option<String>,
     rendered: RenderedCss,
@@ -68,16 +87,13 @@ pub struct TweakView {
 fn tweak_view(asset_id: &str) -> Result<TweakView, String> {
     let base = assets::base_css(asset_id)?;
     let settings = anki::load_settings();
-    let doc = settings
-        .style_tweaks
-        .get(asset_id)
-        .map(tweak::doc_from_value)
-        .unwrap_or_default();
+    let doc = saved_doc(&settings, asset_id);
     let compat_on = compat::applies_to(&settings, asset_id);
-    let rendered = tweak::render_effective(asset_id, base, &doc.params, compat_on);
+    let rendered = tweak::render_effective_with_kinds(asset_id, base, &doc.params, &doc.kind_params, compat_on);
     Ok(TweakView {
         asset_id: asset_id.to_string(),
         params: doc.params,
+        kind_params: doc.kind_params,
         defaults: tweak::defaults_json(),
         updated_at: doc.updated_at,
         rendered,
@@ -99,7 +115,12 @@ pub fn style_catalog() -> Result<Value, String> {
             let d = tweak::doc_from_value(v);
             (
                 k.clone(),
-                json!({ "params": d.params, "updatedAt": d.updated_at, "customized": !d.params.is_empty() }),
+                json!({
+                    "params": d.params,
+                    "kindParams": d.kind_params,
+                    "updatedAt": d.updated_at,
+                    "customized": !d.params.is_empty() || !d.kind_params.is_empty(),
+                }),
             )
         })
         .collect::<serde_json::Map<String, Value>>()
@@ -174,23 +195,21 @@ pub fn style_set_default_asset(asset_id: String) -> Result<Value, String> {
 // ---------------------------------------------------------------- 渲染与微调
 
 #[tauri::command]
-pub fn style_read_css(asset_id: String, params: Option<Value>) -> Result<RenderedCss, String> {
+pub fn style_read_css(
+    asset_id: String,
+    params: Option<Value>,
+    kind_params: Option<Value>,
+) -> Result<RenderedCss, String> {
     assets::get(&asset_id)?;
     let base = assets::base_css(&asset_id)?;
-    match params {
-        Some(v) if !v.is_null() => {
-            let p = tweak::normalize(&v)?;
-            let settings = anki::load_settings();
-            let compat_on = compat::applies_to(&settings, &asset_id);
-            Ok(tweak::render_effective(&asset_id, base, &p, compat_on))
-        }
-        _ => {
-            let settings = anki::load_settings();
-            let p = saved_params(&settings, &asset_id);
-            let compat_on = compat::applies_to(&settings, &asset_id);
-            Ok(tweak::render_effective(&asset_id, base, &p, compat_on))
-        }
-    }
+    let settings = anki::load_settings();
+    let compat_on = compat::applies_to(&settings, &asset_id);
+    let p = match params.as_ref().filter(|v| !v.is_null()) {
+        Some(v) => tweak::normalize(v)?,
+        None => saved_params(&settings, &asset_id),
+    };
+    let kp = resolve_kind_params(&asset_id, kind_params.as_ref())?;
+    Ok(tweak::render_effective_with_kinds(&asset_id, base, &p, &kp, compat_on))
 }
 
 #[tauri::command]
@@ -200,12 +219,18 @@ pub fn style_get_tweak(asset_id: String) -> Result<TweakView, String> {
 }
 
 #[tauri::command]
-pub fn style_set_tweak(asset_id: String, params: Value) -> Result<TweakView, String> {
+pub fn style_set_tweak(asset_id: String, params: Value, kind_params: Option<Value>) -> Result<TweakView, String> {
     assets::get(&asset_id)?;
     let p = tweak::normalize(&params)?;
     let mut settings = anki::load_settings();
+    // 未显式传 kindParams 时保留已有单题型配置（旧调用方只改全局微调不会误清）。
+    let kp = match kind_params.as_ref().filter(|v| !v.is_null()) {
+        Some(v) => tweak::normalize_kind_map(v)?,
+        None => saved_kind_params(&settings, &asset_id),
+    };
     let doc = TweakDoc {
         params: p,
+        kind_params: kp,
         updated_at: Some(apply::now_string()),
     };
     settings
@@ -238,7 +263,8 @@ pub(crate) fn inventory_inner() -> Result<Value, String> {
     let (eff, src) = effective_default(&settings);
     let base = assets::base_css(&eff)?;
     let tparams = saved_params(&settings, &eff);
-    let rendered = tweak::render_effective(&eff, base, &tparams, compat::applies_to(&settings, &eff));
+    let kparams = saved_kind_params(&settings, &eff);
+    let rendered = tweak::render_effective_with_kinds(&eff, base, &tparams, &kparams, compat::applies_to(&settings, &eff));
     let target_css = rendered.css.as_str();
     let snap = collection::snapshot()?;
     let types = scope::load_type_infos(&snap.conn)?;
@@ -466,9 +492,10 @@ pub(crate) fn simulate_inner(asset_id: String, params: Option<Value>, scope: Opt
     let asset = assets::get(&asset_id)?;
     let base = assets::base_css(&asset_id)?;
     let (tparams, _src) = resolve_params(&asset_id, params.as_ref())?;
+    let kparams = resolve_kind_params(&asset_id, None)?;
     let settings0 = anki::load_settings();
     let compat_on = compat::applies_to(&settings0, &asset_id);
-    let rendered = tweak::render_effective(&asset_id, base, &tparams, compat_on);
+    let rendered = tweak::render_effective_with_kinds(&asset_id, base, &tparams, &kparams, compat_on);
     let scope_req = scope.unwrap_or_else(ScopeReq::all);
     let snap = collection::snapshot()?;
     let types = scope::load_type_infos(&snap.conn)?;
@@ -702,8 +729,9 @@ pub async fn style_real_card_sample(
     assets::get(&asset_id)?;
     let base = assets::base_css(&asset_id)?;
     let (tp, _s) = resolve_params(&asset_id, params.as_ref())?;
+    let kp = resolve_kind_params(&asset_id, None)?;
     let settings_s = anki::load_settings();
-    let rendered = tweak::render_effective(&asset_id, base, &tp, compat::applies_to(&settings_s, &asset_id));
+    let rendered = tweak::render_effective_with_kinds(&asset_id, base, &tp, &kp, compat::applies_to(&settings_s, &asset_id));
 
     // 1) 快照里找一个有卡片的 paper-sheet 类型作为默认抽样对象，并用 SQL 直接 LIMIT 1 抽一张样卡 ID
     //    （旧实现用 findCards 把该类型全部卡片 ID 拉回来再取第一张，大类型会传输数万 ID）。
@@ -782,6 +810,130 @@ pub async fn style_real_card_sample(
         "tweakOverridden": rendered.overridden,
         "templateOk": t.has_sheet_template,
         "note": "来自 AnkiConnect cardsInfo 的真实卡片题面/答案（未替换当前样式）",
+    }))
+}
+
+// ---------------------------------------------------------------- 按题型抽样真实卡片（只读）
+
+/// 去掉 AnkiConnect 返回片段里内嵌的 `<style>` 与 `<script>`，避免预览样式重复或与外层注入冲突。
+fn clean_card_fragment(html: &str) -> String {
+    static STYLE_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    static SCRIPT_RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let style_re = STYLE_RE.get_or_init(|| regex::Regex::new(r"(?is)<style\b[^>]*>.*?</style>").unwrap());
+    let script_re = SCRIPT_RE.get_or_init(|| regex::Regex::new(r"(?is)<script\b[^>]*>.*?</script>").unwrap());
+    let s = style_re.replace_all(html, "");
+    script_re.replace_all(&s, "").to_string()
+}
+
+fn kind_search_queries(kind: &str) -> Vec<(&'static str, bool)> {
+    // (Anki 搜索式, 是否天然带该题型标记)
+    match kind {
+        "qa" => vec![("\"typetag type-qa\"", true)],
+        "mcq" => vec![("\"typetag type-mcq\"", true)],
+        "judge" => vec![("\"typetag type-judge\"", true)],
+        "cloze" => vec![("\"typetag type-cloze\"", true), ("\"{{c1::\"", false)],
+        "code" => vec![("\"typetag type-code\"", true)],
+        // 库内暂无 type-rich 时，回退到真实富内容笔记（表格 / 小标题），由前端预览作用域标记为 rich。
+        "rich" => vec![("\"typetag type-rich\"", true), ("\"<table\"", false), ("\"<h3\"", false)],
+        _ => vec![],
+    }
+}
+
+/// 从候选卡片 ID 里挑 1 个未排除的样本：按全列表均匀取位，避免总抽到同一个笔记类型。
+fn pick_diverse_id(ids: &[i64], exclude: &[i64]) -> Option<i64> {
+    if ids.is_empty() {
+        return None;
+    }
+    let n = ids.len();
+    for step in 0..12usize {
+        let idx = ((n.saturating_sub(1)) * step) / 11;
+        let id = ids[idx];
+        if !exclude.contains(&id) {
+            return Some(id);
+        }
+    }
+    ids.iter().copied().find(|id| !exclude.contains(id))
+}
+
+/// 按题型从 Anki 抽取真实笔记（默认 6 类各 1 张，单次 cardsInfo 最多 6 个 ID）。
+/// 只读接口：不修改卡片、笔记类型或样式。
+#[tauri::command]
+pub async fn style_kind_card_samples(
+    kind: Option<String>,
+    exclude_ids: Option<Vec<i64>>,
+) -> Result<Value, String> {
+    let requested: Vec<&str> = match kind.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(k) if tweak::is_kind_id(k) => vec![k],
+        Some(k) => return Err(format!("不支持的题型标识：{k}")),
+        None => tweak::KIND_IDS.to_vec(),
+    };
+    let exclude = exclude_ids.unwrap_or_default();
+    let mut chosen: Vec<(String, i64, bool)> = Vec::new();
+    let mut missing: Vec<String> = Vec::new();
+    for k in requested {
+        let mut picked: Option<(i64, bool)> = None;
+        for (query, tagged) in kind_search_queries(k) {
+            let v = anki::ac("findCards", json!({ "query": query })).await?;
+            let ids: Vec<i64> = v
+                .as_array()
+                .map(|arr| arr.iter().filter_map(Value::as_i64).collect())
+                .unwrap_or_default();
+            if let Some(id) = pick_diverse_id(&ids, &exclude) {
+                picked = Some((id, tagged));
+                break;
+            }
+        }
+        match picked {
+            Some((id, tagged)) => chosen.push((k.to_string(), id, tagged)),
+            None => missing.push(k.to_string()),
+        }
+    }
+    if chosen.is_empty() {
+        return Ok(json!({
+            "ankiOnline": true,
+            "samples": {},
+            "missingKinds": missing,
+            "sampledAt": apply::now_string(),
+        }));
+    }
+    let card_ids: Vec<i64> = chosen.iter().map(|(_, id, _)| *id).collect();
+    let info = anki::ac("cardsInfo", json!({ "cards": card_ids })).await?;
+    let arr = info.as_array().cloned().unwrap_or_default();
+    let mut samples = serde_json::Map::new();
+    for (k, cid, tagged) in &chosen {
+        let Some(card) = arr
+            .iter()
+            .find(|c| c.get("cardId").and_then(Value::as_i64) == Some(*cid))
+        else { continue };
+        let question = inline_media(&clean_card_fragment(card.get("question").and_then(Value::as_str).unwrap_or(""))).await;
+        let answer = inline_media(&clean_card_fragment(card.get("answer").and_then(Value::as_str).unwrap_or(""))).await;
+        let before_css = card.get("css").and_then(Value::as_str).unwrap_or("").to_string();
+        let model = card.get("modelName").and_then(Value::as_str).unwrap_or("").to_string();
+        let deck = card.get("deckName").and_then(Value::as_str).unwrap_or("").to_string();
+        let note = if *tagged {
+            format!("真实笔记 · 来自卡片 #{cid}")
+        } else if k.as_str() == "rich" {
+            format!("真实富内容笔记 · 预览已标记为「综合排版」作用域（库内暂无 type-rich 徽标）")
+        } else {
+            format!("真实笔记（按 Anki 原生挖空识别）· 来自卡片 #{cid}")
+        };
+        samples.insert(k.clone(), json!({
+            "kind": k,
+            "cardId": cid,
+            "notetype": model,
+            "deckName": deck,
+            "tagged": tagged,
+            "question": question,
+            "answer": answer,
+            "beforeCss": before_css,
+            "note": note,
+        }));
+    }
+    Ok(json!({
+        "ankiOnline": true,
+        "samples": Value::Object(samples),
+        "missingKinds": missing,
+        "sampledAt": apply::now_string(),
     }))
 }
 
@@ -879,7 +1031,8 @@ pub fn style_tweak_fingerprint(asset_id: String, params: Option<Value>) -> Resul
     let base = assets::base_css(&asset_id)?;
     let (p, _s) = resolve_params(&asset_id, params.as_ref())?;
     let settings = anki::load_settings();
-    let r = tweak::render_effective(&asset_id, base, &p, compat::applies_to(&settings, &asset_id));
+    let kp = saved_kind_params(&settings, &asset_id);
+    let r = tweak::render_effective_with_kinds(&asset_id, base, &p, &kp, compat::applies_to(&settings, &asset_id));
     Ok(json!({
         "md5": r.md5, "sha1_8": r.sha1_8, "chars": r.chars, "overridden": r.overridden,
         "compat": r.compat, "compatVersion": r.compat_version, "compatChars": r.compat_chars,
@@ -901,7 +1054,8 @@ pub(crate) fn audit_inner() -> Result<Value, String> {
     let (eff, _src) = effective_default(&settings);
     let base = assets::base_css(&eff)?;
     let tparams = saved_params(&settings, &eff);
-    let rendered = tweak::render_effective(&eff, base, &tparams, compat::applies_to(&settings, &eff));
+    let kparams = saved_kind_params(&settings, &eff);
+    let rendered = tweak::render_effective_with_kinds(&eff, base, &tparams, &kparams, compat::applies_to(&settings, &eff));
     let target_css = rendered.css.as_str();
     // 只开一次快照：干跑 plans 与五桶统计共用同一份 types / scope / scm（旧实现各开一次快照重复加载）。
     let snap = collection::snapshot()?;
@@ -1140,6 +1294,7 @@ mod tests {
         let req = ApplyReq {
             asset_id: asset.clone(),
             tweak: serde_json::json!({}),
+            kind_tweaks: None,
             scope: scope.clone(),
             sync_after: true,
             allow_template_risk: true,

@@ -983,7 +983,7 @@ pub(crate) fn write_log(action: &str, scope: &str, count: i64, result: &str) {
     }
 }
 
-fn backup_dir() -> Result<PathBuf, String> {
+pub(crate) fn backup_dir() -> Result<PathBuf, String> {
     let src = collection::collection_path()?;
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
     let root = backup_root();

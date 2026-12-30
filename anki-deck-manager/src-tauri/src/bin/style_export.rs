@@ -111,6 +111,8 @@ struct BundleOut {
     tweak_updated_at: Option<String>,
     tweak_customized: bool,
     tweak_params: tweak::TweakParams,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    kind_params: std::collections::BTreeMap<String, tweak::TweakParams>,
     base: DigestOut,
     effective: EffectiveOut,
 }
@@ -135,6 +137,7 @@ struct LoadedSettings {
     loaded: bool,
     default_asset: Option<String>,
     tweak_params: Option<Value>,
+    kind_params: std::collections::BTreeMap<String, tweak::TweakParams>,
     tweak_updated_at: Option<String>,
 }
 
@@ -150,6 +153,7 @@ fn load_settings(path_opt: Option<&str>) -> Result<LoadedSettings, String> {
         loaded: false,
         default_asset: None,
         tweak_params: None,
+        kind_params: std::collections::BTreeMap::new(),
         tweak_updated_at: None,
     };
     if !path.exists() {
@@ -170,6 +174,7 @@ fn load_settings(path_opt: Option<&str>) -> Result<LoadedSettings, String> {
             .and_then(Value::as_str)
             .map(str::to_string),
         tweak_params: None,
+        kind_params: std::collections::BTreeMap::new(),
         tweak_updated_at: None,
     })
 }
@@ -186,6 +191,7 @@ fn read_tweak(settings: &mut LoadedSettings, asset_id: &str) -> Result<(), Strin
     if let Some(doc_val) = v.get("style_tweaks").and_then(|t| t.get(asset_id)) {
         let doc = tweak::doc_from_value(doc_val);
         settings.tweak_updated_at = doc.updated_at;
+        settings.kind_params = doc.kind_params;
         // 用规范化后的稀疏参数（与界面保存/渲染同口径）
         if let Ok(normalized) = serde_json::to_value(&doc.params) {
             settings.tweak_params = Some(normalized);
@@ -219,9 +225,10 @@ fn build_bundle(asset_id: &str, settings: &mut LoadedSettings, no_tweak: bool, c
         _ => tweak::TweakParams::default(),
     };
     // `--compat`：追加历史兼容层（有效样式 = 基础 + 微调 + 历史兼容层），供历史笔记回归脚本取“一键替换将写入的 CSS”
-    let rendered = tweak::render_effective(asset_id, base_css, &params, compat);
+    let kind_params = if no_tweak { std::collections::BTreeMap::new() } else { settings.kind_params.clone() };
+    let rendered = tweak::render_effective_with_kinds(asset_id, base_css, &params, &kind_params, compat);
     let (base_chars, base_bytes) = hash::size_info(base_css);
-    let tweak_customized = !no_tweak && params != tweak::TweakParams::default();
+    let tweak_customized = !no_tweak && (params != tweak::TweakParams::default() || !kind_params.is_empty());
     Ok(BundleOut {
         schema: 1,
         asset_id: asset_id.to_string(),
@@ -256,6 +263,7 @@ fn build_bundle(asset_id: &str, settings: &mut LoadedSettings, no_tweak: bool, c
         },
         tweak_customized,
         tweak_params: params,
+        kind_params,
         base: DigestOut {
             md5: hash::md5_hex(base_css.as_bytes()),
             sha1_8: hash::sha1_8(base_css.as_bytes()),
@@ -449,6 +457,7 @@ mod tests {
             loaded: false,
             default_asset: None,
             tweak_params: None,
+            kind_params: std::collections::BTreeMap::new(),
             tweak_updated_at: None,
         });
         assert!(build_bundle("no-such-asset", &mut s, false, false).is_err());

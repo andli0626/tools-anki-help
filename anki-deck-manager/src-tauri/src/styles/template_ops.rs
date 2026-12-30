@@ -240,14 +240,13 @@ pub fn current_target() -> Result<(String, String, String), String> {
         .map(|s| s.to_string())
         .unwrap_or_else(|| assets::default_id().to_string());
     let base = assets::base_css(&asset_id)?;
-    let params = settings
+    let doc = settings
         .style_tweaks
         .get(&asset_id)
         .map(tweak::doc_from_value)
-        .map(|d| d.params)
         .unwrap_or_default();
     let compat_on = crate::styles::compat::applies_to(&settings, &asset_id);
-    let rendered = tweak::render_effective(&asset_id, base, &params, compat_on);
+    let rendered = tweak::render_effective_with_kinds(&asset_id, base, &doc.params, &doc.kind_params, compat_on);
     Ok((asset_id, rendered.css, rendered.md5))
 }
 
@@ -865,6 +864,7 @@ mod tests {
         let req = crate::styles::apply::ApplyReq {
             asset_id: "paper-sheet-v2".into(),
             tweak: tweak_val,
+            kind_tweaks: None,
             scope: None,
             sync_after: true,
             allow_template_risk: false,

@@ -409,7 +409,7 @@ pub fn preview_inline_media(conn: &Connection, media_dir: &Path) -> Result<Inlin
 }
 
 fn is_canceled(cancel: &AtomicBool) -> bool {
-    cancel.load(Ordering::SeqCst)
+    cancel.load(Ordering::SeqCst) || super::stop_if_anki_reopened(cancel, true)
 }
 
 /// 执行内联附件外置：先原子写附件，再单事务分批改写笔记；失败/取消回滚并清理本次新建文件。

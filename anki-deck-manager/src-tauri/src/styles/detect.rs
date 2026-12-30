@@ -15,6 +15,8 @@ use regex::Regex;
 
 /// 微调覆盖层起始注释（由 `tweak::override_css` 生成，字节固定）。
 pub const TWEAK_BANNER_PREFIX: &str = "/* ===== AnkiHub 样式微调层";
+/// 单题型覆盖层起始注释（由 `tweak::kind_override_css` 生成；追加在全局微调层之后）。
+pub const KIND_BANNER_PREFIX: &str = "/* ===== AnkiHub 题型微调层";
 
 /// paper-sheet 家族判定：模板含 `sheet` 容器即视为家族成员；
 /// 否则名称含 `paper-sheet` 字样的也按家族处理（兼容历史命名约定）。
@@ -100,7 +102,13 @@ pub fn css_profile(css: &str) -> CssProfile {
             return CssProfile { asset: Some(a.id.clone()), variant: CssVariant::Base };
         }
     }
-    if let Some(idx) = css.rfind(TWEAK_BANNER_PREFIX) {
+    let banner_idx = match (css.find(TWEAK_BANNER_PREFIX), css.find(KIND_BANNER_PREFIX)) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), None) => Some(a),
+        (None, Some(b)) => Some(b),
+        (None, None) => None,
+    };
+    if let Some(idx) = banner_idx {
         let prefix = css[..idx].trim_end();
         let prefix_md5 = hash::md5_hex(prefix.as_bytes());
         for a in &assets::manifest().assets {
@@ -339,6 +347,13 @@ mod tests {
         let old = tweak::render("paper-sheet-v2", base, &p2);
         assert_eq!(css_profile(&old.css).variant, CssVariant::Tweak);
         assert_ne!(old.md5, rendered.md5);
+        // 仅有单题型覆盖层（无全局微调层）时同样识别为对应基础资产的 Tweak
+        let mut kp = std::collections::BTreeMap::new();
+        kp.insert("mcq".to_string(), p2.clone());
+        let kind_only = tweak::render_effective_with_kinds("paper-sheet-v2", base, &TweakParams::default(), &kp, false);
+        assert!(kind_only.kind_layers == 1);
+        assert_eq!(css_profile(&kind_only.css).variant, CssVariant::Tweak);
+        assert_eq!(css_profile(&kind_only.css).asset.as_deref(), Some("paper-sheet-v2"));
     }
 
     #[test]

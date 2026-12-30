@@ -29,6 +29,9 @@ pub struct ApplyReq {
     /// 稀疏微调参数（camelCase 键，可空）
     #[serde(default)]
     pub tweak: Value,
+    /// 单题型覆盖参数表；未传时读取该资产已保存的 kindParams。
+    #[serde(default)]
+    pub kind_tweaks: Option<Value>,
     #[serde(default)]
     pub scope: Option<ScopeReq>,
     #[serde(default = "default_true")]
@@ -265,10 +268,19 @@ pub async fn execute(app: Option<&AppHandle>, req: &ApplyReq) -> Result<ApplyRes
     let base = assets::base_css(&asset.id)?;
     let params = tweak::normalize(&req.tweak)?;
     let settings0 = anki::load_settings();
+    let kind_params = match req.kind_tweaks.as_ref().filter(|v| !v.is_null()) {
+        Some(v) => tweak::normalize_kind_map(v)?,
+        None => settings0
+            .style_tweaks
+            .get(&asset.id)
+            .map(tweak::doc_from_value)
+            .map(|d| d.kind_params)
+            .unwrap_or_default(),
+    };
     let compat_enabled = req
         .compat_layer
         .unwrap_or_else(|| compat::applies_to(&settings0, &asset.id));
-    let rendered: RenderedCss = tweak::render_effective(&asset.id, base, &params, compat_enabled);
+    let rendered: RenderedCss = tweak::render_effective_with_kinds(&asset.id, base, &params, &kind_params, compat_enabled);
     let target_css = rendered.css.clone();
     let target_md5 = rendered.md5.clone();
     let target_sha1_8 = rendered.sha1_8.clone();
@@ -380,6 +392,7 @@ pub async fn execute(app: Option<&AppHandle>, req: &ApplyReq) -> Result<ApplyRes
         settings.default_style_asset_id = Some(asset.id.clone());
         let doc = tweak::TweakDoc {
             params: params.clone(),
+            kind_params: kind_params.clone(),
             updated_at: Some(applied_at.clone()),
         };
         settings
@@ -714,6 +727,7 @@ pub async fn execute(app: Option<&AppHandle>, req: &ApplyReq) -> Result<ApplyRes
         settings.default_style_asset_id = Some(asset.id.clone());
         let doc = tweak::TweakDoc {
             params: params.clone(),
+            kind_params: kind_params.clone(),
             updated_at: Some(applied_at.clone()),
         };
         settings

@@ -28,12 +28,18 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut db = String::new();
     let mut all_review = false;
+    let mut all_decks = false;
+    let mut rule_set_file = String::new();
+    let mut dump_entries = String::new();
     let mut out = String::new();
     let mut i = 0;
     while i < args.len() {
         match args[i].as_str() {
             "--db" => { db = args.get(i + 1).cloned().unwrap_or_default(); i += 2; }
             "--all-review" => { all_review = true; i += 1; }
+            "--all-decks" => { all_decks = true; i += 1; }
+            "--rule-set-file" => { rule_set_file = args.get(i + 1).cloned().unwrap_or_default(); i += 2; }
+            "--dump-entries" => { dump_entries = args.get(i + 1).cloned().unwrap_or_default(); i += 2; }
             "--out" => { out = args.get(i + 1).cloned().unwrap_or_default(); i += 2; }
             other => panic!("未知参数：{other}"),
         }
@@ -45,21 +51,41 @@ fn main() {
     std::env::set_var("ANKIHUB_SETTINGS_DIR", &iso);
     std::env::set_var("ANKIHUB_BACKUP_DIR", iso.join("backups"));
 
-    let mut rs = builtin_v3_rule_set();
+    let mut rs = if rule_set_file.is_empty() {
+        builtin_v3_rule_set()
+    } else {
+        let raw = std::fs::read_to_string(&rule_set_file).expect("读取规则方案失败");
+        let v: serde_json::Value = serde_json::from_str(&raw).expect("解析规则方案 JSON 失败");
+        if v.get("rule_set").map(|x| x.is_object()).unwrap_or(false) {
+            serde_json::from_value(v["rule_set"].clone()).expect("解析信封内 rule_set 失败")
+        } else {
+            serde_json::from_value(v).expect("反序列化 RuleSet 失败")
+        }
+    };
     if all_review {
         for r in rs.rules.iter_mut() { r.enabled = true; }
     }
-    validate_rule_set(&rs).expect("内置 v3 校验失败");
-    let req = PreviewRequest {
-        decks: vec![
+    validate_rule_set(&rs).expect("规则方案校验失败");
+    let conn = open_ro(&db);
+    let decks: Vec<String> = if all_decks {
+        let mut stmt = conn.prepare("SELECT name FROM decks").unwrap();
+        stmt.query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .filter_map(|r| r.ok())
+            .map(|s| s.replace('\u{1f}', "::"))
+            .collect()
+    } else {
+        vec![
             "AI全栈交付".into(), "AI全栈开发".into(), "AI智能体".into(), "业务专家".into(), "关注项目".into(),
             "开发基础".into(), "管个人".into(), "管团队".into(), "解决方案".into(),
-        ],
+        ]
+    };
+    let req = PreviewRequest {
+        decks,
         include_children: true,
         rule_set: rs,
         reclassify_history: true,
     };
-    let conn = open_ro(&db);
     let _ = load_field_names(&conn);
     let _ = load_note_types(&conn);
     let t0 = std::time::Instant::now();
@@ -95,6 +121,10 @@ fn main() {
     let tw = std::time::Instant::now();
     let warm = build_preview_on_conn_v2(&conn, &req_warm, &warm_ledger, &warm_cache, Vec::new(), "offline-pack", "offline-ver").expect("热预览失败");
     let warm_ms = tw.elapsed().as_millis();
+    if !dump_entries.is_empty() {
+        let rows: Vec<_> = core.entries.iter().map(|e| &e.row).collect();
+        std::fs::write(&dump_entries, serde_json::to_string(&rows).unwrap()).unwrap();
+    }
     let report = json!({
         "warm_elapsed_ms": warm_ms,
         "warm_ledger_skipped_notes": warm.summary.ledger_skipped_notes,
@@ -110,6 +140,9 @@ fn main() {
         "to_move_cards": s.to_move_cards,
         "auto_pool_notes": s.auto_pool_notes,
         "review_pool_notes": s.review_pool_notes,
+        "auto_demoted_notes": s.auto_demoted_notes,
+        "ledger_skipped_notes": s.ledger_skipped_notes,
+        "ledger_stale_rechecked_notes": s.ledger_stale_rechecked_notes,
         "protected_notes": s.protected_notes,
         "kept_notes": s.kept_notes,
         "kept_by_rule_notes": s.kept_by_rule_notes,

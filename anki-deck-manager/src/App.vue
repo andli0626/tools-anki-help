@@ -13,6 +13,8 @@ import OptimizePage from './OptimizePage.vue'
 import SyncServerPage from './SyncServerPage.vue'
 import ClassifyPage from './ClassifyPage.vue'
 import StylesPage from './StylesPage.vue'
+import AbnormalNotesPanel from './components/AbnormalNotesPanel.vue'
+import NoteBatchDeletePanel from './components/NoteBatchDeletePanel.vue'
 import { useAutoSyncAfterManage } from './syncSettings.js'
 import { useUiPrefs, setUiScale, stepUiScale, resetUiFont, SCALE_PRESETS, scaleText } from './uiPrefs'
 
@@ -1116,6 +1118,7 @@ const runLabel = computed(() => (run.value && ['分组变更', '牌组挂载', '
 
 const allDeckNames = computed(() => flatAll.value.map(r => r.full))
 const delCards = computed(() => decks.value.filter(d => delSel.value.has(d.full)).reduce((a, d) => a + d.total, 0))
+const delSelectedList = computed(() => [...delSel.value])
 
 // 刷新牌组要复制整库，重复触发毫无意义，还会把「读取失败」弹两次；
 // 单飞：同一时刻只跑一次，后来的调用直接复用这次结果。
@@ -3124,6 +3127,10 @@ onUnmounted(() => {
             </tbody>
           </table>
         </div>
+
+        <NoteBatchDeletePanel :decks="delSelectedList" @changed="refreshDecks" />
+
+        <AbnormalNotesPanel :decks="delSelectedList" @changed="refreshDecks" />
 
         <div class="exec-dock">
           <div class="exec-dock-info">

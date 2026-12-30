@@ -872,6 +872,50 @@ fn build_effective_job(job: &Job, req: &ExecuteRequest) -> Result<Job, String> {
     Ok(eff)
 }
 
+/// 汇总执行成功后将写入台账的标记：
+/// - 只为「用户批准且通过预检的迁移项」（`effective.entries`）写 `rule_moved`，摘要按实际执行后 new_did 计算；
+///   未批准/被取消/改目标为 __keep__ 的条目不会写入迁移台账。
+/// - 显式 `__keep__` 规则产生的 `rule_kept` 标记随方案版本写入（隐式保留引擎已不再产生该标记）；
+///   若某 nid 同时出现在本轮迁移标记里，以迁移结果为准。
+fn build_effective_ledger_marks(
+    job: &Job,
+    effective: &Job,
+    executed_card_pairs: &[(i64, i64, i64)], // (cid, nid, new_did)
+) -> Vec<LedgerMark> {
+    let mut eff_marks: Vec<LedgerMark> = Vec::new();
+    let orig_version: HashMap<i64, String> = job
+        .ledger_marks
+        .iter()
+        .filter(|m| m.kind == super::ledger::KIND_RULE_MOVED)
+        .map(|m| (m.nid, m.rule_set_version.clone()))
+        .collect();
+    let mut moved_cards_by_nid: HashMap<i64, Vec<(i64, i64)>> = HashMap::new();
+    for (cid, nid, new_did) in executed_card_pairs {
+        moved_cards_by_nid.entry(*nid).or_default().push((*cid, *new_did));
+    }
+    for e in &effective.entries {
+        let nid = e.row.nid;
+        let cards = moved_cards_by_nid.get(&nid).cloned().unwrap_or_default();
+        eff_marks.push(LedgerMark {
+            nid,
+            deck: e.row.target_deck.clone(),
+            kind: super::ledger::KIND_RULE_MOVED,
+            card_sig: super::ledger::card_sig(&cards),
+            rule_id: e.row.rule_id.clone(),
+            rule_set_version: orig_version.get(&nid).cloned().unwrap_or_default(),
+            locked: false,
+        });
+    }
+    for m in &job.ledger_marks {
+        if m.kind == super::ledger::KIND_RULE_KEPT
+            && !eff_marks.iter().any(|em| em.nid == m.nid)
+        {
+            eff_marks.push(m.clone());
+        }
+    }
+    eff_marks
+}
+
 async fn execute_inner(app: Option<&AppHandle>, req: ExecuteRequest) -> Result<RunRecord, String> {
     let job: Job = {
         let g = engine::jobs().lock().map_err(|e| e.to_string())?;
@@ -920,45 +964,10 @@ async fn execute_inner(app: Option<&AppHandle>, req: ExecuteRequest) -> Result<R
     .await
     .map_err(|e| e.to_string())??;
 
-    // 以预检后的实际卡片映射生成本轮台账标记：
-    // - 迁移行：使用目标 did 计算「执行后卡片摘要」，覆盖目标 or 规则原目标都一致
-    // - 保留行：沿用引擎的 rule_kept 标记
-    let mut eff_marks: Vec<LedgerMark> = Vec::new();
-    let orig_version: HashMap<i64, String> = job
-        .ledger_marks
-        .iter()
-        .filter(|m| m.kind == super::ledger::KIND_RULE_MOVED)
-        .map(|m| (m.nid, m.rule_set_version.clone()))
-        .collect();
-    let mut moved_cards_by_nid: HashMap<i64, Vec<(i64, i64)>> = HashMap::new();
-    for sc in &pre.snap_cards {
-        moved_cards_by_nid.entry(sc.nid).or_default().push((sc.cid, sc.new_did));
-    }
-    for e in &effective.entries {
-        let nid = e.row.nid;
-        let cards = moved_cards_by_nid.get(&nid).cloned().unwrap_or_default();
-        // 若用户逐条改到其他目标，原标记摘要不再适用；按实际 new_did 重新计算
-        let override_changed = req
-            .target_overrides
-            .get(&nid)
-            .map(|t| !t.trim().is_empty() && t.trim() != e.row.target_deck)
-            .unwrap_or(false);
-        let _ = override_changed;
-        eff_marks.push(LedgerMark {
-            nid,
-            deck: e.row.target_deck.clone(),
-            kind: super::ledger::KIND_RULE_MOVED,
-            card_sig: super::ledger::card_sig(&cards),
-            rule_id: e.row.rule_id.clone(),
-            rule_set_version: orig_version.get(&nid).cloned().unwrap_or_default(),
-            locked: false,
-        });
-    }
-    for m in &job.ledger_marks {
-        if m.kind == super::ledger::KIND_RULE_KEPT {
-            eff_marks.push(m.clone());
-        }
-    }
+    // 以预检后的实际卡片映射生成本轮台账标记（迁移行按实际 new_did 计算摘要）
+    let executed_card_pairs: Vec<(i64, i64, i64)> =
+        pre.snap_cards.iter().map(|sc| (sc.cid, sc.nid, sc.new_did)).collect();
+    let eff_marks = build_effective_ledger_marks(&job, &effective, &executed_card_pairs);
     let before_nids: Vec<i64> = eff_marks.iter().map(|m| m.nid).collect();
     let dir_l = run_dir.clone();
     emit_progress(app, "backup", 0, planned_cards, 0, "正在保存执行前台账行（用于回滚恢复）…");
@@ -1475,6 +1484,7 @@ mod tests {
                 chapter: String::new(),
                 cards: 1,
                 pool: "auto".into(),
+                demoted: false,
                 score: 0,
                 reason: String::new(),
                 other_rules: Vec::new(),
@@ -1517,6 +1527,37 @@ mod tests {
         assert!(err.contains("99") && err.contains("重新预览"), "错误应指出过期 nid 并要求重新预览: {err}");
         // 原始 job 不能被就地修改
         assert_eq!(job.entries[0].row.target_deck, "目标A");
+    }
+
+    #[test]
+    fn effective_ledger_marks_only_include_approved_moves_and_keep_version() {
+        let mut job = mk_job(&[1, 2, 3]);
+        job.ledger_marks = vec![
+            LedgerMark { nid: 1, deck: "目标A".into(), kind: super::ledger::KIND_RULE_MOVED.into(), card_sig: String::new(), rule_id: "r1".into(), rule_set_version: "v31:abc".into(), locked: false },
+            LedgerMark { nid: 2, deck: "目标B".into(), kind: super::ledger::KIND_RULE_MOVED.into(), card_sig: String::new(), rule_id: "r1".into(), rule_set_version: "v31:abc".into(), locked: false },
+            LedgerMark { nid: 3, deck: "目标A".into(), kind: super::ledger::KIND_RULE_MOVED.into(), card_sig: String::new(), rule_id: "r1".into(), rule_set_version: "v31:abc".into(), locked: false },
+            LedgerMark { nid: 4, deck: "原牌组".into(), kind: super::ledger::KIND_RULE_KEPT.into(), card_sig: "sig4".into(), rule_id: "keep-r".into(), rule_set_version: "v31:abc".into(), locked: false },
+        ];
+        // 只批准 1（改目标到 新目标），2 未批准，3 被排除
+        let req = ExecuteRequest {
+            job_id: "j".into(),
+            sync_after: false,
+            included_nids: vec![1],
+            excluded_nids: vec![],
+            target_overrides: [ (1i64, "新目标".to_string()) ].into_iter().collect(),
+        };
+        let effective = build_effective_job(&job, &req).unwrap();
+        let pairs = vec![(10i64, 1i64, 99i64), (20, 2, 98)];
+        let marks = build_effective_ledger_marks(&job, &effective, &pairs);
+        let moved: Vec<_> = marks.iter().filter(|m| m.kind == super::ledger::KIND_RULE_MOVED).collect();
+        assert_eq!(moved.len(), 1, "未批准的 nid=2 不得写入迁移台账");
+        assert_eq!(moved[0].nid, 1);
+        assert_eq!(moved[0].deck, "新目标");
+        assert_eq!(moved[0].rule_set_version, "v31:abc");
+        assert_eq!(moved[0].card_sig, super::ledger::card_sig(&[(10, 99)]));
+        let kept: Vec<_> = marks.iter().filter(|m| m.kind == super::ledger::KIND_RULE_KEPT).collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].nid, 4);
     }
 
     fn run_rec(run_id: &str, backup_dir: &str, rolled: bool, rolled_at: Option<&str>) -> RunRecord {

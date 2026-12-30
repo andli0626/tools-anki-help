@@ -1,7 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![recursion_limit = "512"]
 
+mod abnormal;
 mod anki;
+mod note_batch;
 mod builtin_sync;
 mod classify;
 mod collection;
@@ -21,6 +23,12 @@ fn main() {
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
+            abnormal::abnormal_notes_scan,
+            abnormal::abnormal_notes_fix,
+            abnormal::abnormal_notes_delete,
+            note_batch::note_batch_options,
+            note_batch::note_batch_preview,
+            note_batch::note_batch_delete,
             anki::health,
             anki::ankiconnect_ping,
             anki::anki_sync_now,
@@ -104,6 +112,7 @@ fn main() {
             styles::commands::style_inventory,
             styles::commands::style_simulate,
             styles::commands::style_real_card_sample,
+            styles::commands::style_kind_card_samples,
             styles::commands::style_apply,
             styles::commands::style_backups,
             styles::commands::style_rollback_preview,

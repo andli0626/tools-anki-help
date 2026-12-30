@@ -474,7 +474,7 @@ async function doCompress() {
     const c = r.cleanup || {}
     const im = r.inlineMedia || {}
     const m = r.media || {}
-    let canceled = !!m.canceled || !!im.canceled || !!c.mediaCanceled
+    let canceled = !!m.canceled || !!im.canceled || !!c.mediaCanceled || !!r.ankiReopened
     const cards = []
     if (c.dbCleaned) {
       const totalCleaned = Number(c.emptyNotes || 0) + Number(c.malformedNotes || 0) + Number(c.duplicateNotes || 0) + Number(c.orphanNotes || 0)
@@ -529,9 +529,10 @@ async function doCompress() {
       lines.push({ k: 'PNG 转 WebP', v: `${fmt(c.pngWebpConverted)} 个 · 改写 ${fmt(c.pngWebpNotesUpdated)} 条笔记` })
     }
     if (c.mediaCanceled) lines.push({ k: '附件清理', v: '已取消（已处理的保留）' })
+    if (r.ankiReopened) lines.push({ k: 'Anki', v: '检测到 Anki 被重新打开，已提前停止（剩余项请关闭 Anki 后重试）' })
     if (r.reopened) lines.push({ k: 'Anki', v: '已重新打开' })
     result.value = {
-      title: canceled ? `${title}已取消（部分完成）` : `${title}完成`,
+      title: r.ankiReopened ? `${title}已提前停止（部分完成）` : canceled ? `${title}已取消（部分完成）` : `${title}完成`,
       tone: canceled ? 'warn' : 'green',
       freed: r.freed, before: r.before, after: r.after,
       cards,
@@ -539,7 +540,8 @@ async function doCompress() {
       backup: r.backup,
       next: canceled ? null : 'sync',
     }
-    if (canceled) message.warning('部分附件处理已取消，已处理的部分保留')
+    if (r.ankiReopened) message.warning('检测到 Anki 被重新打开，已提前停止，已完成的部分保留')
+    else if (canceled) message.warning('部分附件处理已取消，已处理的部分保留')
     else message.success(`压缩完成，释放 ${fmtBytes(r.freed)}`)
     sideEffects(r)
     compressPreview.value = null

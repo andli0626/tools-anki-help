@@ -340,17 +340,28 @@ pub(crate) fn builtin_v2_rule_set() -> RuleSet {
     rs
 }
 
-/// 内置「精准归类 v3（schema v2：题干主干 + 来源轴 + 分池）」：
-/// 经阶段 0/1 抽样判读与留出集校准，11 条 auto 规则启用、6 条 review 规则默认停用；
-/// 内容来自 docs 附件的 schema v2 包（assets/builtin_v3.json 为其规范化副本）。
+/// 内置「精准归类 v3.1（精度优先校准）」：
+/// 依据独立留出集实测精度与当前库牌组树校准——低精度规则（agent-core/video/writing）保持启用扫描
+/// 但归入 review 复核池（默认不勾选），auto 仅保留高置信规则并做 LLMWiki/RAG 子牌组分流；
+/// 保护当前 AI Native、AI认知、软技能与既有专题子牌组。描述中的计数由规则实时计算，避免口径漂移。
 pub(crate) fn builtin_v3_rule_set() -> RuleSet {
     let raw = include_str!("assets/builtin_v3.json");
     let mut rs: RuleSet = serde_json::from_str(raw).expect("内置 v3 规则资产解析失败");
     rs.id = BUILTIN_V3_ID.into();
-    rs.name = "精准归类 v3（官方校准版）".into();
-    rs.description = "阶段 0/1 抽样校准：题干主干正则 + 分类 + 来源轴；11 条高置信 auto 规则启用，6 条中置信 review 规则默认停用（启用后进入人工确认池，默认不勾选）；保护 11 个专题前缀。".into();
+    rs.name = "精准归类 v3.1（精度优先校准）".into();
+    rs.description = builtin_v3_description(&rs);
     rs.schema_version = 2;
     rs
+}
+
+fn builtin_v3_description(rs: &RuleSet) -> String {
+    let auto_move = rs.rules.iter().filter(|r| r.enabled && r.meta.pool != "review" && r.target_deck != KEEP_TARGET).count();
+    let review_on = rs.rules.iter().filter(|r| r.enabled && r.meta.pool == "review").count();
+    let review_off = rs.rules.iter().filter(|r| !r.enabled).count();
+    format!(
+        "精度优先校准（v3.1）：{auto_move} 条高置信规则进 auto 自动池（默认勾选）；{review_on} 条中低置信规则启用扫描但进 review 复核池（默认不勾选）；{review_off} 条边界规则默认停用；保护 {} 个当前专题前缀（含 AI Native、AI认知等）；LLMWiki/RAG 分流至既有子牌组。",
+        rs.defaults.protected_deck_prefixes.len()
+    )
 }
 
 /// 首次启动时写入三套方案：空白方案、精准归类 v2（抽样校准）、示例方案。
@@ -522,11 +533,20 @@ fn rule_set_content_value(rs: &RuleSet) -> serde_json::Value {
     serde_json::to_value((&rs.defaults, &rs.rules)).unwrap_or(serde_json::Value::Null)
 }
 
-fn legacy_builtin_v3_rule_set() -> RuleSet {
-    let raw = include_str!("assets/builtin_v3.json").replace(LAST_KNOWN_DECK_RENAME.1, LAST_KNOWN_DECK_RENAME.0);
-    let mut rs: RuleSet = serde_json::from_str(&raw).expect("内置 v3 旧版规则资产解析失败");
+/// 12-28 版官方 v3（`AI 智能工程师` 命名）内容，用于识别「未改动过的上一代官方副本」并无损升级。
+fn previous_official_v3_rule_set() -> RuleSet {
+    let raw = include_str!("assets/builtin_v3_prev_20261228.json");
+    let mut rs: RuleSet = serde_json::from_str(raw).expect("上一代内置 v3 规则资产解析失败");
     rs.id = BUILTIN_V3_ID.into();
+    rs.name = "精准归类 v3（官方校准版）".into();
     rs.schema_version = 2;
+    rs
+}
+
+/// 上一代官方 v3 再叠加旧牌组名 `AI智能体` 的变体。
+fn legacy_builtin_v3_rule_set() -> RuleSet {
+    let mut rs = previous_official_v3_rule_set();
+    apply_deck_rename_to_rule_set(&mut rs, LAST_KNOWN_DECK_RENAME.1, LAST_KNOWN_DECK_RENAME.0);
     rs
 }
 
@@ -545,9 +565,18 @@ fn upgrade_untouched_builtin(list: &mut [RuleSet]) -> bool {
             continue;
         }
         let official = if rs.id == BUILTIN_V3_ID { builtin_v3_rule_set() } else { builtin_v2_rule_set() };
-        let legacy = if rs.id == BUILTIN_V3_ID { legacy_builtin_v3_rule_set() } else { legacy_builtin_v2_rule_set() };
+        let official_val = rule_set_content_value(&official);
         let cur = rule_set_content_value(rs);
-        if cur != rule_set_content_value(&official) && cur == rule_set_content_value(&legacy) {
+        if cur == official_val {
+            continue;
+        }
+        // 所有历史未改动官方副本的判定集合：只升级「内容与已知官方旧版完全一致」的副本，绝不覆盖用户改过的方案。
+        let known_untouched: Vec<RuleSet> = if rs.id == BUILTIN_V3_ID {
+            vec![previous_official_v3_rule_set(), legacy_builtin_v3_rule_set()]
+        } else {
+            vec![legacy_builtin_v2_rule_set()]
+        };
+        if known_untouched.iter().any(|k| rule_set_content_value(k) == cur) {
             let id = rs.id.clone();
             let created = rs.created_at.clone();
             *rs = official;
@@ -1041,6 +1070,45 @@ mod tests {
         assert_eq!(list[2].rules[0].target_deck, "我的自定义牌组", "用户改动过的副本不得被覆盖");
         // 已是最新时不再重复升级
         assert!(!upgrade_untouched_builtin(&mut list));
+    }
+
+    #[test]
+    fn previous_official_v3_with_current_deck_names_also_upgrades() {
+        // 当前用户库中的内置副本：已经是 AI 智能工程师 路径，但规则仍是上一代官方内容 → 必须识别为未改动并升级
+        let mut prev_current = previous_official_v3_rule_set();
+        prev_current.name = "用户本地保存的名字不影响内容比对".into();
+        let mut custom_prev = previous_official_v3_rule_set();
+        custom_prev.rules[1].enabled = false;
+        let mut list = vec![prev_current, custom_prev];
+        assert!(upgrade_untouched_builtin(&mut list));
+        assert_eq!(rule_set_content_value(&list[0]), rule_set_content_value(&builtin_v3_rule_set()));
+        assert_ne!(rule_set_content_value(&list[1]), rule_set_content_value(&builtin_v3_rule_set()), "改过的副本不覆盖");
+    }
+
+    #[test]
+    fn builtin_v3_1_pools_protections_and_targets_match_accuracy_policy() {
+        let rs = builtin_v3_rule_set();
+        assert!(validate_rule_set(&rs).is_ok(), "{:?}", validate_rule_set(&rs));
+        assert_eq!(rs.rules.len(), 18);
+        assert!(rs.description.contains("8 条高置信"), "描述计数应动态准确：{}", rs.description);
+        // 独立留出集低精度规则：启用扫描（出复核候选）但绝不默认勾选
+        for id in ["v3-agent-core", "v3-video", "v3-writing"] {
+            let r = rs.rules.iter().find(|r| r.id == id).unwrap();
+            assert!(r.enabled, "{id} 应保持启用以产出复核候选");
+            assert_eq!(r.meta.pool, "review", "{id} 必须留在 review 复核池");
+        }
+        assert!(rs.defaults.protected_deck_prefixes.iter().any(|p| p == "AI Native"));
+        assert!(rs.defaults.protected_deck_prefixes.iter().any(|p| p == "管个人::一人公司::AI认知"));
+        assert!(!rs.defaults.protected_deck_prefixes.iter().any(|p| p == "管团队::AI工具"));
+        let rag = rs.rules.iter().find(|r| r.id == "v3-kb-rag").unwrap();
+        assert_eq!(rag.target_deck, "AI 智能工程师::04-智能体::知识库::RAG");
+        let llmwiki = rs.rules.iter().find(|r| r.id == "v3-llmwiki").unwrap();
+        assert_eq!(llmwiki.meta.pool, "auto");
+        assert!(llmwiki.target_deck.ends_with("::LLMWiKi"));
+        let cc = rs.rules.iter().find(|r| r.id == "v3-rev-claudecode").unwrap();
+        assert_eq!(cc.target_deck, "AI Native::AI工具::ClaudeCode");
+        let cx = rs.rules.iter().find(|r| r.id == "v3-rev-codex").unwrap();
+        assert_eq!(cx.target_deck, "AI Native::AI工具::Codex");
     }
 
     #[test]
